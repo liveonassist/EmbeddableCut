@@ -557,6 +557,17 @@
       ]
     },
     {
+      "path": "sdk/src/network.ts",
+      "reason": "Public SDK API: hosts call it; nothing inside the repository has to.",
+      "members": [
+        {
+          "parentName": "NetworkApi",
+          "memberName": "stats",
+          "kind": "class_method"
+        }
+      ]
+    },
+    {
       "path": "sdk/src/extensions.ts",
       "reason": "Public SDK API: hosts call it; nothing inside the repository has to.",
       "members": [

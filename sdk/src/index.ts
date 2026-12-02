@@ -56,6 +56,14 @@ export {
   type ResolvedMediaSource,
   type UrlMedia,
 } from './media'
+export {
+  NetworkApi,
+  type NetworkOptions,
+  type NetworkPriority,
+  type NetworkPurpose,
+  type NetworkStats,
+  type NetworkTarget,
+} from './network'
 export { BUNDLE_MIME_TYPE } from './bundle'
 export type { CanvasFraming } from '@embeddablecut/engine/features/timeline/stores/actions/project-settings-actions'
 export { SDK_VERSION } from './version'
