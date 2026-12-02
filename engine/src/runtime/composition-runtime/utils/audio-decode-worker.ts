@@ -103,6 +103,7 @@ async function decode(
     formats: mb.ALL_FORMATS,
     formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
     source: createMediabunnyInputSource(mb, src, {
+      read: { purpose: 'playback' },
       metadata: sourceMetadata ?? null,
       fallbackBlob: fallbackBlob ?? null,
     }),
@@ -235,6 +236,7 @@ async function decodeWindow(
     formats: mb.ALL_FORMATS,
     formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
     source: createMediabunnyInputSource(mb, src, {
+      read: { purpose: 'playback' },
       metadata: sourceMetadata ?? null,
       fallbackBlob: fallbackBlob ?? null,
     }),

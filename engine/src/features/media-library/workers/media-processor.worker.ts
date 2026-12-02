@@ -127,7 +127,7 @@ function isRemote(file: ProbeFile): file is RemoteProbeFile {
 function probeSource(mb: MediabunnyModule, file: ProbeFile): unknown {
   if (!isRemote(file)) return new mb.BlobSource(file)
   return new mb.UrlSource(file.url, {
-    fetchFn: createRemoteFetch(file.remote),
+    fetchFn: createRemoteFetch(file.remote, { purpose: 'import' }),
     ...(file.remote.credentials ? { requestInit: { credentials: file.remote.credentials } } : {}),
   })
 }
@@ -135,7 +135,7 @@ function probeSource(mb: MediabunnyModule, file: ProbeFile): unknown {
 /** Images are decoded whole, so a remote one is fetched first. */
 async function toLocalFile(file: ProbeFile, mimeType: string): Promise<File> {
   if (!isRemote(file)) return file
-  const response = await createRemoteFetch(file.remote)(file.url)
+  const response = await createRemoteFetch(file.remote, { purpose: 'import' })(file.url)
   if (!response.ok) throw new Error(`Fetching ${file.name} failed: HTTP ${response.status}`)
   return new File([await response.blob()], file.name, { type: mimeType })
 }

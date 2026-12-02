@@ -157,9 +157,8 @@ async function isReadable(media: MediaMetadata): Promise<boolean> {
   try {
     const url = await resolveRemoteMediaUrl(media)
     const remote = getObjectUrlSourceMetadata(url)?.remote ?? { cacheKey: cacheKeyForUrl(url) }
-    const response = await createRemoteFetch({ ...remote, noCache: true })(url, {
-      headers: { Range: 'bytes=0-0' },
-    })
+    const read = createRemoteFetch({ ...remote, noCache: true }, { purpose: 'import' })
+    const response = await read(url, { headers: { Range: 'bytes=0-0' } })
     await response.body?.cancel()
     return response.ok
   } catch {

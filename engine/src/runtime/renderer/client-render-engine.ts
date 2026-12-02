@@ -743,6 +743,7 @@ export async function createCompositionRenderer(
       // more keeps them all open (`beginFrame` in `renderFrame`).
       maxActiveSources: EXPORT_MAX_ACTIVE_SOURCES,
       logFrameFailuresAsDebug: false,
+      purpose: rendererMode === 'export' ? 'export' : 'preview',
     })
   const videoExtractors = new Map<string, VideoFrameSource>()
   const videoSourceByItemId = new Map<string, string>()

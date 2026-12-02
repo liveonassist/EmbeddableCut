@@ -1,3 +1,4 @@
+import { watchMediaElementNetwork } from '@/infrastructure/remote-media/media-element-network'
 import { createLogger } from '@/shared/logging/logger'
 import { getObjectUrlSourceMetadata } from '@/infrastructure/browser/object-url-registry'
 
@@ -451,6 +452,8 @@ class SourceController {
     if (/^https?:/i.test(this.sourceUrl)) {
       const credentials = getObjectUrlSourceMetadata(this.sourceUrl)?.remote?.credentials
       element.crossOrigin = credentials === 'include' ? 'use-credentials' : 'anonymous'
+      // EmbeddableCut: the browser buffers it; the remote reads we schedule make way.
+      watchMediaElementNetwork(element)
     }
     element.src = this.sourceUrl
     element.preload = 'auto'

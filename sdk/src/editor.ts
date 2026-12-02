@@ -72,6 +72,7 @@ import {
   type HeadlessRenderWarning,
 } from '@embeddablecut/engine/headless/main'
 import { readBundle, writeBundle } from './bundle'
+import { NetworkApi, type NetworkOptions } from './network'
 import { EditorError } from './errors'
 import { Emitter } from './events'
 import { ExtensionHost, requirementsOf, type Extension } from './extensions'
@@ -138,6 +139,8 @@ export interface EditorOptions {
    * made (shortcut, menu, drag or `apply`). A refused edit is rolled back.
    */
   guards?: EditGuards
+  /** How reads of URL media share the network; see {@link NetworkApi}. */
+  network?: NetworkOptions
 }
 
 /** A wire edit operation: `op` names a built-in or extension op, the rest are its fields. */
@@ -254,6 +257,7 @@ export class Editor {
   readonly version = SDK_VERSION
   readonly extensions = new ExtensionHost()
   readonly media: MediaApi
+  readonly network: NetworkApi
 
   private readonly events = new Emitter<EditorEvents>()
   private readonly teardown: Array<() => void> = []
@@ -286,6 +290,8 @@ export class Editor {
       resolver,
       () => referencedMediaIds(buildTimelineFromStores()),
     )
+    this.network = new NetworkApi(options.network)
+    this.teardown.push(() => this.network.dispose())
     setMediaAcceptPolicy(options.media?.accept ?? null)
     this.teardown.push(() => {
       setMediaAcceptPolicy(null)

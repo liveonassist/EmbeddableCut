@@ -116,6 +116,7 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
     // Create input from blob URL
     const input = new Input({
       source: createMediabunnyInputSource(mediabunny, blobUrl, {
+        read: { purpose: 'waveform' },
         metadata: sourceMetadata,
         fallbackBlob: blob,
       }),

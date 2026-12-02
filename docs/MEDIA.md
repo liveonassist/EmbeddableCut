@@ -81,6 +81,45 @@ Hours-long sources edit like short ones, as long as nothing reads them whole. Me
 - **Keyframe indexes are only built where they're free.** An MP4's comes from its sample table; for HLS and other remote streams the decoder seeks with a fixed backtrack instead of walking every segment.
 - Whole-file jobs (proxies, transcription, scene analysis, bundles) still download the asset. Run them on short media, or on a server.
 
+### Network priority
+
+Every read of URL media says what it's for, and the editor shares the link by that: what the user is waiting on comes first, then what playback needs next, and background work fills what's left. On a fast link nothing waits.
+
+| Priority | Reads (purpose) |
+| --- | --- |
+| `interactive` | frames the preview shows now: scrubbing, seeking, edit overlays (`preview`) |
+| `playback` | audio and frames decoded ahead of playback (`playback`) |
+| `normal` | exports (`export`), probing added media (`import`), whole-file jobs (`analysis`) |
+| `background` | filmstrips (`filmstrip`), waveforms (`waveform`) |
+
+- **Lower reads give way only as far as the link calls for.** The editor measures the bandwidth from the bytes it receives, leaving out each response's wait for its first byte, and lets lower reads keep as many transfers as still deliver a block to the most urgent waiting read within its budget: 150 ms for `interactive`, 500 ms for `playback`, 2 s for `normal`. Below roughly 100 Mbps, background reads pause while the user scrubs; on a gigabit link they barely notice.
+- **Running reads are cut, not just queued.** A lower read already transferring stops at the next block if that comes within budget, or at once if it doesn't. Blocks it completed stay in the cache, and it resumes from the next one when the link frees up.
+- **Blocks arrive as they complete.** A read gets each 1 MiB block as soon as it's in, not when its whole request ends, and another worker or tab waiting on that block finds it in the cache at once.
+- **Read-ahead nobody waits for is background.** Once a reader has its bytes and cancels, what its request was still fetching ahead into the cache drops to `background`.
+- **Preview `<video>` and `<audio>` buffering counts.** The browser fetches for those itself, but while one seeks or stalls, reads the editor schedules give way to it.
+- **Background work always finishes.** A read held back for 4 seconds runs anyway, a block at a time, and isn't cut.
+- **It holds across the origin.** The page, its workers and other tabs share demand, bandwidth and rules over a `BroadcastChannel`, so a scrub in the page holds back the filmstrip worker. Requests also carry `fetch`'s `priority` hint, which HTTP/2 and HTTP/3 servers can act on.
+
+A host that knows better changes a read's priority by media, by purpose, or both. The latest rule that matches a read wins, until it's removed:
+
+```ts
+const editor = await createEditor({
+  // Defaults for the whole session: this host doesn't show waveforms until asked.
+  network: { priorities: { waveform: 'background', import: 'playback' } },
+})
+
+// The reviewer opened this clip: its frames and filmstrip come before anything else.
+const release = editor.network.prioritize({ media: clipId }, 'interactive')
+release() // when they move on
+
+editor.network.stats()
+// { bandwidth: 1830000, reads: { interactive: { active: 1, waiting: 0 }, background: { active: 0, waiting: 3 }, ... } }
+```
+
+- A rule's `media` and `purpose` take one value or a list; a field left out matches every read. An unknown priority or purpose throws `NETWORK_RULE_INVALID`.
+- Rules reach the editor's workers and other tabs of the origin, and go when the editor is disposed.
+- `stats().bandwidth` is in bytes per second, `null` until something has been measured.
+
 ### Authentication and signed URLs
 
 Credentials are never stored with a project. The host resolves URL assets when they're opened, through `EditorOptions.media.resolve` or a media provider an extension contributes:

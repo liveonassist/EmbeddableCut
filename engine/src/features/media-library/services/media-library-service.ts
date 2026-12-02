@@ -1359,9 +1359,8 @@ class MediaLibraryService {
     }
 
     // One byte tells us the size, the type, and whether ranges work.
-    const head = await createRemoteFetch({ ...remote, noCache: true })(source.url, {
-      headers: { Range: 'bytes=0-0' },
-    })
+    const read = createRemoteFetch({ ...remote, noCache: true }, { purpose: 'import' })
+    const head = await read(source.url, { headers: { Range: 'bytes=0-0' } })
     if (!head.ok) {
       throw new Error(`Could not open ${source.url}: HTTP ${head.status}`)
     }

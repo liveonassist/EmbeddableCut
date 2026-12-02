@@ -1,3 +1,4 @@
+import type { NetworkPurpose } from '@/infrastructure/remote-media/network-scheduler'
 import { createLogger } from '@/shared/logging/logger'
 import { DEFAULT_PROJECT_HEIGHT, DEFAULT_PROJECT_WIDTH } from '@/shared/projects/defaults'
 import {
@@ -102,6 +103,8 @@ interface SharedVideoExtractorPoolOptions {
   maxActiveSources?: number
   logFrameFailuresAsDebug?: boolean
   onStatsChange?: (stats: SharedVideoExtractorPoolStats) => void
+  /** EmbeddableCut: what the pool decodes for; the preview's by default. */
+  purpose?: NetworkPurpose
 }
 
 export interface SharedPreviewVideoExtractorPoolLease {
@@ -277,6 +280,7 @@ export class SharedVideoExtractorPool {
   private readonly maxLanesPerSource: number
   private readonly maxActiveSources: number
   private readonly logFrameFailuresAsDebug: boolean
+  private readonly purpose: NetworkPurpose
   private readonly onStatsChange?: (stats: SharedVideoExtractorPoolStats) => void
   private sourceStates = new Map<string, SourceState>()
   private itemSources = new Map<string, string>()
@@ -293,6 +297,7 @@ export class SharedVideoExtractorPool {
     this.maxLanesPerSource = Math.max(1, options?.maxLanesPerSource ?? DEFAULT_MAX_LANES_PER_SOURCE)
     this.maxActiveSources = Math.max(1, options.maxActiveSources ?? DEFAULT_MAX_ACTIVE_SOURCES)
     this.logFrameFailuresAsDebug = options?.logFrameFailuresAsDebug === true
+    this.purpose = options.purpose ?? 'preview'
     this.onStatsChange = options.onStatsChange
   }
 
@@ -598,6 +603,7 @@ export class SharedVideoExtractorPool {
     return {
       extractor: new VideoFrameExtractor(src, extractorId, {
         logFrameFailuresAsDebug: this.logFrameFailuresAsDebug,
+        purpose: this.purpose,
       }),
       initialized: false,
       initPromise: null,

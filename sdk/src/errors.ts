@@ -30,6 +30,8 @@ export type EditorErrorCode =
   | 'EDIT_REFUSED'
   /** A project setting has a value no project can have; nothing changed. */
   | 'SETTING_INVALID'
+  /** A network rule names a priority or purpose the editor doesn't know. */
+  | 'NETWORK_RULE_INVALID'
   /** The file isn't a project bundle or document, or is damaged. */
   | 'BUNDLE_INVALID'
   /** The project and its media don't fit one file. */

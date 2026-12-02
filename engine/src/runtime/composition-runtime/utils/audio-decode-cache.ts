@@ -220,7 +220,7 @@ function binKey(mediaId: string, binIndex: number): string {
 }
 
 function createInputSource(mb: Awaited<typeof import('mediabunny')>, src: PreviewAudioSource) {
-  return createMediabunnyInputSource(mb, src)
+  return createMediabunnyInputSource(mb, src, { read: { purpose: 'playback' } })
 }
 
 // ---------------------------------------------------------------------------

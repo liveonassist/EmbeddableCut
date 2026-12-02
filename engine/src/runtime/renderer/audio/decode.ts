@@ -149,7 +149,7 @@ async function decodeAudioWithMediabunny(params: {
   const input = new mb.Input({
     formats: mb.ALL_FORMATS,
     formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
-    source: createMediabunnyInputSource(mb, params.src),
+    source: createMediabunnyInputSource(mb, params.src, { read: { purpose: 'export' } }),
   })
   try {
     const audioTrack = await input.getPrimaryAudioTrack()
