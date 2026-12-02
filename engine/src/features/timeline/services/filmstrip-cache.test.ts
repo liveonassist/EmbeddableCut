@@ -412,6 +412,49 @@ describe('filmstripCache completion semantics', () => {
     expect(result.progress).toBe(100)
   })
 
+  it('extracts again a frame whose JPEG never arrived before an abort', async () => {
+    const abortedWorker = makeWorker()
+    const nextWorker = makeWorker()
+    filmstripStorageMocks.createFrameFromBitmap.mockImplementation(
+      (_mediaId: string, index: number, bitmap: ImageBitmap) => ({
+        index,
+        timestamp: index,
+        url: '',
+        bitmap,
+      }),
+    )
+    startExactExtraction(abortedWorker, [0, 1])
+    // The worker shows a frame's bitmap before its JPEG encode lands.
+    await abortedWorker.onmessage?.({
+      data: {
+        type: 'progress',
+        requestId: getExtractRequest(abortedWorker).requestId,
+        frameIndex: 0,
+        frameCount: 1,
+        progress: 50,
+        savedFrames: [],
+        savedIndices: [],
+        bitmapFrames: [{ index: 0, bitmap: makeBitmap() }],
+      },
+    } as MessageEvent)
+    filmstripCache.abort('media-1')
+
+    managedWorkerPoolMocks.acquireWorker.mockReturnValueOnce(nextWorker)
+    const waiter = filmstripCache.getFilmstrip('media-1', 'blob:test', 10, undefined, undefined, {
+      targetFrameIndices: [0],
+    })
+
+    await vi.waitFor(() => {
+      expect(getExtractRequest(nextWorker)).toMatchObject({ targetIndices: [0], skipIndices: [] })
+    })
+    await emitWorkerFrames(nextWorker, [0], 1)
+    await emitWorkerComplete(nextWorker, 1)
+    const result = await waiter
+
+    expect(result.isComplete).toBe(true)
+    expect(result.frames).toEqual([expect.objectContaining({ index: 0, url: 'blob:0' })])
+  })
+
   it('treats decoder-unavailable target frames as settled', () => {
     const pending = {
       priorityOnly: false,

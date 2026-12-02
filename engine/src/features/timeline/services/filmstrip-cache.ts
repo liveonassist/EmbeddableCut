@@ -141,6 +141,20 @@ interface StartExtractionOptions extends FilmstripLoadOptions {
   priorityOnly?: boolean
 }
 
+/**
+ * Indices of the frames whose JPEG has arrived. A worker shows a frame's
+ * bitmap before its encode lands, and one stopped in between (an abort, a
+ * restart, an error) never sends it: that frame is still to extract, since
+ * storage and `<img>` consumers need its JPEG.
+ */
+function savedFrameIndices(frames: Iterable<FilmstripFrame>): number[] {
+  const indices: number[] = []
+  for (const frame of frames) {
+    if (frame.url) indices.push(frame.index)
+  }
+  return indices
+}
+
 class FilmstripCacheService {
   private cache = new Map<string, Filmstrip>()
   private readonly memoryState = new FilmstripMemoryState()
@@ -693,7 +707,7 @@ class FilmstripCacheService {
     )
     if (required.length === 0) return false
 
-    const available = new Set(frames.map((frame) => frame.index))
+    const available = new Set(savedFrameIndices(frames))
     return required.some((index) => !available.has(index))
   }
 
@@ -706,7 +720,7 @@ class FilmstripCacheService {
     const required = this.buildPriorityIndices(totalFrames, priorityRange)
     if (required.length === 0) return false
 
-    const available = new Set(frames.map((frame) => frame.index))
+    const available = new Set(savedFrameIndices(frames))
     return required.some((index) => !available.has(index))
   }
 
@@ -936,7 +950,7 @@ class FilmstripCacheService {
     const stored = cached
       ? {
           frames: cached.frames,
-          existingIndices: cached.frames.map((frame) => frame.index),
+          existingIndices: savedFrameIndices(cached.frames),
         }
       : await filmstripStorage.load(mediaId)
 
@@ -1099,7 +1113,7 @@ class FilmstripCacheService {
       }
 
       // Kick off a focused refinement pass for the active priority window.
-      const existingIndices = cached.frames.map((frame) => frame.index)
+      const existingIndices = savedFrameIndices(cached.frames)
       this.startExtraction(
         mediaId,
         blobUrl,
@@ -1211,7 +1225,7 @@ class FilmstripCacheService {
           (a, b) => a.index - b.index,
         )
         const skipIndices = Array.from(
-          new Set([...pending.skipIndices, ...currentFrames.map((frame) => frame.index)]),
+          new Set([...pending.skipIndices, ...savedFrameIndices(currentFrames)]),
         )
         const forceSingleWorker = pending.forceSingleWorker
         const pendingOnProgress = nextOnProgress
@@ -1299,7 +1313,7 @@ class FilmstripCacheService {
             frameCount: cachedAfterHydration.frames.length,
           },
           frames: cachedAfterHydration.frames,
-          existingIndices: cachedAfterHydration.frames.map((frame) => frame.index),
+          existingIndices: savedFrameIndices(cachedAfterHydration.frames),
         }
       : await filmstripStorage.load(mediaId)
 
@@ -2194,7 +2208,7 @@ class FilmstripCacheService {
       for (const index of pending.skipIndices) {
         if (targetSet.has(index)) skipSet.add(index)
       }
-      for (const index of pending.extractedFrames.keys()) {
+      for (const index of savedFrameIndices(pending.extractedFrames.values())) {
         if (targetSet.has(index)) skipSet.add(index)
       }
       const totalTargetFrames = Math.max(1, targetIndices.length)
@@ -2381,7 +2395,7 @@ class FilmstripCacheService {
       logger.warn(`Retrying filmstrip extraction for ${mediaId} with a single worker`)
 
       const skipIndices = Array.from(
-        new Set([...pending.skipIndices, ...currentFrames.map((frame) => frame.index)]),
+        new Set([...pending.skipIndices, ...savedFrameIndices(currentFrames)]),
       )
 
       pending.fallbackAttempted = true
@@ -2413,7 +2427,7 @@ class FilmstripCacheService {
       logger.warn(`Single-worker decode failed for ${mediaId}; switching to video element fallback`)
 
       const skipIndices = Array.from(
-        new Set([...pending.skipIndices, ...currentFrames.map((frame) => frame.index)]),
+        new Set([...pending.skipIndices, ...savedFrameIndices(currentFrames)]),
       )
 
       this.finalizeExtractionMetrics(pending.metrics, 'failed', currentFrames.length)
@@ -2439,7 +2453,7 @@ class FilmstripCacheService {
       logger.warn(`Worker extraction failed for ${mediaId}; switching to video fallback`)
 
       const skipIndices = Array.from(
-        new Set([...pending.skipIndices, ...currentFrames.map((frame) => frame.index)]),
+        new Set([...pending.skipIndices, ...savedFrameIndices(currentFrames)]),
       )
 
       this.finalizeExtractionMetrics(pending.metrics, 'failed', currentFrames.length)
