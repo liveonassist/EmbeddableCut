@@ -7,7 +7,7 @@
 Run inside `nix develop` from `ui/`:
 
 ```bash
-npm run check     # oxlint, then svelte-check (TypeScript 6, see below) — CI gate
+npm run check     # oxlint, then svelte-check and the declaration check (TypeScript 6, see below) — CI gate
 npx vp test run   # jsdom + @testing-library/svelte
 npm run dev       # Vite dev server for embed.html (the app's is `just web dev`)
 npm run build     # dist/embed (the iframe page) and dist/lib (the library)
@@ -110,6 +110,7 @@ The bar is upstream's editor as it is: same markup, same Tailwind classes, same 
 ## Conventions
 
 - **`svelte-check` runs on TypeScript 6** through `scripts/svelte-check.mjs`: the workspace pins TypeScript 7 for oxlint, which has no language service, so 6 is installed as `typescript6` and resolved for svelte-check alone.
+- **`npm run check` also checks the kit's declarations**: `scripts/type-check.mjs` runs `tsc -p tsconfig.types.json --noEmit` beside svelte-check (no added wall time), catching what only `build:kit`'s emit reports, such as TS4094 on an exported class expression with private members. An engine or SDK change can fail it, since the UI's public types reach theirs.
 - The UI reaches the engine through the SDK's `Editor` (`getEditorUi().editor`) for anything the SDK offers, and through the engine's stores and actions for the rest, as upstream's components do.
 - One editor per page (the engine's stores are per page): `mountEditor` refuses a second until the first is unmounted. More than one is `mountEditorFrame`.
 - Shortcuts are scoped to the editor's shadow root when it's embedded (`setHotkeyScope`), so keys typed in the host page never reach it.

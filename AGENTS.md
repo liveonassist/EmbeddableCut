@@ -83,7 +83,7 @@ just check tasks          # justfiles, task scripts, flake formatting
 just check architecture   # boundary, seam, dead-code and edge-budget ratchets
 just check engine         # lint, type-check and test the engine on its own
 just check sdk            # lint, type-check and test the SDK
-just check ui             # lint, svelte-check and test the editor UI
+just check ui             # lint, type-check (with declarations) and test the editor UI
 just check web            # lint, type-check, test and build the editor
 just check render         # render contracts and the portable Chrome suites (after a web build)
 nix flake check           # the packages and the flake's formatting

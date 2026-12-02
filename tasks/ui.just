@@ -19,7 +19,7 @@ kit:
 test *args:
     npx vp test run {{ args }}
 
-# Lint and svelte-check the UI.
+# Lint and type-check the UI, with the kit's declarations.
 [working-directory('../ui')]
 check:
     npm run check

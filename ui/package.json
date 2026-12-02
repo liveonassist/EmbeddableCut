@@ -11,7 +11,7 @@
     "./app": "./src/bootstrap.ts"
   },
   "scripts": {
-    "check": "vp lint src vite.config.ts && node scripts/svelte-check.mjs",
+    "check": "vp lint src vite.config.ts && node scripts/type-check.mjs",
     "lint": "vp lint src vite.config.ts",
     "format": "vp fmt src vite.config.ts",
     "test": "vp test run",

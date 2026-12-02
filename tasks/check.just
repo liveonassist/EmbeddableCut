@@ -16,7 +16,7 @@ sdk:
     npm run check
     npx vp test run
 
-# Lint, svelte-check and test the editor UI.
+# Lint, type-check (with the kit's declarations) and test the editor UI.
 [working-directory('../ui')]
 ui:
     npm run check
