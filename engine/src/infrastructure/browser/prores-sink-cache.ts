@@ -55,7 +55,7 @@ async function openSession(src: string): Promise<OpenedSession | null> {
   const input = new mb.Input({
     formats: mb.ALL_FORMATS,
     formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
-    source: createMediabunnyInputSource(mb, src),
+    source: createMediabunnyInputSource(mb, src, { read: { purpose: 'preview' } }),
   })
   try {
     const track = await input.getPrimaryVideoTrack()

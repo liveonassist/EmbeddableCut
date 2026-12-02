@@ -4,11 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   REMOTE_BLOCK_SIZE,
   cacheKeyForUrl,
-  createRemoteFetch,
+  createRemoteFetch as createRemoteFetchFor,
+  type RemoteRequestMetadata,
   seedRemoteMediaCache,
   setRemoteMediaCacheBudget,
   setRemoteUrlHooks,
 } from './remote-fetch'
+import { NetworkScheduler, getNetworkScheduler, setNetworkScheduler } from './network-scheduler'
+
+const createRemoteFetch = (metadata: RemoteRequestMetadata) =>
+  createRemoteFetchFor(metadata, { purpose: 'export' })
 
 const FILE_SIZE = REMOTE_BLOCK_SIZE * 3 + 1234
 const file = new Uint8Array(FILE_SIZE).map((_, i) => i % 251)
@@ -60,6 +65,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setNetworkScheduler(null)
   setRemoteUrlHooks(null)
   setRemoteMediaCacheBudget(2 * 1024 ** 3)
   vi.useRealTimers()
@@ -205,12 +211,22 @@ describe('remote media fetch', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     setRemoteMediaCacheBudget(REMOTE_BLOCK_SIZE * 1.5)
     vi.setSystemTime(start)
+    // Use is recorded once a run's blocks are stored, just after the reader has them.
+    const used = (key: string) =>
+      vi.waitFor(() =>
+        expect(cache.entries.has(`https://embeddablecut.invalid/remote-media/${key}/usage`)).toBe(
+          true,
+        ),
+      )
     await read(createRemoteFetch({ cacheKey: 'old' }), 'https://cdn.test/old.mp4', 0, 9)
+    await used('old')
     vi.setSystemTime(start + 60_000)
     await read(createRemoteFetch({ cacheKey: 'new' }), 'https://cdn.test/new.mp4', 0, 9)
 
-    const blocks = [...cache.entries.keys()].filter((url) => url.endsWith('/0'))
-    expect(blocks).toEqual(['https://embeddablecut.invalid/remote-media/new/0'])
+    await vi.waitFor(() => {
+      const blocks = [...cache.entries.keys()].filter((url) => url.endsWith('/0'))
+      expect(blocks).toEqual(['https://embeddablecut.invalid/remote-media/new/0'])
+    })
   })
 
   it('stops fetching when the reader cancels an open-ended read', async () => {
@@ -259,5 +275,117 @@ describe('remote media fetch', () => {
     const { bytes } = await read(remoteFetch, 'https://cdn.test/clip.mp4', 0, FILE_SIZE - 1)
     expect(sameBytes(bytes, file)).toBe(true)
     expect(requests).toHaveLength(2)
+  })
+
+  it('fails a read whose server goes away mid-file, rather than asking again', async () => {
+    const remoteFetch = createRemoteFetch({ cacheKey: 'clip' })
+    await read(remoteFetch, 'https://cdn.test/clip.mp4', 0, 9)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        requests.push({ url: 'down', range: null, auth: null })
+        throw new TypeError('Failed to fetch')
+      }),
+    )
+
+    const response = await remoteFetch('https://cdn.test/clip.mp4', {
+      headers: { Range: `bytes=${REMOTE_BLOCK_SIZE}-` },
+    })
+    await expect(response.arrayBuffer()).rejects.toThrow('Failed to fetch')
+    expect(requests.filter((r) => r.url === 'down')).toHaveLength(1)
+  })
+
+  describe('on a slow link', () => {
+    const CHUNK = REMOTE_BLOCK_SIZE / 4
+    let allow: (chunks: number) => void
+    let allowed: () => void
+    let sent: number
+
+    // Serves bodies a chunk at a time, as `allow` lets them through.
+    beforeEach(() => {
+      setNetworkScheduler(new NetworkScheduler({ bandwidth: REMOTE_BLOCK_SIZE }))
+      cache.entries.set(
+        'https://embeddablecut.invalid/remote-media/clip/size',
+        new Response(String(FILE_SIZE)),
+      )
+      let budget = 0
+      let wake: (() => void) | null = null
+      sent = 0
+      allowed = () => {
+        budget = Infinity
+        wake?.()
+      }
+      allow = (chunks) => {
+        budget += chunks
+        wake?.()
+      }
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const served = serve(input, init)
+          const bytes = new Uint8Array(await served.arrayBuffer())
+          const signal = init?.signal
+          let offset = 0
+          const body = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              while (budget <= 0 && !signal?.aborted) {
+                await new Promise<void>((resolve) => {
+                  wake = resolve
+                  signal?.addEventListener('abort', () => resolve(), { once: true })
+                })
+              }
+              if (signal?.aborted) {
+                controller.error(signal.reason)
+                return
+              }
+              budget--
+              sent++
+              controller.enqueue(bytes.slice(offset, offset + CHUNK))
+              offset += CHUNK
+              if (offset >= bytes.length) controller.close()
+            },
+          })
+          return new Response(body, { status: 206, headers: served.headers })
+        }),
+      )
+    })
+    it('hands over each block as soon as it arrives', async () => {
+      const response = await createRemoteFetchFor({ cacheKey: 'clip' }, { purpose: 'export' })(
+        'https://cdn.test/clip.mp4',
+        { headers: { Range: 'bytes=0-' } },
+      )
+      const reader = response.body!.getReader()
+      allow(4)
+
+      const { value } = await reader.read()
+      expect(sameBytes(value!, file.slice(0, REMOTE_BLOCK_SIZE))).toBe(true)
+      expect(sent).toBe(4)
+      allowed()
+      await reader.cancel()
+    })
+
+    it('cuts a background run for a preview read, and resumes after the blocks it completed', async () => {
+      const response = await createRemoteFetchFor({ cacheKey: 'clip' }, { purpose: 'filmstrip' })(
+        'https://cdn.test/clip.mp4',
+        { headers: { Range: 'bytes=0-' } },
+      )
+      const whole = response.arrayBuffer()
+      allow(6)
+      await vi.waitFor(() => expect(sent).toBe(6))
+
+      const preview = await getNetworkScheduler().admit({ read: { purpose: 'preview' } })
+      allowed()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      // Held while the preview read has the link.
+      expect(requests).toHaveLength(1)
+      preview.release()
+
+      expect(sameBytes(new Uint8Array(await whole), file)).toBe(true)
+      const end = REMOTE_BLOCK_SIZE * 4 - 1
+      expect(requests.map((r) => r.range)).toEqual([
+        `bytes=0-${end}`,
+        `bytes=${REMOTE_BLOCK_SIZE}-${end}`,
+      ])
+    })
   })
 })

@@ -110,6 +110,7 @@ function activate(
   const cacheKey = remoteCacheKeyOf(media)
   const request: RemoteRequestMetadata = {
     cacheKey,
+    mediaId: media.id,
     ...(resolution?.headers ? { headers: resolution.headers } : {}),
     ...(resolution?.credentials ? { credentials: resolution.credentials } : {}),
   }
@@ -214,7 +215,9 @@ export async function fetchRemoteMediaFile(media: MediaMetadata): Promise<Blob> 
   const url = await resolveRemoteMediaUrl(media)
   const remote = getObjectUrlSourceMetadata(url)?.remote ?? { cacheKey: remoteCacheKeyOf(media) }
   // As a range, so blocks other readers already fetched come from the cache.
-  const response = await createRemoteFetch(remote)(url, { headers: { Range: 'bytes=0-' } })
+  const response = await createRemoteFetch(remote, { purpose: 'analysis' })(url, {
+    headers: { Range: 'bytes=0-' },
+  })
   if (!response.ok) throw new Error(`Fetching ${media.fileName} failed: HTTP ${response.status}`)
   const blob = await response.blob()
   return blob.type === media.mimeType ? blob : new Blob([blob], { type: media.mimeType })

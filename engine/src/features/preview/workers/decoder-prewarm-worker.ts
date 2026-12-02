@@ -6,6 +6,7 @@
  * Returns decoded ImageBitmaps that the render loop can draw directly.
  */
 
+import type { NetworkRead } from '@/infrastructure/remote-media/network-scheduler'
 import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
@@ -53,6 +54,7 @@ interface ExtractorState {
 
 const extractors = new Map<string, ExtractorState>()
 const initPromises = new Map<string, Promise<ExtractorState | null>>()
+const sourceReads = new Map<string, NetworkRead>()
 
 interface WorkerSourceOptions {
   blob?: Blob
@@ -83,6 +85,14 @@ async function getExtractor(
   src: string,
   options?: WorkerSourceOptions,
 ): Promise<ExtractorState | null> {
+  // EmbeddableCut: a source outlives the request that opened it, so each
+  // request sets what its reads are for: the frame being previewed, or one ahead of playback.
+  let read = sourceReads.get(src)
+  if (!read) {
+    read = { purpose: 'playback' }
+    sourceReads.set(src, read)
+  }
+  read.purpose = options?.activePreview ? 'preview' : 'playback'
   const existing = extractors.get(src)
   if (existing) {
     touchExtractor(src, existing)
@@ -99,6 +109,7 @@ async function getExtractor(
     const initStartedAt = performance.now()
     const mediabunny = await getMediabunny()
     const source = createMediabunnyInputSource(mediabunny, src, {
+      read,
       metadata: options?.sourceMetadata,
       fallbackBlob: options?.blob,
     })

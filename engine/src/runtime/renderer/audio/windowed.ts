@@ -177,7 +177,7 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
       const input = new mb.Input({
         formats: mb.ALL_FORMATS,
         formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
-        source: createMediabunnyInputSource(mb, segment.src),
+        source: createMediabunnyInputSource(mb, segment.src, { read: { purpose: 'export' } }),
       })
       try {
         const track = await input.getPrimaryAudioTrack()

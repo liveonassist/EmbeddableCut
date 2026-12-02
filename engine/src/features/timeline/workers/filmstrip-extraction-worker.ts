@@ -187,6 +187,7 @@ async function extractAndSave(request: ExtractRequest, state: { aborted: boolean
     // Create input from blob URL
     input = new Input({
       source: createMediabunnyInputSource(mb, blobUrl, {
+        read: { purpose: 'filmstrip' },
         metadata: sourceMetadata,
         fallbackBlob: blob,
       }),

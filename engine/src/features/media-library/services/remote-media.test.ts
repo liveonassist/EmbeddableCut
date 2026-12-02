@@ -49,6 +49,7 @@ describe('remote media', () => {
     expect(await resolveMediaUrl('remote-1')).toBe('https://cdn.test/clip.mp4')
     expect(getObjectUrlSourceMetadata('https://cdn.test/clip.mp4')?.remote).toEqual({
       cacheKey: 'https://cdn.test/clip.mp4',
+      mediaId: 'remote-1',
     })
   })
 
@@ -69,6 +70,7 @@ describe('remote media', () => {
     expect(blobUrlManager.get('remote-1')).toBe('https://cdn.test/clip.mp4?sig=1')
     expect(getObjectUrlSourceMetadata('https://cdn.test/clip.mp4?sig=1')?.remote).toEqual({
       cacheKey: 'acme:clip',
+      mediaId: 'remote-1',
       headers: { Authorization: 'Bearer t' },
     })
     // The newest URL is what a saved document carries.

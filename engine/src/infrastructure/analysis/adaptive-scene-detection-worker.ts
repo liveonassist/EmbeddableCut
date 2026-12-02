@@ -137,6 +137,7 @@ async function analyze(
   const [mb] = await Promise.all([import('mediabunny'), ensureProResDecoderRegistered()])
   const input = new mb.Input({
     source: createMediabunnyInputSource(mb, request.sourceUrl, {
+      read: { purpose: 'analysis' },
       metadata: request.sourceMetadata,
       fallbackBlob: request.fallbackBlob,
     }),

@@ -166,7 +166,7 @@ async function prepareAudioPacketCopy(params: {
   const input = new mediabunny.Input({
     formats: mediabunny.ALL_FORMATS,
     formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
-    source: createMediabunnyInputSource(mediabunny, plan.src),
+    source: createMediabunnyInputSource(mediabunny, plan.src, { read: { purpose: 'export' } }),
   })
   let ownershipTransferred = false
   try {
@@ -397,7 +397,7 @@ async function tryPacketRemuxComposition(
   const input = new Input({
     formats: ALL_FORMATS,
     formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
-    source: createMediabunnyInputSource(mediabunny, plan.src),
+    source: createMediabunnyInputSource(mediabunny, plan.src, { read: { purpose: 'export' } }),
   })
 
   let conversion: {

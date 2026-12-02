@@ -4,11 +4,17 @@ import {
   type ObjectUrlSourceMetadata,
 } from './object-url-registry'
 import { getOpfsFileBlob } from './opfs-file-access'
-import { createRemoteFetch } from '@/infrastructure/remote-media/remote-fetch'
+import {
+  createRemoteFetch,
+  type RemoteRequestMetadata,
+} from '@/infrastructure/remote-media/remote-fetch'
+import type { NetworkRead } from '@/infrastructure/remote-media/network-scheduler'
 
 type MediabunnyModule = typeof import('mediabunny')
 
 interface MediabunnyInputSourceOptions {
+  /** What the source is read for, which sets its network priority if it's a URL. */
+  read: NetworkRead
   metadata?: ObjectUrlSourceMetadata | null
   fallbackBlob?: Blob | null
 }
@@ -83,7 +89,7 @@ function createBrowserFileStreamSource(
 export function createMediabunnyInputSource(
   mb: MediabunnyModule,
   src: string | Blob,
-  options: MediabunnyInputSourceOptions = {},
+  options: MediabunnyInputSourceOptions,
 ): MediabunnyInputSource {
   if (src instanceof Blob) {
     return new mb.BlobSource(src)
@@ -107,11 +113,15 @@ export function createMediabunnyInputSource(
   // Any network URL reads through the block cache: a worker has no registry
   // entry for it unless its caller passed one along, and a bare UrlSource
   // streams open-ended ranges that run far past what it reads.
-  const remote =
-    metadata?.remote ?? (/^https?:/.test(src) ? { cacheKey: src.split('?')[0] ?? src } : undefined)
+  const known = metadata?.remote
+  const remote: RemoteRequestMetadata | undefined = known
+    ? { ...known, mediaId: known.mediaId ?? metadata?.mediaId }
+    : /^https?:/.test(src)
+      ? { cacheKey: src.split('?')[0] ?? src }
+      : undefined
   if (remote) {
     return new mb.UrlSource(src, {
-      fetchFn: createRemoteFetch(remote),
+      fetchFn: createRemoteFetch(remote, options.read),
       ...(remote.credentials ? { requestInit: { credentials: remote.credentials } } : {}),
     })
   }

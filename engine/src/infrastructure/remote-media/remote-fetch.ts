@@ -11,6 +11,14 @@
  * still hits it. Servers that ignore `Range` are passed through uncached.
  */
 
+import {
+  fetchPriorityOf,
+  getNetworkScheduler,
+  type NetworkClaim,
+  type NetworkRead,
+  type NetworkTicket,
+} from './network-scheduler'
+
 /** What a context needs to read one remote asset. Structured-cloneable, so it travels to workers. */
 export interface RemoteRequestMetadata {
   /** Stable identity of the bytes: the asset's key, else its URL without the query. */
@@ -19,6 +27,8 @@ export interface RemoteRequestMetadata {
   credentials?: RequestCredentials
   /** Turns the block cache off for this asset (e.g. content the host forbids storing). */
   noCache?: boolean
+  /** The media library's id for the asset, which the host's network rules name. */
+  mediaId?: string
 }
 
 /** Hooks only the main thread installs: the current URL of an asset, and renewal on refusal. */
@@ -79,14 +89,35 @@ function rebase(target: RemoteTarget, renewed: string): string | null {
 }
 
 /**
- * Runs `fetch` holding an origin-wide lock on one block, so readers in other
- * workers and tabs that reach the same block wait for its bytes instead of
- * fetching them again.
+ * Takes the origin-wide lock on one block, so readers in other workers and
+ * tabs that reach it wait for its bytes instead of fetching them again.
+ * Resolves with its release, or `null` when `ifAvailable` and it's held.
  */
-async function withBlockLock<T>(cacheKey: string, index: number, fetch: () => Promise<T>) {
+function holdBlockLock(
+  cacheKey: string,
+  index: number,
+  ifAvailable: boolean,
+): Promise<(() => void) | null> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
-  if (!locks) return fetch()
-  return locks.request(`embeddablecut-remote-media:${cacheKey}:${index}`, fetch)
+  if (!locks) return Promise.resolve(() => {})
+  return new Promise((resolve, reject) => {
+    locks
+      .request(`embeddablecut-remote-media:${cacheKey}:${index}`, { ifAvailable }, (lock) => {
+        if (!lock) {
+          resolve(null)
+          return
+        }
+        return new Promise<void>((release) => {
+          let released = false
+          resolve(() => {
+            if (released) return
+            released = true
+            release()
+          })
+        })
+      })
+      .catch(reject)
+  })
 }
 
 function isPlaylist(url: string): boolean {
@@ -185,12 +216,35 @@ async function cachedSize(cache: Cache, cacheKey: string): Promise<number | null
   return Number.isFinite(size) ? size : null
 }
 
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve(value: T): void
+  reject(error: unknown): void
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  // Blocks fetched ahead may never be read; their failures aren't anyone's to handle.
+  promise.catch(() => {})
+  return { promise, resolve, reject }
+}
+
 /**
  * A `fetch` for one remote asset. Pass it as `UrlSource`'s `fetchFn`.
  *
  * @param metadata what to send and how to cache; see {@link RemoteRequestMetadata}.
+ * @param read what the reads are for, which sets their priority; see {@link NetworkRead}.
  */
-export function createRemoteFetch(metadata: RemoteRequestMetadata): typeof fetch {
+export function createRemoteFetch(
+  metadata: RemoteRequestMetadata,
+  read: NetworkRead,
+): typeof fetch {
+  const scheduler = getNetworkScheduler()
   // The first URL read is the asset's own. Any other is a file it references,
   // as an HLS playlist references its variants and segments: each of those is
   // cached under its own path, and read where it is rather than at the asset's
@@ -208,11 +262,20 @@ export function createRemoteFetch(metadata: RemoteRequestMetadata): typeof fetch
     return { url, cacheKey: `${metadata.cacheKey}/${relative}`, relative }
   }
 
-  const network = async (target: RemoteTarget, init: RequestInit): Promise<Response> => {
+  const network = async (
+    target: RemoteTarget,
+    init: RequestInit,
+    claim: NetworkClaim,
+  ): Promise<Response> => {
     const headers = new Headers(init.headers)
     for (const [name, value] of Object.entries(metadata.headers ?? {})) headers.set(name, value)
     const send = (url: string) =>
-      fetch(url, { ...init, headers, credentials: metadata.credentials ?? init.credentials })
+      fetch(url, {
+        ...init,
+        headers,
+        credentials: metadata.credentials ?? init.credentials,
+        priority: fetchPriorityOf(scheduler.priorityOf(claim)),
+      })
     const response = await send(target.url)
     if ((response.status === 401 || response.status === 403) && hooks) {
       const renewed = await hooks.renew(metadata.cacheKey)
@@ -231,6 +294,12 @@ export function createRemoteFetch(metadata: RemoteRequestMetadata): typeof fetch
       headers: init?.headers ?? request?.headers,
       signal: init?.signal ?? request?.signal,
     }
+    let cancelled = false
+    const claim: NetworkClaim = {
+      read,
+      mediaId: metadata.mediaId,
+      orphaned: () => cancelled || requestInit.signal?.aborted === true,
+    }
     const range = parseRange(new Headers(requestInit.headers).get('Range'))
     // A playlist can grow while it's read (a live stream's does), so its
     // bytes are never cached; they're small and read once per input.
@@ -238,67 +307,197 @@ export function createRemoteFetch(metadata: RemoteRequestMetadata): typeof fetch
       metadata.noCache || requestInit.method !== 'GET' || !range || isPlaylist(target.url)
         ? null
         : await openCache()
-    if (!cache || !range) return network(target, requestInit)
+    if (!cache || !range) {
+      // Uncached reads wait their turn to start, but aren't tracked past their headers.
+      const ticket = await scheduler.admit(claim, requestInit.signal)
+      try {
+        return await network(target, requestInit, claim)
+      } finally {
+        ticket.release()
+      }
+    }
     const { cacheKey } = target
 
-    // Fetches blocks `from..to` with one request and stores them. A response
-    // other than 206 is handed back for the caller to pass through.
     let size = await cachedSize(cache, cacheKey)
-    const fetchRun = async (
-      from: number,
-      to: number,
-    ): Promise<Map<number, Uint8Array> | Response> => {
-      const runHeaders = new Headers(requestInit.headers)
-      runHeaders.set(
-        'Range',
-        `bytes=${from * REMOTE_BLOCK_SIZE}-${(to + 1) * REMOTE_BLOCK_SIZE - 1}`,
-      )
-      // A run fills the shared cache, so one reader's abort must not discard it:
-      // mediabunny aborts as soon as it has its bytes, often while the stream
-      // is still fetching ahead, and the next reader would download it again.
-      const response = await network(target, {
-        ...requestInit,
-        headers: runHeaders,
-        signal: undefined,
-      })
-      if (response.status !== 206) return response
-      if (size === null) {
-        size = totalFromContentRange(response.headers.get('Content-Range'))
-        if (size !== null) await cache.put(sizeUrl(cacheKey), new Response(String(size)))
-      }
-      const bytes = new Uint8Array(await response.arrayBuffer())
-      const fetched = new Map<number, Uint8Array>()
-      let storedBytes = 0
-      for (let index = from; index <= to; index++) {
-        const offset = (index - from) * REMOTE_BLOCK_SIZE
-        const block = bytes.slice(offset, Math.min(offset + REMOTE_BLOCK_SIZE, bytes.length))
-        if (block.length === 0) break
-        fetched.set(index, block)
-        // Only a whole block, or the file's last one, is stored.
-        const isLast = size !== null && index * REMOTE_BLOCK_SIZE + block.length >= size
-        if (block.length === REMOTE_BLOCK_SIZE || isLast) {
-          await cache.put(blockUrl(cacheKey, index), new Response(block))
-          storedBytes += block.length
-        }
-      }
-      await touch(cache, cacheKey, storedBytes)
-      return fetched
-    }
+    // Blocks a run in progress delivers to this reader, resolved as each one
+    // completes: `null` when the run was cut before it.
+    const arriving = new Map<number, Deferred<Uint8Array | null>>()
+
     const cachedBlock = async (index: number): Promise<Uint8Array | null> => {
       const hit = await cache.match(blockUrl(cacheKey, index))
       return hit ? new Uint8Array(await hit.arrayBuffer()) : null
     }
 
+    // Fetches blocks `from..to` with one request, holding `ticket` and the
+    // blocks' locks, and stores and delivers each block as it completes.
+    // Resolves once the response starts: with it, if it isn't a 206 for the
+    // caller to pass on.
+    const startRun = (
+      from: number,
+      to: number,
+      ticket: NetworkTicket,
+      locks: Array<() => void>,
+    ): Promise<Response | null> => {
+      const blocks: Array<Deferred<Uint8Array | null>> = []
+      for (let index = from; index <= to; index++) {
+        const block = deferred<Uint8Array | null>()
+        blocks.push(block)
+        arriving.set(index, block)
+      }
+      // A run fills the shared cache, so one reader's abort must not stop it:
+      // mediabunny aborts as soon as it has its bytes, often while the stream
+      // is still fetching ahead, and the next reader would download it again.
+      // Only the scheduler stops a run, for a more urgent read.
+      const controller = new AbortController()
+      let stopAtBoundary = false
+      ticket.onYield = (how) => {
+        if (how === 'now') controller.abort()
+        else stopAtBoundary = true
+      }
+      const head = deferred<Response | null>()
+      void (async () => {
+        let index = from
+        let storedBytes = 0
+        let failure: unknown = null
+        const stores: Array<Promise<void>> = []
+        const complete = (bytes: Uint8Array<ArrayBuffer>) => {
+          blocks[index - from]!.resolve(bytes)
+          // Only a whole block, or the file's last one, is stored.
+          const isLast = size !== null && index * REMOTE_BLOCK_SIZE + bytes.length >= size
+          const unlock = locks[index - from]!
+          if (bytes.length === REMOTE_BLOCK_SIZE || isLast) {
+            storedBytes += bytes.length
+            // The lock holds until the block is stored, so a reader waiting on it finds it.
+            stores.push(cache.put(blockUrl(cacheKey, index), new Response(bytes)).finally(unlock))
+          } else {
+            unlock()
+          }
+          index++
+        }
+        try {
+          const headers = new Headers(requestInit.headers)
+          headers.set(
+            'Range',
+            `bytes=${from * REMOTE_BLOCK_SIZE}-${(to + 1) * REMOTE_BLOCK_SIZE - 1}`,
+          )
+          const response = await network(
+            target,
+            { ...requestInit, headers, signal: controller.signal },
+            claim,
+          )
+          if (response.status !== 206) {
+            head.resolve(response)
+            return
+          }
+          if (size === null) {
+            size = totalFromContentRange(response.headers.get('Content-Range'))
+            if (size !== null) stores.push(cache.put(sizeUrl(cacheKey), new Response(String(size))))
+          }
+          head.resolve(null)
+          const reader = response.body!.getReader()
+          let block = new Uint8Array(REMOTE_BLOCK_SIZE)
+          let filled = 0
+          read: while (index <= to) {
+            const { done, value } = await reader.read()
+            if (done) break
+            ticket.received(value.length)
+            let offset = 0
+            while (offset < value.length) {
+              const take = Math.min(REMOTE_BLOCK_SIZE - filled, value.length - offset)
+              block.set(value.subarray(offset, offset + take), filled)
+              filled += take
+              offset += take
+              if (filled < REMOTE_BLOCK_SIZE) continue
+              complete(block)
+              block = new Uint8Array(REMOTE_BLOCK_SIZE)
+              filled = 0
+              if (stopAtBoundary || index > to) {
+                void reader.cancel().catch(() => {})
+                break read
+              }
+            }
+          }
+          // A short last block: the file's end, or a server that sent too little.
+          if (filled > 0 && index <= to) complete(block.slice(0, filled))
+          if (index <= to && !stopAtBoundary && !controller.signal.aborted) {
+            failure = new Error('Range request returned too little')
+          }
+        } catch (error) {
+          if (!controller.signal.aborted) failure = error
+        } finally {
+          head.resolve(null)
+          for (let rest = index; rest <= to; rest++) {
+            const block = blocks[rest - from]!
+            // A failure stays for the reader to find; a cut block is asked for again.
+            if (failure) {
+              block.reject(failure)
+            } else {
+              block.resolve(null)
+              if (arriving.get(rest) === block) arriving.delete(rest)
+            }
+            locks[rest - from]!()
+          }
+          ticket.release()
+          await Promise.allSettled(stores)
+          await touch(cache, cacheKey, storedBytes)
+        }
+      })()
+      return head.promise
+    }
+
+    // Block `index` for this reader: from a run in progress, the cache, or a
+    // new run, once the scheduler lets this read use the link. A run cut for
+    // a more urgent read keeps the blocks it completed; the rest are asked for again.
+    const obtain = async (index: number, last: number): Promise<Uint8Array | Response> => {
+      for (;;) {
+        const coming = arriving.get(index)
+        const delivered = coming ? await coming.promise : null
+        if (coming && arriving.get(index) === coming) arriving.delete(index)
+        const block = delivered ?? (await cachedBlock(index))
+        if (block) return block
+        if (requestInit.signal?.aborted) throw requestInit.signal.reason
+        const ticket = await scheduler.admit(claim, requestInit.signal)
+        let started = false
+        const locks: Array<() => void> = []
+        try {
+          locks.push((await holdBlockLock(cacheKey, index, false))!)
+          // Another reader (a worker, another tab) may have fetched it meanwhile.
+          const fetchedMeanwhile = await cachedBlock(index)
+          if (fetchedMeanwhile) return fetchedMeanwhile
+          let end = index
+          const most = Math.min(RUN_BLOCKS, ticket.maxBlocks)
+          while (end < last && end - index + 1 < most && !arriving.has(end + 1)) {
+            if (await cache.match(blockUrl(cacheKey, end + 1))) break
+            // A block another reader is fetching ends the run: it'll be in the cache.
+            const lock = await holdBlockLock(cacheKey, end + 1, true)
+            if (!lock) break
+            locks.push(lock)
+            end++
+          }
+          started = true
+          const refused = await startRun(index, end, ticket, locks)
+          if (refused) return refused
+        } finally {
+          if (!started) {
+            for (const unlock of locks) unlock()
+            ticket.release()
+          }
+        }
+      }
+    }
+
     const firstBlock = Math.floor(range.start / REMOTE_BLOCK_SIZE)
-    const pending = new Map<number, Uint8Array>()
     if (size === null) {
       // First read of this asset: one block tells us its size.
-      const first = (await cachedBlock(firstBlock)) ?? (await fetchRun(firstBlock, firstBlock))
+      const first = await obtain(firstBlock, firstBlock)
       if (first instanceof Response) return first
-      if (first instanceof Map) for (const [index, block] of first) pending.set(index, block)
-      else pending.set(firstBlock, first)
+      if (!arriving.has(firstBlock)) {
+        const settled = deferred<Uint8Array | null>()
+        settled.resolve(first)
+        arriving.set(firstBlock, settled)
+      }
     }
-    if (size === null) return network(target, requestInit)
+    if (size === null) return network(target, requestInit, claim)
     const total: number = size
     const lastByte = Math.min(range.end ?? total - 1, total - 1)
     if (range.start > lastByte) {
@@ -315,49 +514,28 @@ export function createRemoteFetch(metadata: RemoteRequestMetadata): typeof fetch
           controller.close()
           return
         }
-        let block = pending.get(next) ?? (await cachedBlock(next))
-        if (!block) {
-          if (requestInit.signal?.aborted) {
-            controller.error(requestInit.signal.reason)
-            return
-          }
-          const failure = await withBlockLock(cacheKey, next, async () => {
-            // Another reader (a worker, another tab) may have fetched it meanwhile.
-            const fetchedMeanwhile = await cachedBlock(next)
-            if (fetchedMeanwhile) {
-              pending.set(next, fetchedMeanwhile)
-              return null
-            }
-            let runEnd = next
-            while (
-              runEnd < lastBlock &&
-              runEnd - next + 1 < RUN_BLOCKS &&
-              !pending.has(runEnd + 1)
-            ) {
-              if (await cache.match(blockUrl(cacheKey, runEnd + 1))) break
-              runEnd++
-            }
-            const run = await fetchRun(next, runEnd)
-            if (run instanceof Response) return `Range request failed: HTTP ${run.status}`
-            for (const [index, fetched] of run) pending.set(index, fetched)
-            return null
-          })
-          if (failure) {
-            controller.error(new Error(failure))
-            return
-          }
-          block = pending.get(next) ?? null
-          if (!block) {
-            controller.error(new Error('Range request returned too little'))
-            return
-          }
+        let block: Uint8Array | Response
+        try {
+          block = await obtain(next, lastBlock)
+        } catch (error) {
+          controller.error(error)
+          return
         }
-        pending.delete(next)
+        if (block instanceof Response) {
+          void block.body?.cancel().catch(() => {})
+          controller.error(new Error(`Range request failed: HTTP ${block.status}`))
+          return
+        }
         const blockStart = next * REMOTE_BLOCK_SIZE
         const from = Math.max(range.start, blockStart) - blockStart
         const to = Math.min(lastByte + 1, blockStart + block.length) - blockStart
         next++
         if (to > from) controller.enqueue(block.subarray(from, to))
+      },
+      cancel() {
+        // Runs in progress carry on into the cache, as background reads.
+        cancelled = true
+        arriving.clear()
       },
     })
     return new Response(body, {

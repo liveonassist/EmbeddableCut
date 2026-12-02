@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { createMediabunnyInputSource } from './mediabunny-input-source'
 import { clearObjectUrlRegistry, registerObjectUrl } from './object-url-registry'
 
+const READ = { read: { purpose: 'preview' as const } }
+
 class MockBlobSource {
   constructor(public readonly blob: Blob) {}
 }
@@ -74,7 +76,7 @@ describe('createMediabunnyInputSource', () => {
       fileSize: file.size,
     })
 
-    const source = createMediabunnyInputSource(mockMediabunny, 'blob:file-handle')
+    const source = createMediabunnyInputSource(mockMediabunny, 'blob:file-handle', READ)
     expect(source).toBeInstanceOf(MockStreamSource)
 
     const streamSource = source as unknown as MockStreamSource
@@ -118,7 +120,7 @@ describe('createMediabunnyInputSource', () => {
       fileSize: file.size,
     })
 
-    const source = createMediabunnyInputSource(mockMediabunny, 'blob:opfs')
+    const source = createMediabunnyInputSource(mockMediabunny, 'blob:opfs', READ)
     expect(source).toBeInstanceOf(MockStreamSource)
 
     const streamSource = source as unknown as MockStreamSource
@@ -131,7 +133,7 @@ describe('createMediabunnyInputSource', () => {
     const blob = new Blob(['blob-data'])
     registerObjectUrl('blob:memory', blob)
 
-    const source = createMediabunnyInputSource(mockMediabunny, 'blob:memory')
+    const source = createMediabunnyInputSource(mockMediabunny, 'blob:memory', READ)
     expect(source).toBeInstanceOf(MockBlobSource)
     expect((source as unknown as MockBlobSource).blob).toBe(blob)
   })
@@ -141,6 +143,7 @@ describe('createMediabunnyInputSource', () => {
     const source = createMediabunnyInputSource(
       mockMediabunny,
       'https://example.com/video.mp4?sig=1',
+      READ,
     )
     expect(source).toBeInstanceOf(MockUrlSource)
     expect((source as unknown as MockUrlSource).url).toBe('https://example.com/video.mp4?sig=1')
@@ -153,7 +156,7 @@ describe('createMediabunnyInputSource', () => {
     vi.stubGlobal('document', undefined)
 
     expect(() =>
-      createMediabunnyInputSource(mockMediabunny, 'blob:http://localhost/media'),
+      createMediabunnyInputSource(mockMediabunny, 'blob:http://localhost/media', READ),
     ).toThrow('Blob URL source is not registered in this worker')
   })
 })

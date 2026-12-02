@@ -1,3 +1,4 @@
+import { watchMediaElementNetwork } from '@/infrastructure/remote-media/media-element-network'
 import { getObjectUrlSourceMetadata } from '@/infrastructure/browser/object-url-registry'
 
 const IDLE_EVICT_MS = 15000
@@ -38,6 +39,7 @@ function configureAudioElement(audio: HTMLAudioElement, src: string): void {
     if (isRemoteMediaUrl(src)) {
       const credentials = getObjectUrlSourceMetadata(src)?.remote?.credentials
       audio.crossOrigin = credentials === 'include' ? 'use-credentials' : 'anonymous'
+      watchMediaElementNetwork(audio)
     } else {
       audio.removeAttribute('crossorigin')
     }

@@ -8,6 +8,7 @@
  * - No 500ms timeout fallbacks needed
  */
 
+import type { NetworkPurpose } from '@/infrastructure/remote-media/network-scheduler'
 import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
@@ -120,7 +121,11 @@ export class VideoFrameExtractor {
   constructor(
     private src: string,
     private itemId: string,
-    private options: { logFrameFailuresAsDebug?: boolean } = {},
+    private options: {
+      logFrameFailuresAsDebug?: boolean
+      /** EmbeddableCut: what the frames are for, which sets a URL source's network priority. */
+      purpose?: NetworkPurpose
+    } = {},
   ) {}
 
   /**
@@ -130,7 +135,9 @@ export class VideoFrameExtractor {
     this.disposed = false
     try {
       const [mb] = await Promise.all([import('mediabunny'), ensureProResDecoderRegistered()])
-      const source = createMediabunnyInputSource(mb, this.src)
+      const source = createMediabunnyInputSource(mb, this.src, {
+        read: { purpose: this.options.purpose ?? 'preview' },
+      })
 
       // Prefer direct file-backed reads for OPFS / file handles, with BlobSource
       // fallback for in-memory blob URLs we manage locally.

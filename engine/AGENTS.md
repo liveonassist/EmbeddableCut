@@ -63,6 +63,9 @@ Don't break these without an architecture discussion in the PR description.
 
 - `storageType: 'url'` media is read where it lives: never copied, never downloaded whole on the playback path. [`docs/MEDIA.md`](../docs/MEDIA.md) is the full picture.
 - **Every mediabunny read of a URL goes through `createRemoteFetch`** (`infrastructure/remote-media/`), via `createMediabunnyInputSource`: host headers, URL renewal, and the shared block cache. Build sources with that factory, never `new UrlSource` directly.
+- **Every remote read names its purpose** (`NetworkRead`, `infrastructure/remote-media/network-scheduler.ts`), which sets its priority: `createMediabunnyInputSource` and `createRemoteFetch` require it. A source kept open across requests changes its `purpose` between them, as the decoder prewarm worker does.
+- **A read of the network waits for `scheduler.admit`, outside the block locks**: one that waited inside a lock would hold back a more urgent reader of that block. A run the scheduler cuts keeps its completed blocks; its reader asks for the rest again.
+- A preview media element of a URL goes through `watchMediaElementNetwork`, so its seeks and stalls hold back scheduled reads.
 - Workers learn how to read a URL from `ObjectUrlSourceMetadata.remote`; pass `getObjectUrlSourceMetadata(src)` with any URL sent to a worker.
 - `features/media-library/services/remote-media.ts` owns which URL each asset reads now, renews through the host's resolver, and moves readers over by invalidating the asset's entry in `blobUrlManager`.
 - Credentials (`headers`) live only in memory, in the remote registry; `MediaMetadata.remote` and asset records never hold them.
