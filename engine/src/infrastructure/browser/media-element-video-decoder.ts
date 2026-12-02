@@ -61,7 +61,7 @@ function waitFor(target: EventTarget, event: string, failure = 'error'): Promise
   })
 }
 
-export function createDecoderClass(mb: Mediabunny) {
+export function createDecoderClass(mb: Mediabunny): Mediabunny['CustomVideoDecoder'] {
   return class MediaElementVideoDecoder extends mb.CustomVideoDecoder {
     /** The GOP being decoded, from its keyframe, in decode order. */
     private gop: EncodedPacket[] = []
