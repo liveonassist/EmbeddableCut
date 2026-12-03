@@ -243,18 +243,26 @@ const cases = [
   },
   {
     name: 'trimStart',
-    op: { op: 'trimStart', id: 'text-1', amount: 5 },
+    op: { op: 'trimStart', id: 'text-1', amount: -4 },
+    ops: [
+      { op: 'trimStart', id: 'text-1', amount: 10 },
+      { op: 'trimStart', id: 'text-1', amount: -4 },
+    ],
     assert: (project) =>
       assert.deepEqual(
         [item(project, 'text-1')?.from, item(project, 'text-1')?.durationInFrames],
-        [5, 85],
+        [6, 84],
       ),
     failure: { op: 'trimStart', id: 'missing', amount: 5 },
   },
   {
     name: 'trimEnd',
-    op: { op: 'trimEnd', id: 'text-1', amount: 5 },
-    assert: (project) => assert.equal(item(project, 'text-1')?.durationInFrames, 95),
+    op: { op: 'trimEnd', id: 'text-1', amount: -15 },
+    ops: [
+      { op: 'trimEnd', id: 'text-1', amount: 5 },
+      { op: 'trimEnd', id: 'text-1', amount: -15 },
+    ],
+    assert: (project) => assert.equal(item(project, 'text-1')?.durationInFrames, 80),
     failure: { op: 'trimEnd', id: 'missing', amount: 5 },
   },
   {

@@ -14,6 +14,8 @@ const uuidV7Schema = z
 const finite = z.number().finite()
 const frame = z.number().int().nonnegative()
 const positiveFrames = z.number().int().positive()
+/** Frames an edge moves: positive later, negative earlier. */
+const frameDelta = z.number().int()
 const seconds = finite.nonnegative()
 const projectObject = z.record(z.string(), z.unknown())
 const params = z.record(z.string(), z.union([z.number(), z.boolean(), z.string()]))
@@ -227,7 +229,7 @@ const opSchemas = [
     .object({
       op: z.literal('trimStart'),
       id,
-      amount: positiveFrames,
+      amount: frameDelta,
       linked: z.boolean().optional(),
     })
     .strict(),
@@ -235,7 +237,7 @@ const opSchemas = [
     .object({
       op: z.literal('trimEnd'),
       id,
-      amount: positiveFrames,
+      amount: frameDelta,
       linked: z.boolean().optional(),
     })
     .strict(),
@@ -367,8 +369,8 @@ function samplesDescription(name) {
     moveItem: 'Move an existing item',
     removeItems: 'Remove existing items atomically',
     split: 'Split an item at a frame',
-    trimStart: 'Trim frames from an item start',
-    trimEnd: 'Trim frames from an item end',
+    trimStart: 'Move an item start by frames (positive shortens, negative lengthens)',
+    trimEnd: 'Move an item end by frames (positive lengthens, negative shortens)',
     addTransition: 'Add a transition between clips',
     updateTransition: 'Update an existing transition',
     removeTransition: 'Remove an existing transition',
@@ -752,7 +754,7 @@ const checkpointRecipeOperationSchema = z.discriminatedUnion('op', [
       callerId: portableIdSchema,
       op: z.literal('trimStart'),
       id: checkpointResourceSchema,
-      amount: positiveFrames,
+      amount: frameDelta,
       linked: z.boolean(),
     })
     .strict(),
@@ -761,7 +763,7 @@ const checkpointRecipeOperationSchema = z.discriminatedUnion('op', [
       callerId: portableIdSchema,
       op: z.literal('trimEnd'),
       id: checkpointResourceSchema,
-      amount: positiveFrames,
+      amount: frameDelta,
       linked: z.boolean(),
     })
     .strict(),

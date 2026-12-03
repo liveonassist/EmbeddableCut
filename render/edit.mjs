@@ -25,8 +25,8 @@
 //   moveItem     { id, from, trackId? }
 //   removeItems  { ids: [<id>...] }
 //   split        { id, frame }
-//   trimStart    { id, amount }
-//   trimEnd      { id, amount }
+//   trimStart    { id, amount }   amount > 0 starts later (shorter), < 0 earlier (longer)
+//   trimEnd      { id, amount }   amount > 0 ends later (longer), < 0 earlier (shorter)
 //   addTransition{ leftClipId, rightClipId, type?, durationInFrames? }
 //   updateTransition { id, durationInFrames?, presentation?, direction?, timing?, alignment?, properties? }
 //   removeTransition { id }
