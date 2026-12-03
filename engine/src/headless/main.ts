@@ -16,7 +16,7 @@
  * layer being present.
  */
 import type { Project } from '@/types/project'
-import type { TimelineTrack, TimelineItem, TextItem } from '@/types/timeline'
+import type { ProjectMarker, TimelineTrack, TimelineItem, TextItem } from '@/types/timeline'
 import type { Transition } from '@/types/transition'
 import type { ItemKeyframes } from '@/types/keyframe'
 import type { AudioEqSettings } from '@/types/audio'
@@ -53,6 +53,7 @@ import type { ClientVideoContainer } from '@/runtime/renderer/client-renderer'
 import { resolveMediaUrls } from '@/features/media-library/utils/media-resolver'
 import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
 import { EffectsPipeline } from '@/infrastructure/gpu-effects/effects-pipeline'
+import { convertProjectFrameRate } from '@/features/timeline/utils/convert-frame-rate'
 import {
   useCompositionsStore,
   type SubComposition,
@@ -721,32 +722,50 @@ export async function renderProject(input: HeadlessProjectInput): Promise<Headle
   }
 
   const meta = project.metadata
+  const projectFps = meta?.fps ?? 30
+  // EmbeddableCut: the renderer draws at the timeline's rate, so a video at
+  // another rate moves the timeline there, every frame count keeping its time.
+  // An explicit range is already in the output's frames.
+  const fps = settings.mode === 'video' && settings.fps > 0 ? settings.fps : projectFps
+  const { main, compositions } = convertProjectFrameRate(
+    {
+      items: (timeline.items ?? []) as unknown as TimelineItem[],
+      transitions: (timeline.transitions ?? []) as Transition[],
+      keyframes: (timeline.keyframes ?? []) as unknown as ItemKeyframes[],
+      markers: (timeline.markers ?? []) as ProjectMarker[],
+      inPoint: timeline.inPoint ?? null,
+      outPoint: timeline.outPoint ?? null,
+    },
+    (timeline.compositions ?? []) as unknown as SubComposition[],
+    projectFps,
+    fps,
+  )
   const hasExplicitRange = input.inPoint != null || input.outPoint != null
   const inPoint = hasExplicitRange
     ? (input.inPoint ?? null)
     : renderWholeProject
       ? null
-      : (timeline.inPoint ?? null)
+      : main.inPoint
   const outPoint = hasExplicitRange
     ? (input.outPoint ?? null)
     : renderWholeProject
       ? null
-      : (timeline.outPoint ?? null)
+      : main.outPoint
 
   return renderTimeline({
     tracks: (timeline.tracks ?? []) as unknown as TimelineTrack[],
-    items: (timeline.items ?? []) as unknown as TimelineItem[],
-    transitions: (timeline.transitions ?? []) as Transition[],
-    fps: meta?.fps ?? 30,
+    items: main.items,
+    transitions: main.transitions,
+    fps,
     width: meta?.width ?? 1920,
     height: meta?.height ?? 1080,
     inPoint,
     outPoint,
-    keyframes: (timeline.keyframes ?? []) as unknown as ItemKeyframes[],
+    keyframes: main.keyframes,
     backgroundColor: meta?.backgroundColor,
     busAudioEq: timeline.busAudioEq,
     masterBusDb: timeline.masterBusDb,
-    compositions: (timeline.compositions ?? []) as unknown as SubComposition[],
+    compositions,
     media,
     settings,
     outputFileName,

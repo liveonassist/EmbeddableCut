@@ -261,11 +261,7 @@ export function convertTimelineFrameRate<T extends FrameRateContent>(
  * Compound clips place their composition in its own frames. After that
  * composition moves to `toFps`, its wrappers' source fields follow it.
  */
-export function convertWrapperSource(
-  item: TimelineItem,
-  fromFps: number,
-  toFps: number,
-): TimelineItem {
+function convertWrapperSource(item: TimelineItem, fromFps: number, toFps: number): TimelineItem {
   if (item.compositionId === undefined) return item
   const scale = (value: number | undefined) =>
     value === undefined ? undefined : convertFrame(value, fromFps, toFps)
@@ -284,4 +280,62 @@ export function convertWrapperSource(
     if (value !== undefined) scaled[field] = value
   }
   return scaled
+}
+
+/** A stored composition: a timeline with a rate and length of its own. */
+interface FrameRateComposition extends Omit<FrameRateContent, 'markers' | 'inPoint' | 'outPoint'> {
+  id: string
+  fps: number
+  durationInFrames: number
+  markers?: ProjectMarker[]
+  inPoint?: number | null
+  outPoint?: number | null
+}
+
+/**
+ * Main, and every composition that runs at the project's rate, at `toFps`. A
+ * composition with a rate of its own is an independent clip played at that
+ * rate, so it keeps its frames; only the wrappers of those that move follow.
+ */
+export function convertProjectFrameRate<M extends FrameRateContent, C extends FrameRateComposition>(
+  main: M,
+  compositions: C[],
+  fromFps: number,
+  toFps: number,
+): { main: M; compositions: C[] } {
+  if (fromFps === toFps || !(fromFps > 0) || !(toFps > 0)) return { main, compositions }
+  const followers = new Set(compositions.filter((c) => c.fps === fromFps).map((c) => c.id))
+  const follow = (item: TimelineItem) =>
+    item.compositionId !== undefined && followers.has(item.compositionId)
+      ? convertWrapperSource(item, fromFps, toFps)
+      : item
+
+  const converted = convertTimelineFrameRate(main, fromFps, toFps)
+  return {
+    main: { ...converted, items: converted.items.map(follow) },
+    compositions: compositions.map((composition) => {
+      if (!followers.has(composition.id)) {
+        return { ...composition, items: composition.items.map(follow) }
+      }
+      const timeline = convertTimelineFrameRate(
+        {
+          ...composition,
+          markers: composition.markers ?? [],
+          inPoint: composition.inPoint ?? null,
+          outPoint: composition.outPoint ?? null,
+        },
+        fromFps,
+        toFps,
+      )
+      return {
+        ...timeline,
+        items: timeline.items.map(follow),
+        fps: toFps,
+        durationInFrames: Math.max(
+          composition.durationInFrames > 0 ? 1 : 0,
+          convertFrame(composition.durationInFrames, fromFps, toFps),
+        ),
+      }
+    }),
+  }
 }

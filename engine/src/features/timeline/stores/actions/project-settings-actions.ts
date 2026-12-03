@@ -12,11 +12,7 @@ import { updateProject } from '@/infrastructure/storage'
 import { isDetachedProject } from '@/shared/projects/detached-project'
 import { usePlaybackStore } from '@/shared/state/playback'
 import type { Project, ProjectResolution } from '@/types/project'
-import {
-  convertFrame,
-  convertTimelineFrameRate,
-  convertWrapperSource,
-} from '../../utils/convert-frame-rate'
+import { convertFrame, convertProjectFrameRate } from '../../utils/convert-frame-rate'
 import { readCanvasFraming, refitCanvas, type CanvasFraming } from '../../utils/refit-canvas'
 import { useCompositionNavigationStore } from '../composition-navigation-store'
 import { useCompositionsStore } from '../compositions-store'
@@ -96,16 +92,10 @@ function writeProjectMetadata(project: Project, metadata: ProjectResolution): vo
 }
 
 /** Moves Main, and every composition that runs at the project's rate, to `toFps`. */
-function convertProjectFrameRate(fromFps: number, toFps: number): void {
+function moveProjectFrameRate(fromFps: number, toFps: number): void {
   const items = useItemsStore.getState()
   const markers = useMarkersStore.getState()
-  const compositions = useCompositionsStore.getState().compositions
-  // One with a rate of its own is an independent clip, played at that rate.
-  const followers = new Set(compositions.filter((c) => c.fps === fromFps).map((c) => c.id))
-  const followWrappers = <T extends { compositionId?: string }>(item: T) =>
-    item.compositionId !== undefined && followers.has(item.compositionId)
-
-  const main = convertTimelineFrameRate(
+  const { main, compositions } = convertProjectFrameRate(
     {
       items: items.items,
       transitions: useTransitionsStore.getState().transitions,
@@ -114,39 +104,12 @@ function convertProjectFrameRate(fromFps: number, toFps: number): void {
       inPoint: markers.inPoint,
       outPoint: markers.outPoint,
     },
+    useCompositionsStore.getState().compositions,
     fromFps,
     toFps,
   )
-  const follow = (item: (typeof main.items)[number]) =>
-    followWrappers(item) ? convertWrapperSource(item, fromFps, toFps) : item
-
-  useCompositionsStore.getState().setCompositions(
-    compositions.map((composition) => {
-      if (!followers.has(composition.id)) {
-        return { ...composition, items: composition.items.map(follow) }
-      }
-      const converted = convertTimelineFrameRate(
-        {
-          ...composition,
-          markers: composition.markers ?? [],
-          inPoint: composition.inPoint ?? null,
-          outPoint: composition.outPoint ?? null,
-        },
-        fromFps,
-        toFps,
-      )
-      return {
-        ...converted,
-        items: converted.items.map(follow),
-        fps: toFps,
-        durationInFrames: Math.max(
-          composition.durationInFrames > 0 ? 1 : 0,
-          convertFrame(composition.durationInFrames, fromFps, toFps),
-        ),
-      }
-    }),
-  )
-  items.setItems(main.items.map(follow))
+  useCompositionsStore.getState().setCompositions(compositions)
+  items.setItems(main.items)
   useTransitionsStore.getState().setTransitions(main.transitions)
   useKeyframesStore.getState().setKeyframes(main.keyframes)
   useMarkersStore.getState().setMarkers(main.markers)
@@ -209,7 +172,7 @@ export function changeProjectSettings(change: ProjectSettingsChange): void {
         useKeyframesStore.getState().setKeyframes(refit.keyframes)
         lastFraming = { projectId: project.id, framing }
       }
-      if (retimed) convertProjectFrameRate(fps, next.fps)
+      if (retimed) moveProjectFrameRate(fps, next.fps)
       writeProjectMetadata(project, next)
       useTimelineSettingsStore.getState().markDirty()
     })

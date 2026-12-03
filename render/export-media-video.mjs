@@ -259,6 +259,27 @@ function crossfadeProject(videoUrl, audioUrl) {
   }
 }
 
+async function countVideoFrames(file) {
+  const { stdout } = await execFileAsync(
+    'ffprobe',
+    [
+      '-v',
+      'error',
+      '-count_frames',
+      '-select_streams',
+      'v:0',
+      '-show_entries',
+      'stream=nb_read_frames',
+      '-of',
+      'csv=p=0',
+      '--',
+      file,
+    ],
+    { encoding: 'utf8', timeout: 30_000 },
+  )
+  return Number(stdout.trim())
+}
+
 async function decodeFrame(file, outPath) {
   await execFileAsync(
     'ffmpeg',
@@ -430,6 +451,35 @@ async function main() {
       'exported audio is silent',
     )
 
+    // An output rate other than the project's keeps every second a second.
+    const retimedFps = 24
+    const retimedPath = path.join(tempDir, 'export-retimed.webm')
+    const retimedDownload = page.waitForEvent('download', { timeout: 180_000 })
+    retimedDownload.catch(() => {})
+    const retimed = await page.evaluate(
+      (input) => window.embeddablecut.renderProject(input),
+      projectInput(server.mediaUrl(VIDEO_MEDIA_ID), server.mediaUrl(AUDIO_MEDIA_ID), retimedFps),
+    )
+    await (await retimedDownload).saveAs(retimedPath)
+    assert.equal(retimed.ok, true, `retimed render failed: ${JSON.stringify(retimed.warnings)}`)
+    const [retimedVideo] = (await probeStreams(retimedPath)).streams.filter(
+      (stream) => stream.codec_type === 'video',
+    )
+    const [retimedNumerator, retimedDenominator = '1'] = String(
+      retimedVideo.avg_frame_rate,
+    ).split('/')
+    assert.equal(
+      Number(retimedNumerator) / Number(retimedDenominator),
+      retimedFps,
+      `retimed artifact fps ${retimedVideo.avg_frame_rate}`,
+    )
+    const retimedFrames = await countVideoFrames(retimedPath)
+    assert.equal(
+      retimedFrames,
+      retimedFps * DURATION_SECONDS,
+      `retimed frame count ${retimedFrames}`,
+    )
+
     // Headless Chrome has drawn every transition black, GPU or not.
     const crossfadePath = path.join(tempDir, 'crossfade.png')
     const crossfadeDownload = page.waitForEvent('download', { timeout: 180_000 })
@@ -454,7 +504,8 @@ async function main() {
 
     process.stdout.write(
       `Export contract passed (${size} bytes, ${videos.length}v/${audios.length}a, ` +
-        `${video.width}x${video.height}@${video.avg_frame_rate}, ${durationSeconds.toFixed(2)}s; crossfade drawn)\n`,
+        `${video.width}x${video.height}@${video.avg_frame_rate}, ${durationSeconds.toFixed(2)}s; ` +
+        `retimed to ${retimedVideo.avg_frame_rate}, ${retimedFrames} frames; crossfade drawn)\n`,
     )
   } finally {
     await browser.close()
