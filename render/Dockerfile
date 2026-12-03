@@ -17,7 +17,8 @@
 #   -v /srv/extensions:/extensions:ro -e EMBEDDABLECUT_EXTENSIONS=/extensions/looks.js
 FROM docker.io/library/node:24-bookworm
 
-# Google Chrome (proprietary codecs) + software Vulkan (lavapipe) for WebGPU + fonts.
+# Google Chrome (proprietary codecs) + software Vulkan (lavapipe) for WebGPU + fonts,
+# and ffmpeg/ffprobe, which conform and check final renders.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates wget gnupg \
  && wget -qO- https://dl.google.com/linux/linux_signing_key.pub \
@@ -29,6 +30,7 @@ RUN apt-get update \
       google-chrome-stable \
       mesa-vulkan-drivers libvulkan1 vulkan-tools \
       fonts-liberation fonts-noto-color-emoji \
+      ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
