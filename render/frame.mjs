@@ -24,7 +24,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs, chromeLaunchArgs } from './lib/cli.mjs'
-import { withHarnessPage } from './lib/page-session.mjs'
+import { probeGpu, withHarnessPage } from './lib/page-session.mjs'
 import { startHarness, loadJobProject, resolveProjectMedia } from './lib/render-core.mjs'
 
 const MIME_BY_FORMAT = {
@@ -88,6 +88,7 @@ async function grabFrame(page, { args, workspace, mediaUrlOf, outPath, mime, fra
   }
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true })
+  await probeGpu(page)
   const started = Date.now()
   const downloadPromise = page.waitForEvent('download', { timeout: 5 * 60_000 })
   downloadPromise.catch(() => {})

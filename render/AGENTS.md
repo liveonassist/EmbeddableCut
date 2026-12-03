@@ -25,7 +25,7 @@ just render image                                # the container image (render/D
 - `lib/lifecycle-store.mjs`, `lib/checkpoint-operations.mjs`, `lib/idempotency.mjs`, `lib/operation-queue.mjs` — the service's revisions, crash-safe operations, idempotent writes and single-page queue.
 - `lib/paths.mjs` — where the built harness is: `EMBEDDABLECUT_HARNESS_DIR`, else `web/dist`.
 - `server.mjs` — the static harness server (COOP/COEP/CORP, Range requests for `/media/:id`, extension modules at `/extensions/<n>/<file>`).
-- The page side is `sdk/src/harness/harness.ts`: the engine's render API from `engine/src/headless/main.ts`, plus `installExtensions`, `readDocument` and `describe`.
+- The page side is `sdk/src/harness/harness.ts`: the engine's render API from `engine/src/headless/main.ts`, plus `installExtensions`, `readDocument`, `describe` and `gpu`.
 
 ## Conventions
 
@@ -34,8 +34,10 @@ just render image                                # the container image (render/D
 - **The `firefox` launcher is often a wrapper script**: `launchFirefox` starts it in its own process group and kills the group, or the browser outlives it and keeps the profile locked.
 - The service binds to 127.0.0.1 and has no authentication. Put it behind something that does before exposing it; the container binds 0.0.0.0 for its own network.
 - One warm page serves every request, serialized through the operation queue; scale out with more processes or containers, each with its own workspace lock.
-- Software WebGPU (lavapipe in the container) rejects GPU-effect renders, which can come out blank there. Real-GPU effects need a GPU host.
+- **Headless Chrome renders no GPU effects.** Its WebGPU output can't be drawn into a 2D canvas, on lavapipe and on a real NVIDIA GPU alike (Chrome 157, 158), so the engine refuses the device (`gpuCanvasReachesCanvas2d`): transitions take the Canvas2D fallback and the service refuses GPU-effect renders with `HARDWARE_GPU_REQUIRED`.
+- **`probeGpu` is the GPU verdict**: the harness's `gpu()`, taken once per page after Chrome's GPU process is up. For about a second after launch `requestAdapter()` returns null even on a GPU host, so `renderJob` and `frame.mjs` call it before rendering.
 - `--disable-accelerated-2d-canvas` is a default launch flag (`chromeLaunchArgs`): on the container's software GL stack Chrome accelerates 2D canvases, and one drawn into another comes back empty, which blanked even the Canvas2D transitions.
+- **Check pixels, not summaries:** `export-media-video.mjs` asserts contrast in a crossfade frame.
 - Every response carries `apiVersion`; a change to a request or response shape bumps `HEADLESS_API_VERSION` in `lib/contract.mjs`. That version is upstream's: what EmbeddableCut adds (`projectDocument`, `renderer`) is announced in `/v1/capabilities` instead, so upstream's numbering stays its own.
 - **A project document is read in the page** (`readProjectDocumentInPage`), under the SDK's schema rules, and refused outside the operation queue (`acceptProjectDocument`): a bad document is the client's error, and the queue treats anything thrown inside it as the page failing and recreates it.
 - **Extensions load before the first request** (`--extension`, `EMBEDDABLECUT_EXTENSIONS`), in every page the service opens or recreates (`PageSession`'s `extensionUrls`); `describe()` reports them.

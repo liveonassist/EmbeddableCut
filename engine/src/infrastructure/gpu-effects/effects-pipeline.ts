@@ -6,6 +6,7 @@ import {
 import { drawFullscreenCanvasPass } from '@/infrastructure/gpu-shared/fullscreen-canvas-pass'
 import { FULLSCREEN_QUAD_WGSL } from '@/infrastructure/gpu-shared/fullscreen-quad'
 import { COMMON_WGSL } from './common'
+import { gpuCanvasReachesCanvas2d } from './canvas-readback'
 import type {
   EffectDataTexturePayload,
   EffectDataTextureSpec,
@@ -320,6 +321,11 @@ export class EffectsPipeline {
         const adapter = await navigator.gpu.requestAdapter()
         if (!adapter) return null
         const device = await adapter.requestDevice()
+        if (!(await gpuCanvasReachesCanvas2d(device))) {
+          getLogger().warn('WebGPU output does not reach 2D canvases here; using Canvas2D')
+          device.destroy()
+          return null
+        }
         EffectsPipeline._cachedDevice = device
         device.lost.then(() => {
           if (EffectsPipeline._cachedDevice === device) {

@@ -280,9 +280,8 @@ async function main() {
   }
   if (isSoftwareGpu(gpu)) {
     console.warn(
-      'WARNING: WebGPU is software (no real GPU) — GPU-effect renders are rejected. ' +
-        'Run on a Linux host with an NVIDIA GPU + Container Toolkit (--gpus all ' +
-        '-e NVIDIA_DRIVER_CAPABILITIES=all), or render natively on Windows/macOS.',
+      'WARNING: no usable hardware WebGPU (none, software-only, or output a 2D canvas ' +
+        "can't draw) — GPU-effect renders are rejected; transitions use Canvas2D.",
     )
   }
 

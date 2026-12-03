@@ -52,6 +52,7 @@ import {
 import type { ClientVideoContainer } from '@/runtime/renderer/client-renderer'
 import { resolveMediaUrls } from '@/features/media-library/utils/media-resolver'
 import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
+import { EffectsPipeline } from '@/infrastructure/gpu-effects/effects-pipeline'
 import {
   useCompositionsStore,
   type SubComposition,
@@ -501,28 +502,14 @@ function effectiveFileName(requested: string | undefined, settings: ClientExport
   return `${requested.replace(/\.[^./\\]+$/, '')}.${settings.container}`
 }
 
-let webGpuAvailable: Promise<boolean> | null = null
-/** Memoised: validation, the GPU assert and the render path all ask the same question. */
-function detectWebGpuOnce(): Promise<boolean> {
-  webGpuAvailable ??= detectWebGpu()
-  return webGpuAvailable
-}
-
+/**
+ * The renderer's own verdict: the effects pipeline's device, which it refuses
+ * where GPU output can't reach a 2D canvas. Not memoised here: the pipeline
+ * caches a good device, and a `false` from before the GPU process is up mustn't
+ * stick.
+ */
 async function detectWebGpu(): Promise<boolean> {
-  try {
-    if (!('gpu' in navigator) || !navigator.gpu) return false
-    const adapter = await navigator.gpu.requestAdapter()
-    if (!adapter) return false
-    // An adapter is not enough: device acquisition is what actually fails on
-    // headless/software stacks, and reporting "GPU available" on the strength of
-    // an adapter alone would suppress warnings for presets that then fall back.
-    const device = await adapter.requestDevice()
-    if (!device) return false
-    device.destroy()
-    return true
-  } catch {
-    return false
-  }
+  return (await EffectsPipeline.requestCachedDevice()) !== null
 }
 
 const hasEnabledEffects = (items: Array<{ effects?: ItemEffect[] }>): boolean =>
@@ -558,8 +545,8 @@ async function assertGpuForComposition(
   if (needsGpuEffects) {
     throw new Error(
       'This project uses GPU effects but WebGPU is unavailable in this environment, ' +
-        'so effects cannot render. Launch Chrome with --enable-unsafe-webgpu on a machine ' +
-        'with a GPU (or SwiftShader/Vulkan in headless/Docker).',
+        'so effects cannot render. It needs Chrome with --enable-unsafe-webgpu and a ' +
+        'WebGPU canvas that a 2D canvas can draw, which headless Chrome lacks.',
     )
   }
   const warning: HeadlessRenderWarning = {
@@ -668,7 +655,7 @@ export async function renderTimeline(input: HeadlessTimelineInput): Promise<Head
   // plus source-overrun checks. Logged always; fatal before render in --strict.
   const mediaById = buildMediaMetadataMap(media)
   warnings.unshift(
-    ...runLoadValidation(input, items, compositions, fps, mediaById, await detectWebGpuOnce()),
+    ...runLoadValidation(input, items, compositions, fps, mediaById, await detectWebGpu()),
   )
 
   const composition: CompositionInputProps = convertTimelineToComposition(
@@ -972,7 +959,7 @@ function buildComposition(view: MigratedTimelineView): CompositionInputProps {
 // fallow-ignore-next-line complexity
 export async function renderFrame(input: HeadlessFrameInput): Promise<HeadlessFrameSummary> {
   const view = extractTimeline(input.project)
-  const gpuAvailable = await detectWebGpuOnce()
+  const gpuAvailable = await detectWebGpu()
   const frame = resolveTargetFrame(view, input)
   const validationWarnings = [
     ...projectWarningsToHeadless(view.projectWarnings),
@@ -1123,7 +1110,7 @@ function computeTextLayout(
 // fallow-ignore-next-line complexity
 export async function dumpLayout(input: HeadlessLayoutInput): Promise<HeadlessLayoutResult> {
   const view = extractTimeline(input.project)
-  const gpuAvailable = await detectWebGpuOnce()
+  const gpuAvailable = await detectWebGpu()
   const frame = resolveTargetFrame(view, input)
   const validationWarnings = [
     ...projectWarningsToHeadless(view.projectWarnings),

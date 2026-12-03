@@ -16,6 +16,7 @@ import {
   SchemaError,
 } from '@embeddablecut/engine/schema/index'
 import { editProject } from '@embeddablecut/engine/headless/edit'
+import { EffectsPipeline } from '@embeddablecut/engine/infrastructure/gpu-effects/effects-pipeline'
 import { editOperationNames } from '@embeddablecut/engine/headless/edit-ops'
 import {
   createProjectForHeadless,
@@ -108,6 +109,17 @@ function describe() {
   }
 }
 
+/**
+ * The WebGPU device effects and transitions render with, as the engine judges
+ * it: none where its output can't reach a 2D canvas, which renders them black.
+ */
+async function gpu() {
+  const device = await EffectsPipeline.requestCachedDevice()
+  if (!device) return { available: false as const }
+  const { vendor, architecture, description } = device.adapterInfo
+  return { available: true as const, vendor, architecture, description }
+}
+
 interface EmbeddableCutHeadlessApi {
   ready: true
   renderTimeline: typeof renderTimeline
@@ -121,6 +133,7 @@ interface EmbeddableCutHeadlessApi {
   installExtensions: typeof installExtensions
   readDocument: typeof readDocument
   describe: typeof describe
+  gpu: typeof gpu
 }
 
 declare global {
@@ -142,5 +155,6 @@ window.embeddablecut = {
   installExtensions,
   readDocument,
   describe,
+  gpu,
 }
 log.info('Headless harness ready')

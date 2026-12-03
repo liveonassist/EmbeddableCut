@@ -16,6 +16,7 @@ import { createMediaServer } from '../media-server.mjs'
 import { createHarnessServer } from '../server.mjs'
 import { normalizeRenderInput, renderRequestSchema, validate } from './contract.mjs'
 import { HttpError } from './http-security.mjs'
+import { probeGpu } from './page-session.mjs'
 import { HARNESS_DIST } from './paths.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -276,8 +277,8 @@ class HardwareGpuRequiredError extends HttpError {
     super(
       422,
       'HARDWARE_GPU_REQUIRED',
-      'This project uses GPU effects, but the active WebGPU adapter is software-only. ' +
-        'Run on a native Linux host with NVIDIA Vulkan support or render natively.',
+      'This project uses GPU effects, but this renderer has no usable hardware WebGPU ' +
+        "(none, software-only, or output a 2D canvas can't draw).",
     )
     this.name = 'HardwareGpuRequiredError'
   }
@@ -328,6 +329,7 @@ export async function renderJob(
   if (job.missing.length > 0) {
     if (!allowMissingMedia) throw new MissingMediaError(job.missing)
   }
+  await probeGpu(page)
   const preparationWarnings = []
   if (job.missing.length > 0)
     preparationWarnings.push({

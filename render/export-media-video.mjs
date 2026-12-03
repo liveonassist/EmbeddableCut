@@ -195,6 +195,79 @@ function renderInput(videoUrl, audioUrl) {
   }
 }
 
+/** The same clip as a project at FPS, rendered at `fps`. */
+function projectInput(videoUrl, audioUrl, fps) {
+  const { tracks, items, media, settings } = renderInput(videoUrl, audioUrl)
+  return {
+    project: {
+      id: 'export-contract',
+      name: 'Export contract',
+      description: '',
+      createdAt: 1735689600000,
+      updatedAt: 1735689600000,
+      duration: DURATION_SECONDS,
+      schemaVersion: 10,
+      metadata: { width: WIDTH, height: HEIGHT, fps: FPS, backgroundColor: '#000000' },
+      timeline: { masterBusDb: 0, tracks, items, transitions: [] },
+    },
+    media,
+    settings: { ...settings, fps },
+    outputFileName: 'export-retimed.webm',
+  }
+}
+
+/**
+ * Two cuts of the clip with a crossfade between them, each leaving the other a
+ * handle. A frame inside the transition draws both, through the GPU transition
+ * pipeline or its Canvas2D fallback.
+ */
+function crossfadeProject(videoUrl, audioUrl) {
+  const { project, media } = projectInput(videoUrl, audioUrl, FPS)
+  const [clip] = project.timeline.items
+  const half = DURATION_FRAMES / 2
+  const cut = (id, from, sourceStart) => ({
+    ...clip,
+    id,
+    from,
+    durationInFrames: half,
+    sourceStart,
+    sourceEnd: sourceStart + half,
+  })
+  return {
+    project: {
+      ...project,
+      timeline: {
+        ...project.timeline,
+        tracks: project.timeline.tracks.slice(0, 1),
+        items: [cut('left', 0, 0), cut('right', half, half / 2)],
+        transitions: [
+          {
+            id: 'crossfade',
+            leftClipId: 'left',
+            rightClipId: 'right',
+            trackId: clip.trackId,
+            type: 'crossfade',
+            presentation: 'fade',
+            timing: 'linear',
+            alignment: 0.5,
+            durationInFrames: half / 2,
+          },
+        ],
+      },
+    },
+    media: media.filter((entry) => entry.mediaId === VIDEO_MEDIA_ID),
+  }
+}
+
+async function decodeFrame(file, outPath) {
+  await execFileAsync(
+    'ffmpeg',
+    ['-v', 'error', '-y', '-i', file, '-f', 'rawvideo', '-pix_fmt', 'rgb24', outPath],
+    { encoding: 'utf8', timeout: 60_000 },
+  )
+  return fs.readFileSync(outPath)
+}
+
 async function probeStreams(file) {
   const { stdout } = await execFileAsync(
     'ffprobe',
@@ -357,9 +430,31 @@ async function main() {
       'exported audio is silent',
     )
 
+    // Headless Chrome has drawn every transition black, GPU or not.
+    const crossfadePath = path.join(tempDir, 'crossfade.png')
+    const crossfadeDownload = page.waitForEvent('download', { timeout: 180_000 })
+    crossfadeDownload.catch(() => {})
+    const crossfade = await page.evaluate((input) => window.embeddablecut.renderFrame(input), {
+      ...crossfadeProject(server.mediaUrl(VIDEO_MEDIA_ID), server.mediaUrl(AUDIO_MEDIA_ID)),
+      frame: DURATION_FRAMES / 2,
+    })
+    await (await crossfadeDownload).saveAs(crossfadePath)
+    assert.equal(
+      crossfade.ok,
+      true,
+      `crossfade frame failed: ${JSON.stringify(crossfade.warnings)}`,
+    )
+    const crossfadeContrast = frameContrast(
+      await decodeFrame(crossfadePath, path.join(tempDir, 'crossfade.raw')),
+    )
+    assert.ok(
+      crossfadeContrast >= 64,
+      `the crossfade frame has no contrast (${crossfadeContrast}); the transition rendered empty`,
+    )
+
     process.stdout.write(
       `Export contract passed (${size} bytes, ${videos.length}v/${audios.length}a, ` +
-        `${video.width}x${video.height}@${video.avg_frame_rate}, ${durationSeconds.toFixed(2)}s)\n`,
+        `${video.width}x${video.height}@${video.avg_frame_rate}, ${durationSeconds.toFixed(2)}s; crossfade drawn)\n`,
     )
   } finally {
     await browser.close()

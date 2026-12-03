@@ -45,22 +45,29 @@ export async function installExtensions(page, extensionUrls) {
   return page.evaluate((urls) => window.embeddablecut.installExtensions(urls), extensionUrls)
 }
 
-export async function probeGpu(page) {
-  return page
-    .evaluate(async () => {
-      if (!globalThis.navigator?.gpu) return { available: false }
-      const adapter = await navigator.gpu.requestAdapter()
-      if (!adapter) return { available: false }
-      const info = adapter.info ?? {}
-      return {
-        available: true,
-        vendor: info.vendor ?? '',
-        architecture: info.architecture ?? '',
-        description: info.description ?? '',
+/**
+ * The engine's WebGPU verdict, taken once Chrome's GPU process is up: for about
+ * a second after launch `requestAdapter()` returns null even on a GPU host, and
+ * a verdict taken then sticks for the page. Renders call it first for the same
+ * reason; it waits once per page.
+ */
+export function probeGpu(page, { readyTimeoutMs = 3_000 } = {}) {
+  let verdict = gpuVerdicts.get(page)
+  if (verdict) return verdict
+  verdict = page
+    .evaluate(async (timeoutMs) => {
+      if (navigator.gpu) {
+        const deadline = performance.now() + timeoutMs
+        while (!(await navigator.gpu.requestAdapter()) && performance.now() < deadline)
+          await new Promise((resolve) => setTimeout(resolve, 100))
       }
-    })
+      return window.embeddablecut.gpu()
+    }, readyTimeoutMs)
     .catch(() => ({ available: false }))
+  gpuVerdicts.set(page, verdict)
+  return verdict
 }
+const gpuVerdicts = new WeakMap()
 
 /** Owns the disposable browser context/page used by the warm service. */
 export class PageSession {
