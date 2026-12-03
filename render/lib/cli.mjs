@@ -54,6 +54,10 @@ export function chromeLaunchArgs() {
     '--enable-unsafe-webgpu',
     '--enable-features=Vulkan',
     '--ignore-gpu-blocklist',
+    // Headless Chrome on a software GL stack (the container) accelerates 2D
+    // canvases there, and one drawn into another comes back empty: every
+    // transition rendered black.
+    '--disable-accelerated-2d-canvas',
     angle,
   ]
   const extra = (process.env.EMBEDDABLECUT_CHROME_ARGS ?? '').split(/\s+/).filter(Boolean)
