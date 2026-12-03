@@ -163,9 +163,14 @@ async function main() {
 
     let lastPct = -1
     let progressLabel = ''
+    let progressLineOpen = false
     const setProgressLabel = (label) => {
       progressLabel = label
       lastPct = -1
+    }
+    const endProgressLine = () => {
+      if (progressLineOpen) process.stdout.write('\n')
+      progressLineOpen = false
     }
     await page.exposeBinding('__embeddablecutProgress', (_src, progress) => {
       if (args.json) return
@@ -175,6 +180,7 @@ async function main() {
         process.stdout.write(
           `\r  ${progressLabel} ${(progress?.phase ?? 'render').padEnd(10)} ${pct}%   `,
         )
+        progressLineOpen = true
       }
     })
 
@@ -205,8 +211,12 @@ async function main() {
       const summary = await renderJob(page, job, {
         setProgressLabel,
         allowMissingMedia: Boolean(args['allow-missing-media']),
+        onWarn: (message) => {
+          endProgressLine()
+          console.warn(message)
+        },
       })
-      if (!args.json) process.stdout.write('\n')
+      endProgressLine()
       if (!args.json)
         console.log(
           `  Done: ${summary.outputPath}  (${summary.mimeType}, ${(summary.fileSize / 1_000_000).toFixed(2)} MB, ${summary.durationSeconds.toFixed(2)}s)`,

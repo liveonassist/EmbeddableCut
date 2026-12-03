@@ -139,5 +139,6 @@ async function main() {
 
 main().catch((e) => {
   console.error('\nEdit failed:', e.message ?? e)
+  for (const field of e.fields ?? []) console.error(`  ${field.path}: ${field.message}`)
   process.exit(1)
 })

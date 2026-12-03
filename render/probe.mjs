@@ -89,9 +89,11 @@ const probeInPage = async () => {
 }
 
 const main = async () => {
-  console.log(`Launching Chrome (channel=chrome, headless=${!HEADED}) ...`)
+  const target = chromeLaunchTarget()
+  const chrome = target.executablePath ?? `channel=${target.channel}`
+  console.log(`Launching Chrome (${chrome}, headless=${!HEADED}) ...`)
   const browser = await chromium.launch({
-    ...chromeLaunchTarget(),
+    ...target,
     headless: !HEADED,
     args: chromeLaunchArgs(),
   })
