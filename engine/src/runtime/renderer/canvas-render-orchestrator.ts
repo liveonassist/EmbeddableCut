@@ -362,6 +362,20 @@ export interface RenderEngineOptions {
   signal?: AbortSignal
   /** Takes the encoded bytes as they're written; the result's blob is then empty. */
   output?: ExportOutputStream
+  /**
+   * Takes every video frame, in order, in place of the browser's encoder: a
+   * server render encodes them itself. The output then holds only the audio
+   * and subtitle tracks, and isn't written when there are none.
+   */
+  videoFrames?: ExportVideoFrameSink
+}
+
+/** Where an export's frames go when the browser doesn't encode them. */
+export interface ExportVideoFrameSink {
+  /** Takes the next frame; it may resolve before the frame is consumed, but must copy it first. */
+  write(frame: InstanceType<MediabunnyModule['VideoSample']>): Promise<void>
+  /** Resolves once every frame written has been consumed. */
+  close(): Promise<void>
 }
 
 type AudioRenderOptions = RenderEngineOptions
@@ -558,7 +572,14 @@ async function tryPacketRemuxComposition(
  * Main render function – orchestrates the entire client-side render.
  */
 export async function renderComposition(options: RenderEngineOptions): Promise<ClientRenderResult> {
-  const { settings, composition, onProgress, signal, output: outputStream } = options
+  const {
+    settings,
+    composition,
+    onProgress,
+    signal,
+    output: outputStream,
+    videoFrames: videoSink,
+  } = options
   const { fps, durationInFrames = 0 } = composition
   const canvasAudio = await loadCanvasAudio()
 
@@ -649,12 +670,6 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
       })
     : null
 
-  // Create output
-  const output = new Output({
-    format,
-    target: outputTarget.target,
-  })
-
   // Subtitle handling per mode — see resolveSubtitleExportPlan for the matrix.
   const {
     embedTranscriptSubtitles,
@@ -668,6 +683,12 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
     supportsWebVttSubtitles: format.getSupportedSubtitleCodecs().includes('webvtt'),
   })
 
+  // With a frame sink the output holds only audio and subtitles, if there are any.
+  const output =
+    !videoSink || compositionHasAudio || embedTranscriptSubtitles
+      ? new Output({ format, target: outputTarget.target })
+      : null
+
   if (fallbackToBurnIn) {
     getLog().warn(
       `${settings.container.toUpperCase()} can't embed a soft subtitle track; ` +
@@ -675,9 +696,10 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
     )
   }
 
-  const transcriptSubtitleSource = embedTranscriptSubtitles
-    ? addTranscriptSubtitleTrack({ output, TextSubtitleSource, container: settings.container })
-    : null
+  const transcriptSubtitleSource =
+    embedTranscriptSubtitles && output
+      ? addTranscriptSubtitleTrack({ output, TextSubtitleSource, container: settings.container })
+      : null
 
   // Get composition (project) resolution – this is what we render at, and the
   // export resolution we output, plus whether the two differ.
@@ -729,25 +751,32 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
   // Create video source for explicit frame capture (at export resolution)
   // VideoSampleSource lets us control frame capture timing precisely with VideoSample
   // Use 'quality' latencyMode to enable B-frames and better rate control for offline encoding
-  const videoSource = new VideoSampleSource({
-    codec: settings.codec,
-    bitrate: settings.videoBitrate ?? 10_000_000,
-    bitrateMode: settings.bitrateMode ?? 'variable',
-    keyFrameInterval: 2, // Keyframe every 2 seconds for better seeking
-    latencyMode: 'quality', // Enables B-frames and consistent frame quality for offline encoding
-  })
-
-  // Add video track
-  output.addVideoTrack(videoSource, {
-    frameRate: fps,
-  })
+  const videoSource = videoSink
+    ? null
+    : new VideoSampleSource({
+        codec: settings.codec,
+        bitrate: settings.videoBitrate ?? 10_000_000,
+        bitrateMode: settings.bitrateMode ?? 'variable',
+        keyFrameInterval: 2, // Keyframe every 2 seconds for better seeking
+        latencyMode: 'quality', // Enables B-frames and consistent frame quality for offline encoding
+      })
+  if (videoSource) output?.addVideoTrack(videoSource, { frameRate: fps })
+  const encodeVideo = (sample: InstanceType<typeof VideoSample>, keyFrame: boolean) =>
+    videoSink
+      ? videoSink.write(sample)
+      : keyFrame
+        ? videoSource!.add(sample, { keyFrame: true })
+        : videoSource!.add(sample)
+  const cancelOutput = async () => {
+    await output?.cancel()
+  }
 
   let audioSource: InstanceType<typeof AudioSampleSource> | null = null
 
-  if (packetAudio) {
+  if (packetAudio && output) {
     output.addAudioTrack(packetAudio.source)
     getLog().info('Audio will be copied without decoding or re-encoding')
-  } else if (compositionHasAudio) {
+  } else if (compositionHasAudio && output) {
     try {
       audioSource = await addEncodedAudioTrack({
         output,
@@ -764,7 +793,7 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
   }
 
   try {
-    await output.start()
+    await output?.start()
 
     if (transcriptSubtitleSource && transcriptSubtitleVtt) {
       await transcriptSubtitleSource.add(transcriptSubtitleVtt)
@@ -887,9 +916,8 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
                 ),
             }
           },
-          encodeSample: (sample, keyFrame) =>
-            keyFrame ? videoSource.add(sample, { keyFrame: true }) : videoSource.add(sample),
-          onAbort: () => output.cancel(),
+          encodeSample: encodeVideo,
+          onAbort: cancelOutput,
           onFrameProgress: reportFrameProgress,
         })
       } finally {
@@ -916,12 +944,13 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
         // loop closes each sample to release the VideoFrame's GPU memory.
         captureSample: (frame) =>
           new VideoSample(outputCanvas, { timestamp: frame / fps, duration: 1 / fps }),
-        encodeSample: (sample, keyFrame) =>
-          keyFrame ? videoSource.add(sample, { keyFrame: true }) : videoSource.add(sample),
-        onAbort: () => output.cancel(),
+        encodeSample: encodeVideo,
+        onAbort: cancelOutput,
         onFrameProgress: reportFrameProgress,
       })
     }
+
+    await videoSink?.close()
 
     if (audioTask) {
       onProgress({
@@ -943,7 +972,7 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
     })
 
     // Finalize output
-    await output.finalize()
+    await output?.finalize()
 
     const completed = await outputTarget.complete()
     const { blob } = completed
@@ -974,7 +1003,7 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
 
     // Attempt to cancel the output on error
     try {
-      if (output.state === 'started') {
+      if (output?.state === 'started') {
         await output.cancel()
       }
     } catch {

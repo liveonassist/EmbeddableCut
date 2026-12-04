@@ -85,6 +85,7 @@ Don't break these without an architecture discussion in the PR description.
 - **A source shown twice at one moment is decoded once**, as a clip and its blurred copy are. `SharedVideoExtractorPool` picks an item's lane by the source time it asks for, so items at the same frame read one lane; on the DOM player, `resolveVideoTwins` finds clips that always show another's frame, and `TwinPreviewVideo` paints and registers that clip's `<video>` for them.
 - **An export keeps 8 video sources open, or every source the last two frames read if that's more** (`SharedVideoExtractorPool.beginFrame`). A capped pool that evicts a source a frame still shows reopens it every frame, from its keyframe: 12 stacked clips exported 2.5× slower.
 - Export uses WebCodecs through mediabunny; the renderer's output must match the preview frame for frame.
+- **A caller can take the frames instead of the encoder** (`RenderEngineOptions.videoFrames`, an `ExportVideoFrameSink`): every frame goes to it in order, the output holds only audio and subtitles (none at all without them), and `renderProject` skips the browser's codec checks. The CLI's ffmpeg encoders use it.
 - **Where an export's bytes go** (`createExportOutputTarget`): a caller's `output` stream (`RenderEngineOptions`, `renderProject`) takes each chunk at its offset as it's written, which is how a server render reaches disk; otherwise an OPFS file, else a buffer. Headless Chrome's OPFS lives in memory: 1.6 GB written grew Chrome by 1.6 GB.
 
 ### GPU frames

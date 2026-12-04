@@ -73,6 +73,7 @@ import {
 import { hasAudioContent } from '@/runtime/renderer/canvas-audio'
 // EmbeddableCut: a server render takes its bytes as they're encoded.
 import type { ExportOutputStream } from '@/runtime/renderer/export-output-target'
+import type { ExportVideoFrameSink } from '@/runtime/renderer/canvas-render-orchestrator'
 import { ensureFontsLoaded } from '@/shared/typography/font-loader'
 import {
   collectVisibleTextFontFamilies,
@@ -275,6 +276,11 @@ export interface HeadlessTimelineInput {
    * offsets, in place of `deliver`, so the file is never whole in memory.
    */
   output?: ExportOutputStream
+  /**
+   * EmbeddableCut: takes the video frames in place of the browser's encoder,
+   * for a driver that encodes them itself; the file then holds the rest.
+   */
+  videoFrames?: ExportVideoFrameSink
 }
 
 /** Render a full Project object (runs migrations, then extracts the timeline). */
@@ -301,8 +307,9 @@ export interface HeadlessProjectInput {
   liveCompositions?: boolean
   onProgress?: ProgressSink
   deliver?: RenderDelivery
-  /** EmbeddableCut: as `HeadlessRenderInput.output`. */
+  /** EmbeddableCut: as `HeadlessRenderInput.output` and `videoFrames`. */
   output?: ExportOutputStream
+  videoFrames?: ExportVideoFrameSink
 }
 
 export interface HeadlessRenderSummary {
@@ -578,9 +585,15 @@ async function assertGpuForComposition(
  */
 async function adaptVideoSettings(
   requestedSettings: ClientExportSettings,
+  encodesVideo: boolean,
 ): Promise<{ settings: ClientExportSettings; warnings: HeadlessRenderWarning[] }> {
   const settings = structuredClone(requestedSettings)
   if (settings.mode === 'audio') return { settings, warnings: [] }
+  // EmbeddableCut: frames encoded by the driver don't need the browser's encoder.
+  if (!encodesVideo) {
+    settings.audioCodec = getDefaultAudioCodec(settings.container)
+    return { settings, warnings: [] }
+  }
   const testOverride = (
     globalThis as unknown as {
       __embeddablecutSupportedCodecsOverride?: Awaited<ReturnType<typeof getSupportedCodecs>>
@@ -664,7 +677,7 @@ export async function renderTimeline(input: HeadlessTimelineInput): Promise<Head
   // Seed media metadata so codec lookups resolve (enables AC-3/E-AC-3 audio).
   seedMediaLibrary(media)
 
-  const { settings, warnings } = await adaptVideoSettings(requestedSettings)
+  const { settings, warnings } = await adaptVideoSettings(requestedSettings, !input.videoFrames)
 
   // Load-time validation: caller-collected findings (project normalization)
   // plus source-overrun checks. Logged always; fatal before render in --strict.
@@ -706,6 +719,7 @@ export async function renderTimeline(input: HeadlessTimelineInput): Promise<Head
     composition,
     onProgress: input.onProgress ?? reportProgress,
     output: input.output,
+    videoFrames: input.videoFrames,
   }
   const result =
     settings.mode === 'audio'
@@ -795,6 +809,7 @@ export async function renderProject(input: HeadlessProjectInput): Promise<Headle
     onProgress: input.onProgress,
     deliver: input.deliver,
     output: input.output,
+    videoFrames: input.videoFrames,
   })
 }
 
