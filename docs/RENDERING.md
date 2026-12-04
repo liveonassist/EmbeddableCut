@@ -78,7 +78,7 @@ On a hardware GPU an export composes each frame there: decoded video goes up as 
 
 What's left is decoding and encoding. Chrome on Linux only decodes and encodes on the GPU through VA-API, so on these hosts it does both in software; a render uses a core or two, and a machine with many cores serves more by running more containers.
 
-**Encoders.** Chrome's software H.264 encoder (OpenH264) is about as fast as NVENC but well behind it per bit: on the same 300 frames of 1080p it scored 25.6 dB PSNR (SSIM 0.865) at 5 Mbit/s, where NVENC scored 35.0 dB and x264 `medium` 35.6 dB (SSIM 0.909). So the CLI encodes with ffmpeg by default. Handing the frames over costs a little: the cuts project renders its frames in 3.0 s through NVENC against 2.8 s through Chrome's encoder, and muxing adds about 0.4 s. NVENC also frees the CPU cores Chrome's encoder used.
+**Encoders.** Chrome's software H.264 encoder (OpenH264) is about as fast as NVENC but well behind it per bit: on the same 300 frames of 1080p it scored 25.6 dB PSNR (SSIM 0.865) at 5 Mbit/s, where NVENC scored 35.0 dB and x264 `medium` 35.6 dB (SSIM 0.909). So the CLI encodes with ffmpeg by default. Handing the frames over costs something: each frame crosses from the page to ffmpeg as raw I420, and Chrome uploads at most about 550 MB/s, so 1080p moves at about 170 fps and 4K at about 45. 600 frames of 1080p with cuts render in 4.8 s through NVENC against 3.9 s through Chrome's encoder, and 4K is bound by the handover (41 fps against 66). Muxing adds about 0.4 s. NVENC also frees the CPU cores Chrome's encoder used.
 
 ## Scaling
 
