@@ -6,6 +6,7 @@
  */
 
 import type { ShapeItem, TimelineItem, TimelineTrack } from '@/types/timeline'
+import { drawMaskBlurred } from '@/infrastructure/browser/canvas-blur'
 import type { ItemKeyframes } from '@/types/keyframe'
 import type { ResolvedTransform } from '@/types/transform'
 import {
@@ -344,9 +345,7 @@ function applyAlphaMask(
   let finalMask: OffscreenCanvas = maskCanvas
   if (feather > 0) {
     const blurredMaskCanvas = new OffscreenCanvas(canvas.width, canvas.height)
-    const blurredMaskCtx = blurredMaskCanvas.getContext('2d')!
-    blurredMaskCtx.filter = `blur(${feather}px)`
-    blurredMaskCtx.drawImage(maskCanvas, 0, 0)
+    drawMaskBlurred(blurredMaskCanvas.getContext('2d')!, maskCanvas, feather)
     finalMask = blurredMaskCanvas
   }
   keepRenderedMask(path, inverted, feather, canvas, finalMask)
@@ -395,9 +394,7 @@ function applyBitmapMask(
 
   if (feather > 0) {
     const blurredMaskCanvas = new OffscreenCanvas(canvas.width, canvas.height)
-    const blurredMaskCtx = blurredMaskCanvas.getContext('2d')!
-    blurredMaskCtx.filter = `blur(${feather}px)`
-    blurredMaskCtx.drawImage(finalMask, 0, 0)
+    drawMaskBlurred(blurredMaskCanvas.getContext('2d')!, finalMask, feather)
     finalMask = blurredMaskCanvas
   }
   if (finalMask !== bitmapMask) keepRenderedMask(bitmapMask, inverted, feather, canvas, finalMask)

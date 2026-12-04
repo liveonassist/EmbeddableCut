@@ -43,6 +43,33 @@
           EMBEDDABLECUT_FIREFOX_PATH = "${firefox}/bin/firefox";
         };
 
+        # Playwright's WebKit for its end-to-end suite (`just render test-webkit`):
+        # WPE WebKit, the nearest thing to Safari off Apple hardware. nixpkgs
+        # packages Playwright 1.64's build, whose protocol the repo's Playwright
+        # speaks, without the GStreamer plugins its media and WebCodecs decode
+        # and encode through: the wrapper puts them on its path. Headless only,
+        # as nixpkgs drops the GTK browser.
+        webkit =
+          if pkgs.stdenv.hostPlatform.isLinux
+          then let
+            gstPlugins = lib.makeSearchPath "lib/gstreamer-1.0" (with pkgs.gst_all_1; [
+              gstreamer.out
+              gst-plugins-base
+              gst-plugins-good
+              gst-plugins-bad
+              gst-plugins-ugly
+              gst-libav
+            ]);
+          in
+            pkgs.writeShellScript "embeddablecut-webkit" ''
+              export GST_PLUGIN_SYSTEM_PATH_1_0=${gstPlugins}
+              exec ${pkgs.playwright-driver.components.webkit}/pw_run.sh "$@"
+            ''
+          else null;
+        webkitEnv = lib.optionalAttrs (webkit != null) {
+          EMBEDDABLECUT_WEBKIT_PATH = "${webkit}";
+        };
+
         # One npm workspace: the packages build against each other's sources,
         # so every package.json and the shared lockfile travel together.
         workspaceSrc = lib.fileset.toSource {
@@ -161,6 +188,7 @@
           echo "  - 🎞️ ffmpeg:   $(ffmpeg -version 2>/dev/null | head -1 | awk '{print $3}' || echo 'not found')"
           echo "  - 🌐 Chrome:   ''${EMBEDDABLECUT_CHROME_PATH:-the Playwright chrome channel}"
           echo "  - 🦊 Firefox:  ''${EMBEDDABLECUT_FIREFOX_PATH:-firefox on the PATH}"
+          echo "  - 🧭 WebKit:   ''${EMBEDDABLECUT_WEBKIT_PATH:-the Playwright webkit download}"
           echo ""
           echo "Quickstart:"
           echo "  - 📋 commands: just"
@@ -185,7 +213,8 @@
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
           }
           // chromeEnv
-          // firefoxEnv);
+          // firefoxEnv
+          // webkitEnv);
 
         checks = {
           inherit web render;

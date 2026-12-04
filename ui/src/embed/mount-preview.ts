@@ -9,6 +9,7 @@
 
 import { mount, unmount } from 'svelte'
 import type { Editor } from '@embeddablecut/sdk'
+import { installIdleCallbackFallback } from '@/infrastructure/browser/idle-callback'
 import appCss from '../styles/app.css?inline'
 import { ensureEditorFonts } from './fonts'
 import PreviewRoot from './preview-root.svelte'
@@ -33,6 +34,7 @@ export interface MountedPreview {
 export function mountPreview(target: HTMLElement, options: MountPreviewOptions): MountedPreview {
   const { editor, isolation = 'shadow' } = options
   if (!editor) throw new Error('mountPreview needs the live editor')
+  installIdleCallbackFallback()
 
   let host: HTMLElement
   let container: ParentNode & Node

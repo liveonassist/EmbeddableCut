@@ -34,6 +34,11 @@ test-portable:
 test-firefox:
     npm run test:firefox
 
+# Render through the harness in Playwright's WebKit and drive the editor app there; needs `just web build`, ffmpeg and WebKit.
+[working-directory('../render')]
+test-webkit:
+    npm run test:webkit
+
 # Build the renderer's container image.
 [working-directory('..')]
 image tag="embeddablecut-render":

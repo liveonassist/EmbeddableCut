@@ -3,7 +3,8 @@
 /**
  * What the browser lets the editor do, for the features that differ between
  * engines. Chromium has all of them; Firefox has no File System Access API
- * and no native HLS, so the editor falls back where this says so.
+ * and no native HLS, WebKit no File System Access API and no canvas filters,
+ * so the editor falls back where this says so.
  */
 export interface PlatformSupport {
   /** A folder the user picks on disk can be the workspace (`showDirectoryPicker`). */
@@ -24,6 +25,13 @@ export interface PlatformSupport {
   webgpu: boolean
   /** A `<video>` plays HLS playlists itself. Without it the preview decodes them. */
   nativeHls: boolean
+  /**
+   * 2D canvases take `filter` (`ctx.filter = 'blur(…)'`). Without it (WebKit)
+   * feathered masks and softened text blur through canvas shadows, to the same
+   * result, and the Canvas2D blur dissolve through shifted copies of a reduced
+   * frame, to nearly the same.
+   */
+  canvasFilters: boolean
 }
 
 const HLS_PLAYBACK_PROBE = 'application/vnd.apple.mpegurl'
@@ -45,6 +53,9 @@ export function getPlatformSupport(): PlatformSupport {
       typeof navigator !== 'undefined' && typeof navigator.storage?.getDirectory === 'function',
     webgpu: typeof navigator !== 'undefined' && 'gpu' in navigator && Boolean(navigator.gpu),
     nativeHls: hasNativeHlsPlayback(),
+    canvasFilters:
+      typeof CanvasRenderingContext2D !== 'undefined' &&
+      'filter' in CanvasRenderingContext2D.prototype,
   }
 }
 

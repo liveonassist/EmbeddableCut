@@ -215,8 +215,12 @@ function watchForServiceWorkerUpdate(registration: ServiceWorkerRegistration) {
       return
     }
 
+    // EmbeddableCut: a worker is an update only if one already controlled the page when it
+    // started installing. WebKit fires the first worker's 'installed' after
+    // clients.claim() has made it the controller, which read as an update.
+    const replacesController = navigator.serviceWorker.controller !== null
     installingWorker.addEventListener('statechange', () => {
-      if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
+      if (installingWorker.state === 'installed' && replacesController) {
         void showUpdateAvailableToast(() => activateWaitingServiceWorker(registration))
       }
     })

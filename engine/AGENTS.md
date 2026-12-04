@@ -105,10 +105,12 @@ Exports compose frames on WebGPU. These rules keep that path fast and keep its p
 
 ### Browsers
 
-Firefox is a target beside Chromium; [`docs/BROWSERS.md`](../docs/BROWSERS.md) has the differences.
+Firefox and WebKit (Safari, `WKWebView`, WPE) are targets beside Chromium; [`docs/BROWSERS.md`](../docs/BROWSERS.md) has the differences.
 
 - **Decide by capability, never by user agent:** `getPlatformSupport()` (`infrastructure/browser/platform-support.ts`), or a probe of the API itself.
 - **Every `copyExternalImageToTexture` that may get a `<video>` or `VideoFrame` goes through `uploadExternalImage`** (`infrastructure/gpu-media/external-image-upload.ts`): Firefox refuses frames there. Chromium's path through it is the plain copy.
 - `importExternalTexture` existing doesn't mean it works (Firefox on Linux throws): check `canImportExternalFrames(device)`.
 - **A handle may wrap a `File`** (`isFileBackedHandle`, Firefox's pickers and drops): copy its bytes, never link or persist it. Check permissions with `queryHandlePermission`/`requestHandlePermission` from `storage/handles-db.ts`, which hold where there's no permission API.
 - **A codec only the media element decodes** (HEVC in Firefox) decodes on the main thread only: work in a worker must fall back to the main thread for it, as export (`WORKER_REQUIRES_MAIN_THREAD:video-fallback`) and filmstrips do.
+- **Blur a 2D canvas through `infrastructure/browser/canvas-blur.ts`, never `ctx.filter = 'blur(…)'`**: WebKit has no canvas filters and ignores the assignment. `drawBlurred` takes one-color drawings and masks (through a shadow, the same Gaussian), `paintFrameBlurred` whole frames in color (a Gaussian summed from shifted copies on a reduced canvas there).
+- **`requestIdleCallback` is missing in WebKit**: guard it in engine code. The UI's mounts install `installIdleCallbackFallback()` for components that call it unguarded.

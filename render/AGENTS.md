@@ -12,6 +12,7 @@ just render frame --workspace DIR --project ID --at 2
 just render test                                 # node --test contracts, no browser
 just render test-portable                        # + Chrome, edit-operation and media suites
 just render test-firefox                         # the harness in Firefox: H.264, HEVC, HLS, GPU effects
+just render test-webkit                          # the harness, then the editor app, in Playwright's WebKit
 just render image                                # the container image (render/Dockerfile)
 ```
 
@@ -33,6 +34,9 @@ just render image                                # the container image (render/D
 - **Google Chrome, not Chromium:** export needs its H.264 and AAC encoders. Playwright uses the `chrome` channel unless `EMBEDDABLECUT_CHROME_PATH` names an executable; the dev shell sets it on x86_64 Linux. `EMBEDDABLECUT_CHROME_ARGS` adds launch flags, `EMBEDDABLECUT_CHROME_ARGS_REPLACE` replaces them.
 - **The Firefox suite drives stock Firefox over WebDriver BiDi** (`lib/firefox-bidi.mjs`), not Playwright's patched build, so it tests the browser users run: `EMBEDDABLECUT_FIREFOX_PATH`, set by the dev shell on Linux, else `firefox` on the PATH. It forces `dom.webgpu.enabled`, which release Firefox sets only on Windows and Apple Silicon. Services stay on Chrome.
 - **The `firefox` launcher is often a wrapper script**: `launchFirefox` starts it in its own process group and kills the group, or the browser outlives it and keeps the profile locked.
+- **`lib/harness-e2e.mjs` holds the cases the Firefox and WebKit suites share**; each suite only launches its browser. A case decides by what the page reports (an adapter, HEVC in WebCodecs or the media element), never by which browser it is.
+- **The WebKit suites drive Playwright's WebKit** (`lib/webkit.mjs`): on Linux nixpkgs' build of Playwright 1.64's WPE WebKit, which the repo's Playwright 1.60 drives, at `EMBEDDABLECUT_WEBKIT_PATH` (set by the dev shell, wrapped with GStreamer's plugins: without them it has no codecs). Headless only, no WebGPU, and `--features` flags don't reach Playwright's pages.
+- **WebKit refuses private storage to an ephemeral context**, as to a private window: `webkit-editor-e2e.mjs` launches with `persistent: true`. A `dragTo` there leaves the pointer pressed until the next release, so the next `pointerdown` never fires: click once after a drag.
 - **The renderer is a set of CLIs, not a service:** queues, authentication, storage and retries belong to the host's own service, which runs them (FreeCut's HTTP service and lifecycle API weren't carried). The container's entry point is `render.mjs`.
 - **`render.mjs` is a job, not a session:** one render per process in a fresh Chrome, `--json` lines on stdout, an exit code per kind of failure ([`docs/RENDERING.md`](../docs/RENDERING.md#the-cli)). A Chrome crash or a lost GPU device (`window.embeddablecut.gpuLost()`) is the machine's failure, retried once in a fresh Chrome; anything else is the job's, and isn't.
 - **A render's file never passes through memory:** the harness's `renderProject` takes an `outputUrl` (the server's `createOutput`), and the engine's `output` stream writes each encoded chunk there at its offset (headless Chrome's OPFS is in memory). `renderJob` checks the bytes written against the page's `fileSize`, which catches a harness that predates the stream.

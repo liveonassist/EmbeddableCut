@@ -19,6 +19,7 @@
     resolveCornerPinForSize,
   } from '@/runtime/composition-runtime/utils/corner-pin'
   import { getShapePath } from '@/runtime/composition-runtime/utils/shape-path'
+  import { drawMaskBlurred } from '@/infrastructure/browser/canvas-blur'
   import type { MaskInfo } from './item-types'
 
   function createRasterMaskCanvas(
@@ -163,8 +164,7 @@
     if (feather <= 0) return maskCanvas
     const blurredMask = createRasterMaskCanvas(canvasWidth, canvasHeight)
     if (!blurredMask) return maskCanvas
-    blurredMask.ctx.filter = `blur(${feather}px)`
-    blurredMask.ctx.drawImage(maskCanvas, 0, 0)
+    drawMaskBlurred(blurredMask.ctx, maskCanvas, feather)
     return blurredMask.canvas
   }
 

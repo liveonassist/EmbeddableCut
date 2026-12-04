@@ -9,6 +9,7 @@
  */
 
 import type { SubtitleSegmentItem, TextItem } from '@/types/timeline'
+import { drawBlurred } from '@/infrastructure/browser/canvas-blur'
 import { parseSubtitleCueText } from '@/shared/utils/subtitle-cue-format'
 import {
   layoutTextBlock,
@@ -222,17 +223,18 @@ function drawGlyphWithMotion(
     if (motion.scale !== 1) ctx.scale(motion.scale, motion.scale)
     ctx.translate(-cx, -cy)
     if (motion.alpha !== 1) ctx.globalAlpha *= motion.alpha
-    if (motion.soften > 0) ctx.filter = `blur(${motion.soften}px)`
   }
+  // Through drawBlurred: WebKit has no canvas filters, and a glyph is one color.
+  const soften = motion?.soften ?? 0
   ctx.font = cssFont
   ctx.fillStyle = color
   if (strokeColor && strokeWidth > 0) {
     ctx.strokeStyle = strokeColor
     ctx.lineWidth = strokeWidth * 2
     ctx.lineJoin = 'round'
-    ctx.strokeText(char, x, baselineY)
+    drawBlurred(ctx, soften, strokeColor, () => ctx.strokeText(char, x, baselineY))
   }
-  ctx.fillText(char, x, baselineY)
+  drawBlurred(ctx, soften, color, () => ctx.fillText(char, x, baselineY))
   ctx.restore()
 }
 

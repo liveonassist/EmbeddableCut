@@ -49,7 +49,7 @@ const page = {
               'Brave',
               'Supported. Enable the File System Access API flag to keep projects in a folder',
             ],
-            ['Safari', 'Not yet supported'],
+            ['Safari 26+', 'Early support. Projects live in the browser instead of a folder'],
           ],
         },
         {
@@ -60,7 +60,7 @@ const page = {
         {
           kind: 'note',
           tone: 'warning',
-          text: 'Firefox cannot open folders on disk, so projects and the media you import are stored in the browser. Clearing site data deletes them: keep backups with **Export → Download Project**, and choose **Keep storage** when asked so the browser does not clear them to free space.',
+          text: 'Firefox and Safari cannot open folders on disk, so projects and the media you import are stored in the browser. Clearing site data deletes them: keep backups with **Export → Download Project**, and choose **Keep storage** when asked so the browser does not clear them to free space.',
         },
         {
           kind: 'note',

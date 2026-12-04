@@ -9,6 +9,7 @@
 
 import type { TransitionRegistry, TransitionRenderer } from '../registry'
 import type { TransitionDefinition, WipeDirection } from '@/types/transition'
+import { paintFrameBlurred } from '@/infrastructure/browser/canvas-blur'
 
 const ALL_TIMINGS = ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'cubic-bezier'] as const
 
@@ -395,10 +396,10 @@ const blurDissolveRenderer: TransitionRenderer = {
     const p = clamp01(progress)
     const envelope = Math.sin(p * Math.PI)
     const strength = getNumericProperty(properties, 'strength', 9)
-    ctx.save()
-    ctx.filter = `blur(${(envelope * strength).toFixed(2)}px)`
-    renderCrossDissolveCanvas(ctx, leftCanvas, rightCanvas, p, canvas)
-    ctx.restore()
+    // EmbeddableCut: through paintFrameBlurred, as WebKit has no canvas filters.
+    paintFrameBlurred(ctx, Number((envelope * strength).toFixed(2)), (target) =>
+      renderCrossDissolveCanvas(target, leftCanvas, rightCanvas, p, canvas),
+    )
   },
 }
 

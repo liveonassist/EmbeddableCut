@@ -1,3 +1,5 @@
+import { drawBlurred } from '@/infrastructure/browser/canvas-blur'
+
 const FEATHERED_MASK_MAX_DIMENSION = 960
 const MASK_URL_CACHE_MAX_ENTRIES = 48
 const PATH2D_CACHE_MAX_ENTRIES = 256
@@ -150,22 +152,21 @@ export function renderSvgMaskPathsToDataUrl(
   const scaledFeather = feather * scale
   ctx.fillStyle = '#ffffff'
   ctx.strokeStyle = '#ffffff'
-  if (scaledFeather > 0.5) {
-    ctx.filter = `blur(${scaledFeather}px)`
-  }
 
-  ctx.save()
-  ctx.scale(scale, scale)
-  for (const { path, strokeWidth } of paths) {
-    const path2d = getCachedPath2D(path)
-    ctx.fill(path2d)
-    if (strokeWidth > 0) {
-      ctx.lineWidth = strokeWidth
-      ctx.stroke(path2d)
+  // EmbeddableCut: blurred through drawBlurred, as WebKit has no canvas filters.
+  drawBlurred(ctx, scaledFeather > 0.5 ? scaledFeather : 0, '#ffffff', () => {
+    ctx.save()
+    ctx.scale(scale, scale)
+    for (const { path, strokeWidth } of paths) {
+      const path2d = getCachedPath2D(path)
+      ctx.fill(path2d)
+      if (strokeWidth > 0) {
+        ctx.lineWidth = strokeWidth
+        ctx.stroke(path2d)
+      }
     }
-  }
-  ctx.restore()
-  ctx.filter = 'none'
+    ctx.restore()
+  })
   ctx.globalCompositeOperation = 'source-over'
   if (opacity < 1) {
     ctx.globalCompositeOperation = 'destination-in'

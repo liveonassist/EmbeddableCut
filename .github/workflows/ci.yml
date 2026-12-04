@@ -72,6 +72,8 @@ jobs:
       - run: nix develop --command sh -c 'cd render && npm run test:portable'
       # The same harness in Firefox; its GPU cases skip where there's no adapter.
       - run: nix develop --command sh -c 'cd render && npm run test:firefox'
+      # And in Playwright's WebKit, which has no WebGPU on Linux: the harness, then the editor app.
+      - run: nix develop --command sh -c 'cd render && npm run test:webkit'
 
   nix:
     if: github.event_name != 'schedule'

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { installIdleCallbackFallback } from '@/infrastructure/browser/idle-callback'
 import { setHotkeyScope } from '$lib/hotkeys.svelte'
 import { ThemeController, type Theme, type ThemeMode } from '../theme/theme'
 import appCss from '../styles/app.css?inline'
@@ -35,6 +36,7 @@ export function createEditorShell(
     layout?: 'fill' | 'page'
   },
 ): EditorShell {
+  installIdleCallbackFallback()
   let host: HTMLElement
   let container: ParentNode & Node
   if (isolation === 'shadow') {

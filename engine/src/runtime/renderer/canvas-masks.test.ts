@@ -82,8 +82,16 @@ beforeAll(() => {
     public fillStyle = ''
     public strokeStyle = ''
     public lineWidth = 0
-    public filter = ''
+    private currentFilter = ''
     public globalCompositeOperation: GlobalCompositeOperation = 'source-over'
+
+    // On the prototype, as browsers that have canvas filters define it.
+    get filter() {
+      return this.currentFilter
+    }
+    set filter(value: string) {
+      this.currentFilter = value
+    }
 
     fill() {}
     stroke() {}
