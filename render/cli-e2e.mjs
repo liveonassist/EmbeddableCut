@@ -21,8 +21,11 @@ const WIDTH = 320
 const HEIGHT = 240
 const FPS = 30
 const CUT = 30
-/** Long enough that a render can be timed out halfway. */
-const LONG = 600
+/**
+ * Long enough that a render can be timed out halfway, with seconds to spare
+ * either side: Chrome's startup varies by about a second on a busy machine.
+ */
+const LONG = 2400
 
 /** Chrome on SwiftShader, keeping the flags the environment already gives it (a container's --no-sandbox). */
 const SOFTWARE_GPU = {
