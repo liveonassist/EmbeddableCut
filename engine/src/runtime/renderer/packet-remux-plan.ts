@@ -42,6 +42,7 @@ export function isRemuxEligibleComposition(
   composition: CompositionInputProps,
 ): boolean {
   if (settings.mode !== 'video') return false
+  if (settings.smartCopy === false) return false
   if (composition.durationInFrames === undefined || composition.durationInFrames <= 0) return false
   if ((composition.transitions?.length ?? 0) > 0) return false
   if ((composition.keyframes?.length ?? 0) > 0) return false

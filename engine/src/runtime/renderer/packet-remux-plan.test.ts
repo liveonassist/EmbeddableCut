@@ -181,6 +181,12 @@ describe('getPacketRemuxPlan', () => {
 })
 
 describe('isRemuxEligibleComposition', () => {
+  it('renders when the export turns smart copy off', () => {
+    expect(isRemuxEligibleComposition(makeSettings({ smartCopy: false }), makeComposition())).toBe(
+      false,
+    )
+  })
+
   it.each([
     { name: 'video export of an animation-free composition', changes: {}, expected: true },
     { name: 'audio export mode', changes: { mode: 'audio' }, expected: false },
