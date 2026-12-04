@@ -52,7 +52,7 @@ Write an extension once and load the same module in the editor (`createEditor({ 
 
 ## Containers
 
-`just render image` builds `render/Dockerfile`: Node, Google Chrome (for its H.264 and AAC encoders), Mesa's software Vulkan, and fonts.
+`just render image` builds `render/Dockerfile`: Node, Google Chrome (for its H.264 and AAC encoders), the Vulkan drivers for AMD and Intel GPUs, ffmpeg, and fonts.
 
 ```sh
 docker run --rm -p 8787:8787 \
@@ -61,8 +61,24 @@ docker run --rm -p 8787:8787 \
   embeddablecut-render
 ```
 
-- **GPU.** Effects and transitions render on whatever WebGPU adapter Chrome offers. Headless Chrome can't draw a WebGPU canvas into a 2D one, so the renderer reads GPU output back through a buffer (`/health` reports `gpu.output: "readback"`). Without a GPU, Chrome's SwiftShader renders them on the CPU (`software: true`): correct, but a heavy effect like a blur costs over 100 ms a 720p frame, against about 5 ms on an NVIDIA GPU. Pass the GPU through (`--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all`) for real-time effects. Only a renderer with no adapter at all refuses GPU-effect renders (`422 GPU_REQUIRED`).
+- **GPU.** Pass one through and frames are composed on it: NVIDIA with `--gpus all` (Docker) or `--device nvidia.com/gpu=all` (Podman, CDI) and the NVIDIA Container Toolkit on the host; AMD and Intel with `--device /dev/dri`, through the Mesa drivers in the image. `/health` reports the adapter, and `gpu.software: false` means the GPU is in use. Without one, Chrome's SwiftShader offers a software adapter: frames are composed on Canvas2D and GPU effects and transitions render on the CPU, correct but slow (a 720p blur costs over 100 ms a frame). Only a renderer with no adapter at all refuses GPU-effect renders (`422 GPU_REQUIRED`).
 - **No authentication.** The service binds to `0.0.0.0` inside the container for its own network only. Put it behind a gateway that authenticates before exposing it.
+
+## Performance
+
+On a hardware GPU an export composes each frame there: decoded video goes up as YUV planes, effects, transitions, masks and blend modes run texture to texture, titles and shapes are drawn once and kept while they show, and the finished frame comes back as the encoder's own I420, with two frames in flight. Without one, frames are composed on Canvas2D, which headless Chrome runs on the CPU.
+
+300 frames of 1080p30, on one RTX 4090 host (headless Chrome decodes and encodes H.264 in software, which alone takes about 2 s here):
+
+| Project | Canvas2D | GPU frames |
+| --- | --- | --- |
+| One clip | 2.9 s | 2.2 s |
+| Three cuts, two transitions, a title | 5.1 s | 2.7 s |
+| Three-layer picture in picture | 9.7 s | 3.0 s |
+| Blur, saturation and vignette | 8.3 s | 1.9 s |
+| Clip with six captions | 3.9 s | 2.0 s |
+
+What's left is decoding and encoding. Chrome on Linux only decodes and encodes on the GPU through VA-API, so on these hosts it does both in software; a render uses a core or two, and a machine with many cores serves more by running more containers.
 
 ## Scaling
 
