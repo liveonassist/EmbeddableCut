@@ -33,6 +33,8 @@ EmbeddableCut's renderer has left upstream's behind: `engine/src/runtime/rendere
 - **A new upstream file there** lands as usual; review it like any outside code before keeping it.
 - `just check render` (the GPU frame and output contracts) is the bar for a renderer port, beside the engine's tests.
 
+`render/`, upstream's `headless/`, is a fork on the same terms. EmbeddableCut's is a CLI and a container that a host's own service runs; upstream's HTTP service, with its project store, lifecycle API and checkpoint operations, isn't carried. An upstream change there is ported by hand when the CLIs want it.
+
 ## Merging
 
 ```sh

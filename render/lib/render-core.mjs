@@ -1,6 +1,5 @@
-// Shared headless render core used by the render CLI (render.mjs) and the
-// render service (serve.mjs): settings, range, media resolution, the
-// harness/media servers, and the per-page render call.
+// Shared headless render core used by the render CLIs: settings, range,
+// media resolution, the harness/media servers, and the per-page render call.
 import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
@@ -306,10 +305,6 @@ export function outputPathForContainer(requestedPath, container) {
 
 function warningMessage(warning) {
   return typeof warning === 'string' ? warning : warning.message
-}
-
-export function warningsHeaderValue(warnings) {
-  return JSON.stringify(warnings).replace(/[^\t\x20-\x7E]/g, ' ')
 }
 
 /** Render one prepared job through an already-loaded harness page; saves to job.outPath. */

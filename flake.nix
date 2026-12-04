@@ -101,9 +101,9 @@
             '';
           });
 
-        # FreeCut's headless renderer: the CLIs and the HTTP service, each a
-        # wrapper around Node with the harness, Chrome and ffprobe it needs.
-        renderTools = ["render" "frame" "layout" "edit" "agent" "serve"];
+        # The headless renderer's CLIs, each a wrapper around Node with the
+        # harness, Chrome and ffmpeg it needs.
+        renderTools = ["render" "frame" "layout" "edit"];
         render = pkgs.buildNpmPackage (npmArgs
           // {
             pname = "embeddablecut-render";
@@ -127,7 +127,7 @@
             meta = {
               description = "Headless Chrome rendering for EmbeddableCut projects";
               license = lib.licenses.mit;
-              mainProgram = "embeddablecut-serve";
+              mainProgram = "embeddablecut-render";
             };
           });
 
@@ -175,7 +175,7 @@
 
         apps.default = flake-utils.lib.mkApp {
           drv = render;
-          name = "embeddablecut-serve";
+          name = "embeddablecut-render";
         };
 
         devShells.default = pkgs.mkShell ({

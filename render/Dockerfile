@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 #
-# EmbeddableCut's headless render service (FreeCut's, from upstream).
+# EmbeddableCut's headless renderer: the render CLI and everything it needs.
 #
-# Builds the harness (web/dist/) and runs serve.mjs with one warm headless Chrome.
+# Builds the harness (web/dist/); each run renders with its own headless Chrome.
 # Google Chrome (not Chromium) is used so H.264/AAC (proprietary codecs) work.
 # With a GPU passed through, frames are composed on it over WebGPU (Vulkan);
 # without one, Chrome's own SwiftShader provides software WebGPU and frames are
@@ -10,10 +10,10 @@
 #
 # Build (context = repo root):
 #   docker build -f render/Dockerfile -t embeddablecut-render .
-# Run (the lifecycle service requires a writable workspace for locks/atomic writes):
-#   docker run --rm -p 8787:8787 -v /path/to/EmbeddableCutProjects:/workspace embeddablecut-render
-#   curl localhost:8787/health    # -> {"ok":true,"gpu":{"available":true,...},...}
-# GPUs (check /health: gpu.software should be false):
+# Run (the arguments are the render CLI's):
+#   docker run --rm -v /path/to/EmbeddableCutProjects:/workspace embeddablecut-render \
+#     --workspace /workspace --project <id> --out /workspace/out.mp4
+# GPUs:
 #   NVIDIA (the NVIDIA Container Toolkit on the host):
 #     docker run --gpus all ...            podman run --device nvidia.com/gpu=all ...
 #   AMD and Intel (Mesa's RADV and ANV, in the image):
@@ -23,8 +23,8 @@
 FROM docker.io/library/node:24-bookworm
 
 # Google Chrome (proprietary codecs), the Vulkan loader and Mesa's Vulkan
-# drivers for AMD (RADV) and Intel (ANV) GPUs, fonts, and ffmpeg/ffprobe, which
-# conform and check final renders. Mesa comes from bookworm-backports:
+# drivers for AMD (RADV) and Intel (ANV) GPUs, fonts, and ffmpeg/ffprobe.
+# Mesa comes from bookworm-backports:
 # bookworm's own 22.3 predates recent AMD and Intel GPUs.
 RUN echo "deb http://deb.debian.org/debian bookworm-backports main" \
       > /etc/apt/sources.list.d/backports.list \
@@ -74,11 +74,5 @@ RUN npm run build
 # (To force software even on a GPU host:
 #  -e EMBEDDABLECUT_CHROME_ARGS="--no-sandbox --use-webgpu-adapter=swiftshader")
 ENV EMBEDDABLECUT_CHROME_ARGS="--no-sandbox"
-# The container port must accept traffic from the published Docker interface.
-# Native serve.mjs runs remain loopback-only unless explicitly overridden.
-ENV EMBEDDABLECUT_HOST=0.0.0.0
-
-EXPOSE 8787
-# Exec form keeps Node as PID 1 so Docker's SIGTERM reaches the graceful
-# shutdown handler and releases the workspace writer lock.
-CMD ["node", "render/serve.mjs", "--workspace", "/workspace", "--port", "8787"]
+ENTRYPOINT ["node", "/app/render/render.mjs"]
+CMD ["--help"]

@@ -49,14 +49,14 @@ Future<void> call(int id, String method, Map<String, dynamic>? params) {
 
 A Flutter app can build and change projects as data and leave the editing to EmbeddableCut:
 
-- **On a server:** `POST /edit` with a `projectObject` and `ops`, or the workspace's `/v1/projects/:id/edit`, applies edit operations and returns the edited project. It runs the editor's own editing actions, so ripple, linking and transition repair behave as in the editor.
+- **On a server:** `render/edit.mjs` (`embeddablecut-edit`) applies a file of edit operations to a project and writes the edited project. It runs the editor's own editing actions, so ripple, linking and transition repair behave as in the editor.
 - **In a hidden WebView:** `timeline.apply` over the bridge, then `project.toDocument`.
 
 Edit operations are small JSON objects (`{ "op": "split", "id": "clip-1", "frame": 120 }`) that can refer to earlier results (`{ "$ref": "track#/detail/trackId" }`), so a client can record them as an op log and replay it.
 
 ## Rendering
 
-Send the document to the render service: `POST /v1/render` with `projectDocument` returns the video, and `POST /frame` returns a still for a thumbnail or a scrubber. With URL assets, any render node can take the job. `GET /v1/capabilities` says which schema versions and extensions a node renders with.
+Send the document to your server and render it there with `render/render.mjs --document` (`embeddablecut-render`); `render/frame.mjs` grabs a still for a thumbnail or a scrubber. With URL assets, any render node can take the job ([`RENDERING.md`](RENDERING.md)).
 
 ## Toward a native editor
 

@@ -11,7 +11,6 @@ import {
   editRequestSchema,
   frameRequestSchema,
   layoutRequestSchema,
-  mediaImportRequestSchema,
   normalizeRenderInput,
   renderRequestSchema,
   validate,
@@ -185,26 +184,7 @@ test('validation errors and capabilities are machine-readable and bounded', () =
   assert.ok(result.schemas.render)
   assert.ok(result.schemas.frame)
   assert.ok(result.schemas.layout)
-  assert.ok(result.schemas.mediaImport)
-  assert.ok(result.lifecycle.routes.includes('POST /v1/media/import'))
-  assert.equal(result.lifecycle.httpMediaUpload, false)
-  assert.equal(result.lifecycle.workspaceMediaImport, true)
   assert.ok(JSON.stringify(result).length < 34_000)
-})
-
-test('media import contract is strict and requires qualified content identity', () => {
-  const request = {
-    mediaId: 'media_1',
-    sourceRelativePath: 'recording/source.mp4',
-    expectedByteSize: 10,
-    expectedSha256: `sha256:${'a'.repeat(64)}`,
-  }
-  assert.equal(mediaImportRequestSchema.safeParse(request).success, true)
-  assert.equal(mediaImportRequestSchema.safeParse({ ...request, extra: true }).success, false)
-  assert.equal(
-    mediaImportRequestSchema.safeParse({ ...request, expectedSha256: 'a'.repeat(64) }).success,
-    false,
-  )
 })
 
 test('CLI rejects unknown options and normalizes aliases', () => {

@@ -7,7 +7,6 @@ import {
   MissingMediaError,
   outputPathForContainer,
   renderJob,
-  warningsHeaderValue,
 } from './lib/render-core.mjs'
 
 const requestedSettings = {
@@ -148,7 +147,7 @@ test('permissive missing media succeeds with a structured warning', async (t) =>
   assert.deepEqual(result.warnings[0].details.mediaIds, ['media-404'])
 })
 
-test('unsupported audio is visible in render JSON and the HTTP warning header', async (t) => {
+test('unsupported audio is visible in render JSON', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'embeddablecut-render-contract-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const media = [
@@ -162,8 +161,6 @@ test('unsupported audio is visible in render JSON and the HTTP warning header', 
   assert.equal(result.warnings[0].code, 'UNSUPPORTED_AUDIO')
   const cliJson = JSON.parse(JSON.stringify({ ok: true, renders: [{ summary: result }] }))
   assert.equal(cliJson.renders[0].summary.warnings[0].code, 'UNSUPPORTED_AUDIO')
-  const httpWarnings = JSON.parse(warningsHeaderValue(result.warnings))
-  assert.equal(httpWarnings[0].code, 'UNSUPPORTED_AUDIO')
 })
 
 test('outputPathForContainer replaces stale requested extensions', () => {

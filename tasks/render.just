@@ -14,11 +14,6 @@ video *args:
 frame *args:
     node render/frame.mjs {{ args }}
 
-# Serve the HTTP render API on http://127.0.0.1:8787: `just render serve --workspace DIR`.
-[working-directory('..')]
-serve *args:
-    node render/serve.mjs {{ args }}
-
 # Probe what this machine's Chrome offers for WebGPU and codecs.
 [working-directory('..')]
 probe:
@@ -39,11 +34,11 @@ test-portable:
 test-firefox:
     npm run test:firefox
 
-# Build the render service's container image.
+# Build the renderer's container image.
 [working-directory('..')]
 image tag="embeddablecut-render":
     docker build -f render/Dockerfile -t {{ tag }} .
 
-# Run the container image on :8787 over a workspace folder.
-image-run workspace tag="embeddablecut-render":
-    docker run --rm -p 8787:8787 -v "$(realpath {{ workspace }})":/workspace {{ tag }}
+# Render in the container image over a workspace folder: `just render image-run DIR --project ID --out /workspace/out.mp4`.
+image-run workspace *args:
+    docker run --rm -v "$(realpath {{ workspace }})":/workspace embeddablecut-render --workspace /workspace {{ args }}

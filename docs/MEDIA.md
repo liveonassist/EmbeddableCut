@@ -150,7 +150,7 @@ const editor = await createEditor({
 
 ### Rendering on servers
 
-A project document's URL assets render on the render service exactly as in the browser: the harness page reads them through the same fetch layer, so the render server needs network access to them, not copies.
+A project document's URL assets render on a server exactly as in the browser: the renderer's page reads them through the same fetch layer, so the render server needs network access to them, not copies.
 
 ## Turning sources off
 

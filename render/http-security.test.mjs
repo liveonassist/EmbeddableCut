@@ -8,10 +8,7 @@ import { createHarnessServer } from './server.mjs'
 import { createMediaServer } from './media-server.mjs'
 import {
   assertSinglePathComponent,
-  readJsonBody,
   resolveContained,
-  sendHttpError,
-  setHttpTimeouts,
 } from './lib/http-security.mjs'
 import { loadProjectById, loadProjectFile, resolveMediaFile } from './lib/workspace.mjs'
 
@@ -161,65 +158,6 @@ test('media server implements valid single ranges and 416 rejections', async () 
   } finally {
     await server.close()
     fs.rmSync(root, { recursive: true, force: true })
-  }
-})
-
-async function bodyTestServer(options) {
-  const server = http.createServer(async (req, res) => {
-    try {
-      await readJsonBody(req, options)
-      res.writeHead(200).end()
-    } catch (error) {
-      sendHttpError(res, error)
-    }
-  })
-  setHttpTimeouts(server, { headersTimeoutMs: 100, requestTimeoutMs: 100 })
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return { server, base: `http://127.0.0.1:${server.address().port}` }
-}
-
-test('body reader counts bytes and rejects oversized chunked bodies', async () => {
-  const { server, base } = await bodyTestServer({ maxBytes: 5, timeoutMs: 100 })
-  try {
-    const url = new URL(base)
-    const response = await new Promise((resolve, reject) => {
-      const req = http.request(
-        {
-          host: url.hostname,
-          port: url.port,
-          method: 'POST',
-          headers: { 'Transfer-Encoding': 'chunked' },
-        },
-        (res) => {
-          res.resume()
-          res.on('end', () => resolve(res))
-        },
-      )
-      req.on('error', reject)
-      req.write(Buffer.from([0xc3, 0xa9, 0xc3, 0xa9]))
-      req.end(Buffer.from([0xc3, 0xa9]))
-    })
-    assert.equal(response.statusCode, 413)
-  } finally {
-    await new Promise((resolve) => server.close(resolve))
-  }
-})
-
-test('body reader rejects slow incomplete bodies', async () => {
-  const { server, base } = await bodyTestServer({ maxBytes: 100, timeoutMs: 20 })
-  try {
-    const url = new URL(base)
-    const response = await new Promise((resolve, reject) => {
-      const req = http.request({ host: url.hostname, port: url.port, method: 'POST' }, (res) => {
-        res.resume()
-        res.on('end', () => resolve(res))
-      })
-      req.on('error', reject)
-      req.write('{')
-    })
-    assert.equal(response.statusCode, 408)
-  } finally {
-    await new Promise((resolve) => server.close(resolve))
   }
 })
 

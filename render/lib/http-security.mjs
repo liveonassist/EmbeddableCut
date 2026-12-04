@@ -168,65 +168,6 @@ export function sendHttpError(res, error) {
   res.end(message)
 }
 
-export function readJsonBody(req, { maxBytes = 64 * 1024 * 1024, timeoutMs = 30_000 } = {}) {
-  return readJsonBodyWithBytes(req, { maxBytes, timeoutMs }).then(({ value }) => value)
-}
-
-/** Read a JSON body while retaining the exact bytes for idempotency hashing. */
-export function readJsonBodyWithBytes(
-  req,
-  { maxBytes = 64 * 1024 * 1024, timeoutMs = 30_000 } = {},
-) {
-  return new Promise((resolve, reject) => {
-    let settled = false
-    let bytes = 0
-    const chunks = []
-    const finish = (fn, value) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      req.off('data', onData)
-      req.off('end', onEnd)
-      req.off('error', onError)
-      req.off('aborted', onAborted)
-      fn(value)
-    }
-    const onData = (chunk) => {
-      bytes += chunk.length
-      if (bytes > maxBytes) {
-        req.pause()
-        finish(reject, new HttpError(413, 'BODY_TOO_LARGE', 'Request body too large'))
-        return
-      }
-      chunks.push(chunk)
-    }
-    const onEnd = () => {
-      try {
-        const rawBytes = Buffer.concat(chunks)
-        const data = rawBytes.toString('utf8')
-        finish(resolve, { value: data ? JSON.parse(data) : {}, rawBytes })
-      } catch (error) {
-        finish(reject, new HttpError(400, 'INVALID_JSON', `Invalid JSON body: ${error.message}`))
-      }
-    }
-    const onError = (error) => finish(reject, error)
-    const onAborted = () => finish(reject, new HttpError(400, 'REQUEST_ABORTED', 'Request aborted'))
-    const timer = setTimeout(() => {
-      req.pause()
-      finish(reject, new HttpError(408, 'BODY_TIMEOUT', 'Request body timed out'))
-    }, timeoutMs)
-    req.on('data', onData)
-    req.on('end', onEnd)
-    req.on('error', onError)
-    req.on('aborted', onAborted)
-    const declaredLength = Number(req.headers['content-length'])
-    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-      req.pause()
-      finish(reject, new HttpError(413, 'BODY_TOO_LARGE', 'Request body too large'))
-    }
-  })
-}
-
 export function setHttpTimeouts(
   server,
   { headersTimeoutMs = 10_000, requestTimeoutMs = 30_000 } = {},

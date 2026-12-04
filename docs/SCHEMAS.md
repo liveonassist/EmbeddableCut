@@ -9,12 +9,11 @@ Every format EmbeddableCut persists or exchanges has one owner, an explicit vers
 | Project (`project.json`) | integer, `project.schemaVersion` | Upstream: `engine/src/shared/projects/migrations/` | the workspace, and inside every project document |
 | Project document | integer, `schemaVersion` | EmbeddableCut: `engine/src/schema/project-document.ts` | the SDK's load and save, the render API, other clients |
 | Asset record | integer, versioned with the document | EmbeddableCut: `engine/src/schema/asset.ts` | a project document's `assets` |
-| Edit operation | the render API's `apiVersion` | Upstream: `render/lib/contract.mjs` | the SDK's `apply`, the service's `/edit`, the bridge |
+| Edit operation | the render API's `apiVersion` | Upstream: `render/lib/contract.mjs` | the SDK's `apply`, `render/edit.mjs`, the bridge |
 | Bridge messages | `BRIDGE_VERSION` | EmbeddableCut: `sdk/src/bridge/protocol.ts` | iframe and WebView hosts ([`BRIDGE.md`](BRIDGE.md)) |
 | Workspace layout | `"2.0"` in `.embeddablecut-workspace.json` | Upstream: `engine/src/infrastructure/storage/workspace-fs/` | the workspace folder |
 | Bundle manifest (`.embeddablecut.zip`) | `"1.0"` | Upstream: `engine/src/features/project-bundle/` | project bundles |
 | JSON snapshot | `"1.0"` | Upstream: `engine/src/features/project-bundle/` | the editor's JSON export |
-| Render API | `apiVersion`, `HEADLESS_API_VERSION` | Upstream: `render/lib/contract.mjs` | the HTTP service's requests and responses; EmbeddableCut's additions are announced in `/v1/capabilities` |
 
 `SCHEMA_VERSIONS` in `engine/src/schema/versions.ts` lists the current version of each data format in one place.
 

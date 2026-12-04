@@ -35,8 +35,8 @@ Everything the editor does, the SDK keeps. Projects and media stay local: editin
 
 ### Rendering on servers
 
-- **The editor's own engine, headless.** The render service drives the same engine in Google Chrome, so a server render matches the editor's export.
-- **A CLI, an HTTP API and a container:** render, grab frames, measure layouts and apply edit operations from a script or a service, with revisions, idempotent writes and crash-safe operations.
+- **The editor's own engine, headless.** The renderer drives the same engine in Google Chrome, so a server render matches the editor's export.
+- **CLIs and a container:** render, grab frames, measure layouts and apply edit operations from a script; your own service wraps them with its queues, authentication and storage.
 - **Stateless, portable jobs:** send a project document whose media are URLs, and any render node can take it; the custom effects and transitions it needs load as extension modules, and a node without them refuses the job.
 
 ## Layout & Tech Stack

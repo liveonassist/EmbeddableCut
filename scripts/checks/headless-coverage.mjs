@@ -5,8 +5,8 @@
 // so Vitest's coverage never sees it. Fallow's CRAP metric then scores every
 // headless function as if it had zero coverage, which buries real complexity
 // findings under noise. This collects V8 coverage across the whole portable
-// suite (child processes inherit NODE_V8_COVERAGE, so the `serve.mjs` spawned
-// by the lifecycle e2e is covered too), converts it to Istanbul format, and
+// suite (child processes inherit NODE_V8_COVERAGE, so the CLIs the suites
+// spawn are covered too), converts it to Istanbul format, and
 // writes `.coverage/headless.json` for `check:changed-health` to hand to Fallow.
 //
 // Run: node scripts/checks/headless-coverage.mjs
