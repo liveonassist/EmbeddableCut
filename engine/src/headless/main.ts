@@ -71,6 +71,8 @@ import {
   hasAudioCapableItems,
 } from './validation'
 import { hasAudioContent } from '@/runtime/renderer/canvas-audio'
+// EmbeddableCut: a server render takes its bytes as they're encoded.
+import type { ExportOutputStream } from '@/runtime/renderer/export-output-target'
 import { ensureFontsLoaded } from '@/shared/typography/font-loader'
 import {
   collectVisibleTextFontFamilies,
@@ -268,6 +270,11 @@ export interface HeadlessTimelineInput {
   onProgress?: ProgressSink
   /** Defaults to a download the driver catches. */
   deliver?: RenderDelivery
+  /**
+   * EmbeddableCut: takes the encoded bytes as they're written, at their
+   * offsets, in place of `deliver`, so the file is never whole in memory.
+   */
+  output?: ExportOutputStream
 }
 
 /** Render a full Project object (runs migrations, then extracts the timeline). */
@@ -294,6 +301,8 @@ export interface HeadlessProjectInput {
   liveCompositions?: boolean
   onProgress?: ProgressSink
   deliver?: RenderDelivery
+  /** EmbeddableCut: as `HeadlessRenderInput.output`. */
+  output?: ExportOutputStream
 }
 
 export interface HeadlessRenderSummary {
@@ -692,13 +701,19 @@ export async function renderTimeline(input: HeadlessTimelineInput): Promise<Head
   // audio-only mode renderAudioOnly additionally throws on an empty mix.)
   warnings.push(...(await collectSilentMixWarnings(composition, mediaById, input.strict)))
 
+  const engineOptions = {
+    settings,
+    composition,
+    onProgress: input.onProgress ?? reportProgress,
+    output: input.output,
+  }
   const result =
     settings.mode === 'audio'
-      ? await renderAudioOnly({ settings, composition, onProgress: input.onProgress ?? reportProgress })
-      : await renderComposition({ settings, composition, onProgress: input.onProgress ?? reportProgress })
+      ? await renderAudioOnly(engineOptions)
+      : await renderComposition(engineOptions)
 
   const fileName = effectiveFileName(input.outputFileName, settings)
-  ;(input.deliver ?? triggerDownload)(result.blob, fileName)
+  if (!input.output) (input.deliver ?? triggerDownload)(result.blob, fileName)
 
   log.info('Headless render complete', {
     mimeType: result.mimeType,
@@ -779,6 +794,7 @@ export async function renderProject(input: HeadlessProjectInput): Promise<Headle
     liveCompositions: input.liveCompositions,
     onProgress: input.onProgress,
     deliver: input.deliver,
+    output: input.output,
   })
 }
 

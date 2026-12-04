@@ -85,6 +85,7 @@ Don't break these without an architecture discussion in the PR description.
 - **A source shown twice at one moment is decoded once**, as a clip and its blurred copy are. `SharedVideoExtractorPool` picks an item's lane by the source time it asks for, so items at the same frame read one lane; on the DOM player, `resolveVideoTwins` finds clips that always show another's frame, and `TwinPreviewVideo` paints and registers that clip's `<video>` for them.
 - **An export keeps 8 video sources open, or every source the last two frames read if that's more** (`SharedVideoExtractorPool.beginFrame`). A capped pool that evicts a source a frame still shows reopens it every frame, from its keyframe: 12 stacked clips exported 2.5× slower.
 - Export uses WebCodecs through mediabunny; the renderer's output must match the preview frame for frame.
+- **Where an export's bytes go** (`createExportOutputTarget`): a caller's `output` stream (`RenderEngineOptions`, `renderProject`) takes each chunk at its offset as it's written, which is how a server render reaches disk; otherwise an OPFS file, else a buffer. Headless Chrome's OPFS lives in memory: 1.6 GB written grew Chrome by 1.6 GB.
 
 ### GPU frames
 
@@ -96,7 +97,7 @@ Exports compose frames on WebGPU. These rules keep that path fast and keep its p
 - **Decoded frames upload as YUV planes** (`VideoFrameUploader`), converted and turned for display in one pass, chroma read nearest as Chrome's software `drawImage` does. HDR, wide gamut, 10-bit and non-square pixels return null and go through the browser's own conversion. A device that doesn't read back copies frames with `uploadExternalImage`.
 - **2D-canvas layers that can't change are cached** (`GpuLayerCache`): text and shapes with no keyframes record, transform parent, effects or text motion. A layer is dropped the first frame that doesn't draw it. Widen the rule only with a case in `render/gpu-frames-e2e.mjs`.
 - **Transition shaders mix premultiplied colors.** `TransitionPipeline.renderToTexture` and `renderTexturesToTexture` premultiply straight inputs and straighten their output, as the compositor's layers are straight.
-- **A GPU frame is limited-range BT.709**, which every encoder assumes: Firefox tags its output limited whatever its frames carry, so full-range frames lost contrast there. (Chrome tags frames it converts from a canvas full-range; final renders are conformed to limited either way.)
+- **A GPU frame is limited-range BT.709**, which every encoder assumes: Firefox tags its output limited whatever its frames carry, so full-range frames lost contrast there. (Chrome tags frames it converts from a canvas full-range.)
 - Measured on 300 frames of 1080p30 (RTX 4090, software H.264 decode and encode): one clip 2.9 → 2.2 s, three-layer picture in picture 9.7 → 3.0 s, blur + saturation + vignette 8.3 → 1.9 s, cuts with transitions and a title 5.1 → 2.7 s. Every case is now near the 2 s decode-plus-encode floor.
 
 ### Browsers

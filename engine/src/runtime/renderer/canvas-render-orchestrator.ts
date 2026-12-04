@@ -31,7 +31,7 @@ import {
   isRemuxEligibleSourceAudio,
   isRemuxEligibleSourceVideo,
 } from './packet-remux-plan'
-import { createExportOutputTarget } from './export-output-target'
+import { createExportOutputTarget, type ExportOutputStream } from './export-output-target'
 import {
   resolveAudioOnlyCodec,
   resolveMuxedAudioCodec,
@@ -360,14 +360,11 @@ export interface RenderEngineOptions {
   composition: CompositionInputProps
   onProgress: (progress: RenderProgress) => void
   signal?: AbortSignal
+  /** Takes the encoded bytes as they're written; the result's blob is then empty. */
+  output?: ExportOutputStream
 }
 
-interface AudioRenderOptions {
-  settings: ClientExportSettings
-  composition: CompositionInputProps
-  onProgress: (progress: RenderProgress) => void
-  signal?: AbortSignal
-}
+type AudioRenderOptions = RenderEngineOptions
 
 interface SingleFrameOptions {
   composition: CompositionInputProps
@@ -383,7 +380,7 @@ interface SingleFrameOptions {
 async function tryPacketRemuxComposition(
   options: RenderEngineOptions,
 ): Promise<ClientRenderResult | null> {
-  const { settings, composition, onProgress, signal } = options
+  const { settings, composition, onProgress, signal, output: outputStream } = options
   const durationInFrames = composition.durationInFrames ?? 0
   const fps = composition.fps
   const durationSeconds = durationInFrames / Math.max(fps, 1)
@@ -459,7 +456,12 @@ async function tryPacketRemuxComposition(
     // Create output resources only after all validation checks pass. File-backed
     // output keeps long remuxes out of the renderer process heap.
     const mimeType = getMimeType(settings.container, settings.codec)
-    const outputTarget = await createExportOutputTarget(mediabunny, settings.container, mimeType)
+    const outputTarget = await createExportOutputTarget(
+      mediabunny,
+      settings.container,
+      mimeType,
+      outputStream,
+    )
     const format = await createOutputFormat(settings.container, {
       fastStart: outputTarget.kind === 'buffer',
     })
@@ -516,7 +518,7 @@ async function tryPacketRemuxComposition(
 
       getLog().info('Packet remux export completed', {
         durationSeconds,
-        fileSize: blob.size,
+        fileSize: completed.size,
         container: settings.container,
         codec: settings.codec,
         includeAudio: plan.includeAudio,
@@ -526,7 +528,7 @@ async function tryPacketRemuxComposition(
         blob,
         mimeType,
         duration: durationSeconds,
-        fileSize: blob.size,
+        fileSize: completed.size,
         temporaryOutput: completed.temporaryOutput,
       }
     } finally {
@@ -556,7 +558,7 @@ async function tryPacketRemuxComposition(
  * Main render function – orchestrates the entire client-side render.
  */
 export async function renderComposition(options: RenderEngineOptions): Promise<ClientRenderResult> {
-  const { settings, composition, onProgress, signal } = options
+  const { settings, composition, onProgress, signal, output: outputStream } = options
   const { fps, durationInFrames = 0 } = composition
   const canvasAudio = await loadCanvasAudio()
 
@@ -629,7 +631,12 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
   })
 
   const mimeType = getMimeType(settings.container, settings.codec)
-  const outputTarget = await createExportOutputTarget(mediabunny, settings.container, mimeType)
+  const outputTarget = await createExportOutputTarget(
+    mediabunny,
+    settings.container,
+    mimeType,
+    outputStream,
+  )
   const format = await createOutputFormat(settings.container, {
     fastStart: outputTarget.kind === 'buffer',
   })
@@ -957,7 +964,7 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
       blob,
       mimeType,
       duration: durationSeconds,
-      fileSize: blob.size,
+      fileSize: completed.size,
       temporaryOutput: completed.temporaryOutput,
     }
   } catch (error) {
@@ -1094,7 +1101,7 @@ export async function renderSingleFrame(options: SingleFrameOptions): Promise<Bl
  * Extracts and mixes all audio from the composition and encodes to the specified format.
  */
 export async function renderAudioOnly(options: AudioRenderOptions): Promise<ClientRenderResult> {
-  const { settings, composition, onProgress, signal } = options
+  const { settings, composition, onProgress, signal, output: outputStream } = options
   const { fps, durationInFrames = 0 } = composition
   const canvasAudio = await loadCanvasAudio()
 
@@ -1163,7 +1170,12 @@ export async function renderAudioOnly(options: AudioRenderOptions): Promise<Clie
   await assertAudioOnlyEncoderSupported(audioCodec, audioBitrate)
 
   const mimeType = getMimeType(settings.container)
-  const outputTarget = await createExportOutputTarget(mediabunny, settings.container, mimeType)
+  const outputTarget = await createExportOutputTarget(
+    mediabunny,
+    settings.container,
+    mimeType,
+    outputStream,
+  )
   const format = await createOutputFormat(settings.container, {
     fastStart: outputTarget.kind === 'buffer',
   })
@@ -1246,7 +1258,7 @@ export async function renderAudioOnly(options: AudioRenderOptions): Promise<Clie
     blob,
     mimeType,
     duration: durationSeconds,
-    fileSize: blob.size,
+    fileSize: completed.size,
     temporaryOutput: completed.temporaryOutput,
   }
 }

@@ -1,3 +1,4 @@
+import type { StreamTargetChunk } from 'mediabunny'
 import type { ClientContainer, ClientRenderResult } from './client-renderer'
 
 type MediabunnyModule = typeof import('mediabunny')
@@ -12,13 +13,22 @@ export interface TemporaryExportOutput {
   fileName: string
 }
 
+/**
+ * Where a caller takes the encoded bytes as they're written, at their offsets,
+ * instead of receiving the finished file: a server render writes them to disk
+ * as it goes, so the file is never whole in memory.
+ */
+export type ExportOutputStream = WritableStream<StreamTargetChunk>
+
 export interface ExportOutputTarget {
   target:
     | InstanceType<MediabunnyModule['BufferTarget']>
     | InstanceType<MediabunnyModule['StreamTarget']>
-  kind: 'buffer' | 'file'
+  kind: 'buffer' | 'file' | 'stream'
   complete: () => Promise<{
+    /** Empty for a `stream` target, whose bytes went to the caller's stream. */
     blob: Blob
+    size: number
     temporaryOutput?: TemporaryExportOutput
   }>
   discard: () => Promise<void>
@@ -83,6 +93,7 @@ async function createFileBackedTarget(
         // Blob composition keeps the OPFS-backed File as its immutable backing
         // store while supplying the MIME type that OPFS files don't preserve.
         blob: new Blob([file], { type: mimeType }),
+        size: file.size,
         temporaryOutput: { directory: EXPORT_SCRATCH_DIR, fileName },
       }
     },
@@ -95,16 +106,52 @@ async function createFileBackedTarget(
   }
 }
 
+function createStreamTarget(
+  mediabunny: MediabunnyModule,
+  stream: ExportOutputStream,
+  mimeType: string,
+): ExportOutputTarget {
+  const writer = stream.getWriter()
+  let size = 0
+  let settled = false
+  const counted = new WritableStream<StreamTargetChunk>({
+    write: (chunk) => {
+      size = Math.max(size, chunk.position + chunk.data.byteLength)
+      return writer.write(chunk)
+    },
+    close: () => writer.close(),
+    abort: (reason) => writer.abort(reason),
+  })
+  return {
+    target: new mediabunny.StreamTarget(counted, {
+      chunked: true,
+      chunkSize: STREAM_CHUNK_SIZE_BYTES,
+    }),
+    kind: 'stream',
+    complete: async () => {
+      settled = true
+      return { blob: new Blob([], { type: mimeType }), size }
+    },
+    discard: async () => {
+      if (!settled) await writer.abort().catch(() => undefined)
+    },
+  }
+}
+
 /**
  * Prefer an OPFS-backed Mediabunny target so encoded bytes are flushed to disk
  * instead of accumulating in one renderer-process ArrayBuffer. BufferTarget is
- * retained as a compatibility fallback for environments without OPFS.
+ * retained as a compatibility fallback for environments without OPFS. A
+ * caller's `stream` takes precedence over both: in a headless page OPFS lives
+ * in memory.
  */
 export async function createExportOutputTarget(
   mediabunny: MediabunnyModule,
   container: ClientContainer,
   mimeType: string,
+  stream?: ExportOutputStream,
 ): Promise<ExportOutputTarget> {
+  if (stream) return createStreamTarget(mediabunny, stream, mimeType)
   try {
     const fileTarget = await createFileBackedTarget(mediabunny, container, mimeType)
     if (fileTarget) return fileTarget
@@ -118,7 +165,10 @@ export async function createExportOutputTarget(
     kind: 'buffer',
     complete: async () => {
       if (!target.buffer) throw new Error('No output buffer generated')
-      return { blob: new Blob([target.buffer], { type: mimeType }) }
+      return {
+        blob: new Blob([target.buffer], { type: mimeType }),
+        size: target.buffer.byteLength,
+      }
     },
     discard: async () => {},
   }
