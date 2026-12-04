@@ -503,6 +503,7 @@ async function renderToFile(page, job, payload, { createOutput, createFrames, vi
       outputUrl: output.url,
       ...(frames ? { framesUrl: frames.url } : {}),
     })
+    await frames?.flush()
     await encoder?.finish()
     // A harness from before output streams ignores `outputUrl` and offers a download instead.
     const written = (await fs.promises.stat(files.rest)).size

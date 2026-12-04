@@ -71,28 +71,72 @@ async function readChunk(req, limit = MAX_OUTPUT_CHUNK_BYTES) {
   return Buffer.concat(chunks, length)
 }
 
+/** Frames held for the encoder at once, in bytes: 20 of 1080p I420, 5 of 4K. */
+const FRAME_BUFFER_BYTES = 64 * 1024 * 1024
+
 /**
  * Hands frames to `consume` strictly in index order, whatever order their
- * requests finish in: the page sends a few at once.
+ * requests arrive in: the page sends a few at once. A frame is taken as soon
+ * as it's buffered, so the page's next upload starts while the encoder works;
+ * past FRAME_BUFFER_BYTES, a frame waits for room unless it's the one the
+ * encoder needs next. Holding each response until its frame was encoded left
+ * a slow frame stalling the uploads behind it, at about 110 fps of 1080p.
  */
 function createFrameQueue(consume) {
   let next = 0
-  const turns = new Map()
-  const turnOf = (index) => {
-    if (index === next) return Promise.resolve()
-    return new Promise((resolve) => turns.set(index, resolve))
+  let buffered = 0
+  let failure = null
+  let draining = null
+  const frames = new Map()
+  let roomWaiters = []
+  const wakeRoomWaiters = () => {
+    const waiting = roomWaiters
+    roomWaiters = []
+    for (const resolve of waiting) resolve()
   }
-  return async (index, frame) => {
-    if (index < next || turns.has(index))
-      throw new HttpError(409, 'FRAME_REPEATED', 'Frame sent twice')
-    await turnOf(index)
+  let running = false
+  const drain = async () => {
+    running = true
     try {
-      await consume(frame)
+      while (frames.has(next) && !failure) {
+        const frame = frames.get(next)
+        try {
+          await consume(frame)
+        } catch (error) {
+          failure = error
+        }
+        frames.delete(next)
+        buffered -= frame.bytes.length
+        next++
+        wakeRoomWaiters()
+      }
     } finally {
-      next = index + 1
-      turns.get(next)?.()
-      turns.delete(next)
+      running = false
     }
+  }
+  return {
+    async put(index, frame) {
+      if (index < next || frames.has(index))
+        throw new HttpError(409, 'FRAME_REPEATED', 'Frame sent twice')
+      while (
+        !failure &&
+        index !== next &&
+        frames.size > 0 &&
+        buffered + frame.bytes.length > FRAME_BUFFER_BYTES
+      ) {
+        await new Promise((resolve) => roomWaiters.push(resolve))
+      }
+      if (failure) throw failure
+      frames.set(index, frame)
+      buffered += frame.bytes.length
+      if (!running) draining = drain()
+    },
+    /** Waits for every frame taken to reach `consume`, rethrowing its failure. */
+    async flush() {
+      while (running) await draining
+      if (failure) throw failure
+      if (frames.size > 0) throw new Error(`Frame ${next} never arrived`)
+    },
   }
 }
 
@@ -141,10 +185,10 @@ export async function createHarnessServer({
         /^\/frames\/([0-9a-f-]{36})\?n=(\d+)&format=([A-Z0-9]+)&width=(\d+)&height=(\d+)$/,
       )
       if (framesMatch && req.method === 'PUT') {
-        const enqueue = frameStreams.get(framesMatch[1])
-        if (!enqueue) throw new HttpError(404, 'NOT_FOUND', 'frame stream not found')
+        const queue = frameStreams.get(framesMatch[1])
+        if (!queue) throw new HttpError(404, 'NOT_FOUND', 'frame stream not found')
         const bytes = await readChunk(req, MAX_FRAME_BYTES)
-        await enqueue(Number(framesMatch[2]), {
+        await queue.put(Number(framesMatch[2]), {
           bytes,
           format: framesMatch[3],
           width: Number(framesMatch[4]),
@@ -229,12 +273,19 @@ export async function createHarnessServer({
     ),
     /**
      * Where the page sends a render's video frames, which `consume` gets in
-     * order as `{ bytes, format, width, height }`; `close` stops taking them.
+     * order as `{ bytes, format, width, height }`; `flush` waits for the last
+     * of them, and `close` stops taking them.
      */
     createFrames: (consume) => {
       const token = crypto.randomUUID()
-      frameStreams.set(token, createFrameQueue(consume))
-      return { url: `${base}/frames/${token}`, close: () => frameStreams.delete(token) }
+      const queue = createFrameQueue(consume)
+      frameStreams.set(token, queue)
+      return {
+        url: `${base}/frames/${token}`,
+        /** Waits for every frame sent to reach `consume`, and rethrows where one failed. */
+        flush: () => queue.flush(),
+        close: () => frameStreams.delete(token),
+      }
     },
     /**
      * Serves a file the driver made, with ranges, at a URL of its own: one
