@@ -805,19 +805,28 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
         },
       ],
     })
-    const [early, late] = await inTurn([0, 20], (frame) =>
-      grabFrame(page, { project: moving, media, frame, composeOn: 'gpu' }),
+    // One export, so one renderer and its layer cache see every frame.
+    const movingFile = path.join(tempDir, `${label.replace(/\W+/g, '-')}-moving.mp4`)
+    fs.writeFileSync(
+      movingFile,
+      await renderVideo(page, {
+        project: { ...moving, duration: 21 },
+        media,
+        composeOn: 'gpu',
+        width: WIDTH,
+        height: HEIGHT,
+      }),
     )
+    const movingFrames = await decodeFrames(movingFile, WIDTH, HEIGHT)
+    const movingAt = (frame, x) => [
+      ...movingFrames[frame].subarray((90 * WIDTH + x) * 3, (90 * WIDTH + x) * 3 + 3),
+    ]
     check(
       'a keyframed layer moves',
-      near(pixelAt(early.rgba, 60, 90), [255, 0, 255], 30) &&
-        near(pixelAt(late.rgba, 260, 90), [255, 0, 255], 30) &&
-        !near(pixelAt(late.rgba, 60, 90), [255, 0, 255], 60),
-      JSON.stringify([
-        pixelAt(early.rgba, 60, 90),
-        pixelAt(late.rgba, 260, 90),
-        pixelAt(late.rgba, 60, 90),
-      ]),
+      near(movingAt(0, 60), [255, 0, 255], 40) &&
+        near(movingAt(20, 260), [255, 0, 255], 40) &&
+        !near(movingAt(20, 60), [255, 0, 255], 60),
+      JSON.stringify([movingAt(0, 60), movingAt(20, 260), movingAt(20, 60)]),
     )
 
     // Exported at another size, the last stage scales; it matches a canvas export.
