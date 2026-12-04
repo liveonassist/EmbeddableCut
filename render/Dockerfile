@@ -20,10 +20,38 @@
 #     docker run --device /dev/dri ...      podman run --device /dev/dri ...
 # Extensions: mount their modules and name them, e.g.
 #   -v /srv/extensions:/extensions:ro -e EMBEDDABLECUT_EXTENSIONS=/extensions/looks.js
+# FFmpeg 9.1, built here against Debian's own codec libraries, which the
+# image installs below: Debian ships 5.1, and a prebuilt static FFmpeg brings
+# whatever NVENC headers its builder last took, so the oldest NVIDIA driver it
+# runs on moves under you. nv-codec-headers n12.1 needs driver 530.41 or newer
+# (n12.2 wants 550, n13 570) and has NVENC's AV1.
+FROM docker.io/library/debian:bookworm AS ffmpeg
+ARG FFMPEG_VERSION=9.1
+ARG FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+ARG NV_CODEC_HEADERS=n12.1.14.0
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates wget xz-utils git build-essential nasm pkg-config \
+      libx264-dev libx265-dev libsvtav1enc-dev libvpx-dev libva-dev libdrm-dev zlib1g-dev \
+ && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch "${NV_CODEC_HEADERS}" https://github.com/FFmpeg/nv-codec-headers.git /tmp/nv \
+ && make -C /tmp/nv install PREFIX=/usr/local
+RUN wget -qO /tmp/ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
+ && echo "${FFMPEG_SHA256}  /tmp/ffmpeg.tar.xz" | sha256sum -c - \
+ && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp \
+ && cd "/tmp/ffmpeg-${FFMPEG_VERSION}" \
+ && ./configure --prefix=/opt/ffmpeg --enable-gpl \
+      --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libvpx \
+      --enable-vaapi --enable-ffnvcodec --enable-nvenc \
+      --disable-ffplay --disable-doc --disable-debug \
+ && make -j"$(nproc)" \
+ && make install
+
 FROM docker.io/library/node:24-bookworm
 
 # Google Chrome (proprietary codecs), the Vulkan loader and Mesa's Vulkan
-# drivers for AMD (RADV) and Intel (ANV) GPUs, fonts, and ffmpeg/ffprobe.
+# drivers for AMD (RADV) and Intel (ANV) GPUs, the VA-API drivers ffmpeg
+# encodes with on them, the codec libraries it was built against, and fonts.
 # Mesa comes from bookworm-backports:
 # bookworm's own 22.3 predates recent AMD and Intel GPUs.
 RUN echo "deb http://deb.debian.org/debian bookworm-backports main" \
@@ -39,15 +67,21 @@ RUN echo "deb http://deb.debian.org/debian bookworm-backports main" \
       google-chrome-stable \
       libvulkan1 vulkan-tools \
       fonts-liberation fonts-noto-color-emoji \
-      ffmpeg \
- && apt-get install -y --no-install-recommends -t bookworm-backports mesa-vulkan-drivers \
+ && apt-get install -y --no-install-recommends \
+      libx264-164 libx265-199 libsvtav1enc1 libvpx7 libva2 libva-drm2 \
+ && apt-get install -y --no-install-recommends -t bookworm-backports \
+      mesa-vulkan-drivers mesa-va-drivers intel-media-va-driver \
  && rm -rf /var/lib/apt/lists/*
 
 # The NVIDIA Container Toolkit mounts the driver's Vulkan ICD only for the
-# graphics capability, and WebGPU runs on Vulkan; with these set, `--gpus all`
-# is all a run needs.
+# graphics capability, which WebGPU runs on, and NVENC's library only for
+# video; with these set, `--gpus all` is all a run needs.
 ENV NVIDIA_VISIBLE_DEVICES=all
-ENV NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility
+ENV NVIDIA_DRIVER_CAPABILITIES=graphics,video,compute,utility
+
+# ffmpeg and ffprobe, built in the stage above: they encode a render's video
+# and check what it wrote.
+COPY --from=ffmpeg /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/local/bin/
 
 WORKDIR /app
 
