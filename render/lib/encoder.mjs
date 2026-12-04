@@ -128,6 +128,7 @@ export function createVideoEncoder({ name, fps, bitrate, file }) {
   let exited = null
   let tail = () => ''
   let frames = 0
+  let failed = null
   const start = ({ format, width, height }) => {
     const pixelFormat = PIXEL_FORMATS[format]
     if (!pixelFormat) throw new Error(`Frames in ${format} can't be encoded`)
@@ -155,11 +156,16 @@ export function createVideoEncoder({ name, fps, bitrate, file }) {
   }
   const failure = async () => {
     const { code, signal } = await exited
-    return new Error(`ffmpeg (${name}) exited with ${signal ?? code}: ${tail()}`)
+    failed ??= new Error(`ffmpeg (${name}) exited with ${signal ?? code}: ${tail()}`)
+    return failed
   }
   return {
     get frames() {
       return frames
+    },
+    /** Why ffmpeg stopped, once a write or `finish` found it had: the page only sees an HTTP error. */
+    get failure() {
+      return failed
     },
     async write(frame) {
       if (!child) start(frame)

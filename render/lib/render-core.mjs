@@ -456,7 +456,7 @@ async function renderToFile(page, job, payload, { createOutput, createFrames, vi
   } catch (error) {
     encoder?.kill()
     await removeFiles(files.rest, files.video, files.muxed)
-    throw error
+    throw encoder?.failure ?? error
   } finally {
     frames?.close()
     await output.close()
