@@ -135,15 +135,23 @@ export interface RemuxSourceStream {
 export interface RemuxSourceVideoStream extends RemuxSourceStream {
   displayWidth: number
   displayHeight: number
+  /** Frames a second, averaged over the first packets. */
+  frameRate: number
+  /** When the first frame shows, in seconds. */
+  firstTimestamp: number
 }
 
 /** The export settings the video preflight compares the source against. */
-export type RemuxExpectedVideo = Pick<ClientExportSettings, 'codec' | 'resolution'>
+export type RemuxExpectedVideo = Pick<ClientExportSettings, 'codec' | 'resolution' | 'fps'>
+
+/** Close enough to the export's rate to be it, and not 29.97 to 30's. */
+const FRAME_RATE_TOLERANCE = 0.0005
 
 /**
  * The source video stream must be a codec the container can mux and the codec
- * the export requests, at the export resolution — anything else forces a
- * transcode, so the fast path is off.
+ * the export requests, at the export resolution and frame rate, and must start
+ * at zero, where the export starts — anything else forces a transcode, so the
+ * fast path is off.
  */
 export function isRemuxEligibleSourceVideo(
   stream: RemuxSourceVideoStream,
@@ -155,7 +163,9 @@ export function isRemuxEligibleSourceVideo(
     stream.getSupportedCodecs().includes(codec) &&
     codec === settings.codec &&
     stream.displayWidth === settings.resolution.width &&
-    stream.displayHeight === settings.resolution.height
+    stream.displayHeight === settings.resolution.height &&
+    Math.abs(stream.frameRate / settings.fps - 1) <= FRAME_RATE_TOLERANCE &&
+    Math.abs(stream.firstTimestamp) <= EPSILON
   )
 }
 

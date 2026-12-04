@@ -68,6 +68,8 @@ async function loadCanvasAudio(): Promise<CanvasAudioModule> {
 }
 
 const AUDIO_ENCODE_CHUNK_FRAMES = 48_000
+/** Packets a packet copy reads to measure the source's frame rate: a few seconds' worth. */
+const REMUX_FRAME_RATE_PACKETS = 120
 
 function formatClock(seconds: number): string {
   const wholeSeconds = Math.max(0, Math.floor(seconds))
@@ -434,12 +436,19 @@ async function tryPacketRemuxComposition(
 
   try {
     const videoTrack = await input.getPrimaryVideoTrack()
+    if (!videoTrack) return null
+    const [packetStats, firstTimestamp] = await Promise.all([
+      videoTrack.computePacketStats(REMUX_FRAME_RATE_PACKETS),
+      videoTrack.getFirstTimestamp(),
+    ])
     if (
       !isRemuxEligibleSourceVideo(
         {
-          codec: videoTrack?.codec ?? null,
-          displayWidth: videoTrack?.displayWidth ?? 0,
-          displayHeight: videoTrack?.displayHeight ?? 0,
+          codec: videoTrack.codec ?? null,
+          displayWidth: videoTrack.displayWidth,
+          displayHeight: videoTrack.displayHeight,
+          frameRate: packetStats.averagePacketRate,
+          firstTimestamp,
           getSupportedCodecs: () => validationFormat.getSupportedVideoCodecs?.() ?? [],
         },
         settings,

@@ -9,7 +9,9 @@ import {
   getPacketRemuxPlan,
   isIdentityTransform,
   isRemuxEligibleComposition,
+  isRemuxEligibleSourceVideo,
   resolveRemuxTrimBounds,
+  type RemuxSourceVideoStream,
 } from './packet-remux-plan'
 
 const FPS = 30
@@ -262,5 +264,37 @@ describe('isIdentityTransform', () => {
 
   it.each(nonIdentity)('rejects $name', ({ item }) => {
     expect(isIdentityTransform(item)).toBe(false)
+  })
+})
+
+describe('isRemuxEligibleSourceVideo', () => {
+  const source = (overrides: Partial<RemuxSourceVideoStream> = {}): RemuxSourceVideoStream => ({
+    codec: 'avc',
+    getSupportedCodecs: () => ['avc'],
+    displayWidth: 1920,
+    displayHeight: 1080,
+    frameRate: FPS,
+    firstTimestamp: 0,
+    ...overrides,
+  })
+
+  it('copies a source that is already the export', () => {
+    expect(isRemuxEligibleSourceVideo(source(), makeSettings())).toBe(true)
+  })
+
+  // A copy keeps the source's frames, so it would come out at the source's rate.
+  it('renders a source at another frame rate', () => {
+    expect(isRemuxEligibleSourceVideo(source({ frameRate: 25 }), makeSettings())).toBe(false)
+    expect(isRemuxEligibleSourceVideo(source({ frameRate: 30_000 / 1001 }), makeSettings())).toBe(
+      false,
+    )
+    expect(isRemuxEligibleSourceVideo(source(), makeSettings({ fps: 60 }))).toBe(false)
+  })
+
+  // MPEG-TS and edited MP4s start later; a copy trimmed from zero loses their end.
+  it('renders a source whose first frame is after zero', () => {
+    expect(isRemuxEligibleSourceVideo(source({ firstTimestamp: 1.4667 }), makeSettings())).toBe(
+      false,
+    )
   })
 })
