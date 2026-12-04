@@ -192,6 +192,37 @@ export function applyClipFadeSpans(
   return output
 }
 
+/** What `stretchLeadFrames` reads of the processor, which the untyped port doesn't declare. */
+interface StretchProcessorInternals {
+  rate: number
+  stretch: {
+    tempo: number
+    seekLength: number
+    seekWindowLength: number
+    overlapLength: number
+    inputChunkSize: number
+  }
+}
+
+/** Input frames the time-stretch filter wants buffered before it processes any. */
+const FILTER_BATCH_FRAMES = 8192 * 2
+
+/**
+ * How far, in input frames, the stretcher's output runs ahead of `input / speed`.
+ * WSOLA copies each window 1:1 from the best match in a seek range that starts
+ * at its nominal position, after crossfading in over one overlap: on average the
+ * input it reads is half that range ahead, less the overlap, plus half a
+ * window's slip, `(step / 2) * (1 - tempo)`. Negative: behind.
+ * Only the stretch sees its own tempo; a pitch shift transposes before it
+ * (rate < 1), which scales its frames, or after it.
+ */
+function stretchLeadFrames(processor: StretchProcessorInternals): number {
+  const { tempo, seekLength, seekWindowLength, overlapLength } = processor.stretch
+  const step = seekWindowLength - overlapLength
+  const lead = seekLength / 2 - overlapLength + (step / 2) * (1 - tempo)
+  return processor.rate > 1 ? lead : lead * processor.rate
+}
+
 /**
  * Apply speed change to audio with pitch preservation using the local time-stretch processor.
  * Processes all channels together through a single processor instance so that
@@ -232,14 +263,23 @@ export async function applySpeedAndPitch(
     st.pitch = getAudioPitchRatioFromSemitones(pitchShiftSemitones)
     st.rate = 1.0
 
+    // Silence ahead of the input puts the stretcher's output where it belongs
+    // (`stretchLeadFrames`). Silence after it flushes the input through: the
+    // filter stops processing once less than FILTER_BATCH_FRAMES of it are left.
+    const internals = st as unknown as StretchProcessorInternals
+    const lead = stretchLeadFrames(internals)
+    const padFrames = Math.max(0, Math.round(lead))
+    const dropFrames = Math.max(0, Math.round(-lead / speed))
+    const tailFrames = FILTER_BATCH_FRAMES + internals.stretch.inputChunkSize * 2
+
     // The processor consumes interleaved stereo. Interleave all channels
     // (for mono, duplicate to stereo so it gets valid input).
-    const stereoInput = new Float32Array(samplesPerChannel * 2)
+    const stereoInput = new Float32Array((padFrames + samplesPerChannel + tailFrames) * 2)
     const left = channels[0]!
     const right = numChannels >= 2 ? channels[1]! : left
     for (let i = 0; i < samplesPerChannel; i++) {
-      stereoInput[i * 2] = left[i]!
-      stereoInput[i * 2 + 1] = right[i]!
+      stereoInput[(padFrames + i) * 2] = left[i]!
+      stereoInput[(padFrames + i) * 2 + 1] = right[i]!
     }
 
     let inputOffset = 0
@@ -262,6 +302,7 @@ export async function applySpeedAndPitch(
     const stereoOutput = new Float32Array(expectedOutputLength * 2)
 
     let outputOffset = 0
+    let toDrop = dropFrames * 2
     const chunkSize = 4096
     const chunk = new Float32Array(chunkSize * 2)
 
@@ -269,11 +310,16 @@ export async function applySpeedAndPitch(
       const framesExtracted = filter.extract(chunk, chunkSize)
       if (framesExtracted === 0) break
 
-      const samplesToWrite = Math.min(framesExtracted * 2, stereoOutput.length - outputOffset)
+      const dropped = Math.min(toDrop, framesExtracted * 2)
+      toDrop -= dropped
+      const samplesToWrite = Math.min(
+        framesExtracted * 2 - dropped,
+        stereoOutput.length - outputOffset,
+      )
       for (let i = 0; i < samplesToWrite; i++) {
-        stereoOutput[outputOffset + i] = chunk[i]!
+        stereoOutput[outputOffset + i] = chunk[dropped + i]!
       }
-      outputOffset += framesExtracted * 2
+      outputOffset += samplesToWrite
     }
 
     // De-interleave back to separate channels
