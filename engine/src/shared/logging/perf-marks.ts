@@ -13,33 +13,14 @@ const HAS_PERF =
   typeof performance.measure === 'function'
 
 /**
- * Mark a React component render with a `tl.render.<name>` instant mark. The
- * count of these marks during a gesture reveals which components are doing the
- * bulk of the per-zoom (or per-anything) re-render work.
- *
- * Opt-in: fires only when `window.__TL_RENDER_MARKS__` is truthy, so it adds
- * zero overhead (and no unbounded mark-buffer growth) in normal use. Enable it
- * from the console before profiling: `window.__TL_RENDER_MARKS__ = true`.
- */
-export function perfMarkRender(name: string): void {
-  if (!HAS_PERF) return
-  if (!(globalThis as { __TL_RENDER_MARKS__?: boolean }).__TL_RENDER_MARKS__) return
-  try {
-    performance.mark(`tl.render.${name}`)
-  } catch {
-    // ignore
-  }
-}
-
-/**
  * Measure the synchronous duration of `fn` under `name`. Shows up as a
  * single labeled entry on the User Timing track.
  *
  * Opt-in: records only when `window.__TL_PERF__` is truthy. Each call leaves a
  * `performance.measure` entry in the buffer (the marks are cleared, the measure
  * is not — that's what `__DEBUG__.perfSummary()` reads), so leaving it always-on
- * grows the User Timing buffer unbounded over a session. Gating it (like
- * `perfMarkRender`) keeps normal use zero-overhead; enable before profiling:
+ * grows the User Timing buffer unbounded over a session. Gating it keeps
+ * normal use zero-overhead; enable before profiling:
  * `window.__TL_PERF__ = true`.
  */
 let perfMeasureCounter = 0

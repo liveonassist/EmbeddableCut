@@ -10,9 +10,7 @@ export { default as Navigate } from './navigate.svelte'
 export { default as RouterProvider } from './router-provider.svelte'
 export {
   Router,
-  buildHref,
   findRouter,
-  interpolatePath,
   useNavigate,
   useRouter,
   type RouterState,

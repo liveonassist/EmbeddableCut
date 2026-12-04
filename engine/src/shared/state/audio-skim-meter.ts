@@ -67,8 +67,3 @@ export function subscribeAudioSkimMeterLevel(callback: () => void): () => void {
     listeners.delete(callback)
   }
 }
-
-export function getAudioSkimMeterVersion(): number {
-  getAudioSkimMeterLevel()
-  return version
-}

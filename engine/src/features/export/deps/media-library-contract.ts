@@ -14,15 +14,7 @@ export function getMediaMetadataById(mediaId: string | undefined): MediaMetadata
   return useMediaLibraryStore.getState().mediaById[mediaId]
 }
 
-export function useMediaMetadataById(mediaId: string | undefined): MediaMetadata | undefined {
-  return useMediaLibraryStore((state) => (mediaId ? state.mediaById[mediaId] : undefined))
-}
-
 export async function getMediaFileById(mediaId: string): Promise<Blob | null> {
   const { mediaLibraryService } = await importMediaLibraryService()
   return mediaLibraryService.getMediaFile(mediaId)
-}
-
-export function useBrokenMediaIds(): string[] {
-  return useMediaLibraryStore((state) => state.brokenMediaIds)
 }

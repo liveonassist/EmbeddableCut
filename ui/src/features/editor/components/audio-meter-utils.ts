@@ -104,11 +104,9 @@ export interface AudioMeterEstimate {
 // The meter source builder reads these to produce real-time post-fader levels
 // without waiting for the store to commit on drag release.
 const liveTrackVolumeOverrides = new Map<string, number>()
-let liveOverrideVersion = 0
 const liveOverrideListeners = new Set<() => void>()
 
 function notifyLiveOverrideListeners(): void {
-  liveOverrideVersion += 1
   for (const listener of liveOverrideListeners) {
     listener()
   }
@@ -119,10 +117,6 @@ export function subscribeLiveOverrideVersion(callback: () => void): () => void {
   return () => {
     liveOverrideListeners.delete(callback)
   }
-}
-
-export function getLiveOverrideVersion(): number {
-  return liveOverrideVersion
 }
 
 export function setLiveTrackVolumeOverride(trackId: string, volumeDb: number): void {

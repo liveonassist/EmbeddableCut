@@ -19,7 +19,7 @@ export const PUCK_RADIUS_PX = 4
 // o'clock proportionally to the master value — fully black at the range
 // minimum, the full ring at the maximum.
 export const DOCK_RING_THICKNESS = 5
-export const DOCK_RING_GAP = 3
+const DOCK_RING_GAP = 3
 export const DOCK_RING_INSET = DOCK_RING_THICKNESS + DOCK_RING_GAP
 export const DOCK_RING_COVER_COLOR = '#060607'
 export const DOCK_RING_METAL_GRADIENT =

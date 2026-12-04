@@ -4,8 +4,8 @@
 // dB <-> fader mapping
 // ---------------------------------------------------------------------------
 
-export const FADER_DB_MIN = -60
-export const FADER_DB_MAX = 12
+const FADER_DB_MIN = -60
+const FADER_DB_MAX = 12
 const FADER_DB_RANGE = FADER_DB_MAX - FADER_DB_MIN // 72
 export const FADER_KNOB_HEIGHT_PX = 22
 const FADER_KNOB_DRAG_TOLERANCE_PX = 14
