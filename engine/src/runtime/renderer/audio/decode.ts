@@ -40,7 +40,12 @@ interface AudioDecodeAccumulator {
   totalFrames: number
   sampleRate: number
   channels: number
+  /** Silence owed before the next sample, held until the channel count is known. */
+  pendingSilenceFrames: number
 }
+
+/** A gap between samples smaller than this is timestamp rounding, not silence. */
+const GAP_TOLERANCE_FRAMES = 2
 
 function createAudioChannelBackfill(totalFrames: number): Float32Array[] {
   if (totalFrames === 0) return []
@@ -60,7 +65,14 @@ function appendDecodedAudioSample(
   if (state.channels === 0) {
     state.channels = sampleChannels
     for (let channel = 0; channel < state.channels; channel++) state.channelChunks.push([])
-  } else if (sampleChannels > state.channels) {
+  }
+  if (state.pendingSilenceFrames > 0) {
+    for (const chunks of state.channelChunks)
+      chunks.push(new Float32Array(state.pendingSilenceFrames))
+    state.totalFrames += state.pendingSilenceFrames
+    state.pendingSilenceFrames = 0
+  }
+  if (sampleChannels > state.channels) {
     for (let channel = state.channels; channel < sampleChannels; channel++) {
       state.channelChunks.push(createAudioChannelBackfill(state.totalFrames))
     }
@@ -110,15 +122,26 @@ export async function decodeAudioRangeFromSink(
     totalFrames: 0,
     sampleRate: 48_000,
     channels: 0,
+    pendingSilenceFrames: 0,
   }
 
   for await (const sample of sink.samples(startTime, endTime)) {
     try {
-      // EmbeddableCut: the first sample starts at the codec frame holding
-      // startTime, up to a frame early (1,024 samples in AAC). Kept, it shifted
-      // every windowed export window late, a click at each edge.
-      const lead = Math.round((startTime - sample.timestamp) * sample.sampleRate)
-      appendDecodedAudioSample(state, sample, itemId, Math.max(0, lead))
+      // EmbeddableCut: each sample goes where its timestamp puts it. The first
+      // starts at the codec frame holding startTime, up to a frame early (1,024
+      // samples in AAC); kept, it shifted every windowed export window late, a
+      // click at each edge. A track that starts later than startTime (MPEG-TS,
+      // an edited MP4) or has a hole in it is owed silence there; without it
+      // the sound ran ahead of the picture by the gap.
+      const at = Math.round((sample.timestamp - startTime) * sample.sampleRate)
+      const written = state.totalFrames + state.pendingSilenceFrames
+      const first = written === 0
+      if (at - written > (first ? 0 : GAP_TOLERANCE_FRAMES)) {
+        state.pendingSilenceFrames += at - written
+      }
+      const overlap = written - at
+      const skip = first || overlap > GAP_TOLERANCE_FRAMES ? Math.max(0, overlap) : 0
+      appendDecodedAudioSample(state, sample, itemId, skip)
     } finally {
       sample.close()
     }
