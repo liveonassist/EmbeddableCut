@@ -25,6 +25,14 @@ Engine paths exist only in the engine, so git's rename detection carries an upst
 
 A few things exist only here, in new files so upstream's edits to theirs merge cleanly: the Svelte twins of deps contracts that export components (`ui/src/**/deps/*-ui-contract.ts`), the workspace and tool configs, `docs/`, and the packages EmbeddableCut adds.
 
+## The renderer
+
+EmbeddableCut's renderer has left upstream's behind: `engine/src/runtime/renderer/` and `engine/src/infrastructure/gpu-*/` compose export frames on the GPU (see [`RENDERING.md`](RENDERING.md#performance)) and are free to keep diverging. Their paths still mirror upstream's, but their contents don't:
+
+- **Prefer our side of a renderer conflict**, then read upstream's change and port what's worth having by hand: a fix that applies, a new effect or transition (registries merge cleanly), a feature the editor's preview needs.
+- **A new upstream file there** lands as usual; review it like any outside code before keeping it.
+- `just check render` (the GPU frame and output contracts) is the bar for a renderer port, beside the engine's tests.
+
 ## Merging
 
 ```sh

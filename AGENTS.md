@@ -40,6 +40,7 @@ Each project subdirectory owns an `AGENTS.md` describing its stack, commands, an
 - **FreeCut is upstream, and every path keeps its upstream twin.** A file at upstream's `src/<path>` lives at `engine/src/<path>`, or, if it is React UI, is ported to its twin under `ui/src/<path>`; never both. Merges follow the engine's renames, and an upstream change to a React file names the Svelte file to carry it to. Don't move a file within a tree without a reason that outweighs that.
 - Merge upstream with `just upstream merge`; [`docs/UPSTREAM.md`](docs/UPSTREAM.md) is the procedure. Never push to the `upstream` remote; its push URL is disabled.
 - Code that only EmbeddableCut has goes in new files where it can, so upstream's edits to theirs merge cleanly.
+- **The renderer is a fork, not a twin:** `engine/src/runtime/renderer/` and `engine/src/infrastructure/gpu-*/`. Change and restructure them as performance and design ask, give nothing up to keep merges easy, and port upstream's renderer changes by hand when they're worth having ([`docs/UPSTREAM.md`](docs/UPSTREAM.md#the-renderer)). The rules above and below hold everywhere else.
 - Never reformat an upstream file wholesale: upstream isn't format-clean, and the noise would conflict with every merge. Format what you write, from inside its package (`cd engine && npx vp fmt src/...`): the repo root has no Vite config, and oxfmt there falls back to its defaults.
 
 ## Domain
