@@ -24,6 +24,11 @@ const CUT = 30
 /** Long enough that a render can be timed out halfway. */
 const LONG = 600
 
+/** Chrome on SwiftShader, keeping the flags the environment already gives it (a container's --no-sandbox). */
+const SOFTWARE_GPU = {
+  EMBEDDABLECUT_CHROME_ARGS: `${process.env.EMBEDDABLECUT_CHROME_ARGS ?? ''} --use-webgpu-adapter=swiftshader`,
+}
+
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'embeddablecut-cli-e2e-'))
 const workspace = path.join(root, 'workspace')
 
@@ -32,8 +37,34 @@ async function writeClip(file, color, frames = CUT) {
   await execFileAsync('ffmpeg', [
     ...['-v', 'error', '-y', '-f', 'lavfi'],
     ...['-i', `color=c=${color}:size=${WIDTH}x${HEIGHT}:rate=${FPS}:duration=${frames / FPS}`],
-    ...['-pix_fmt', 'yuv420p', '-c:v', 'libx264', file],
+    // A tone, so the browser's audio has to survive the mux with ffmpeg's video.
+    ...['-f', 'lavfi', '-i', `sine=frequency=440:duration=${frames / FPS}`],
+    // Converted and tagged as BT.709, so every path reads its colours the same way.
+    ...['-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-pix_fmt', 'yuv420p'],
+    ...['-color_range', 'tv', '-colorspace', 'bt709'],
+    ...['-color_primaries', 'bt709', '-color_trc', 'bt709'],
+    ...['-c:v', 'libx264', '-c:a', 'aac', '-shortest', file],
   ])
+}
+
+async function streams(file) {
+  const { stdout } = await execFileAsync('ffprobe', [
+    ...['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,color_range,color_space'],
+    ...['-of', 'json', file],
+  ])
+  return JSON.parse(stdout).streams
+}
+
+/**
+ * Red, then blue: which clip shows, not its exact colour, which Chrome's 2D
+ * canvas without a GPU reads a few levels off (the marker checks exact colour).
+ */
+async function assertCuts(file) {
+  assert.equal(await frames(file), CUT * 2)
+  const red = await centre(file, 5)
+  const blue = await centre(file, CUT + 5)
+  assert.ok(red[0] > 200 && red[1] < 60 && red[2] < 60, `frame 5 is red: ${red}`)
+  assert.ok(blue[2] > 200 && blue[0] < 60 && blue[1] < 60, `frame ${CUT + 5} is blue: ${blue}`)
 }
 
 function asset(id, source, frames = CUT) {
@@ -81,6 +112,19 @@ function document(source, { projectSchema = 15 } = {}) {
   )
 }
 
+/** A solid green box over the middle, drawn exactly on any path: it shows a conversion slip. */
+const marker = {
+  id: 'marker',
+  type: 'shape',
+  trackId: 'g1',
+  from: 0,
+  durationInFrames: CUT * 2,
+  label: 'marker',
+  shapeType: 'rectangle',
+  fillColor: '#00ff00',
+  transform: { x: 0, y: 0, width: 80, height: 60 },
+}
+
 function documentOf(items, assets, { projectSchema = 15 } = {}) {
   const frames = Math.max(...items.map((item) => item.from + item.durationInFrames))
   return {
@@ -98,6 +142,17 @@ function documentOf(items, assets, { projectSchema = 15 } = {}) {
       timeline: {
         tracks: [
           {
+            id: 'g1',
+            name: 'G1',
+            kind: 'video',
+            height: 80,
+            locked: false,
+            visible: true,
+            muted: false,
+            solo: false,
+            order: 0,
+          },
+          {
             id: 'v1',
             name: 'V1',
             kind: 'video',
@@ -106,7 +161,7 @@ function documentOf(items, assets, { projectSchema = 15 } = {}) {
             visible: true,
             muted: false,
             solo: false,
-            order: 0,
+            order: 1,
           },
         ],
         items,
@@ -301,12 +356,61 @@ async function main() {
   assert.equal(resultOf(fromBundle).out, out('bundle.mp4'))
   assert.equal(fs.statSync(out('bundle.mp4')).size, resultOf(fromBundle).fileSize)
   assert.ok(fromBundle.events.some((event) => event.type === 'progress'))
-  assert.equal(await frames(out('bundle.mp4')), CUT * 2)
-  const [r1, , b1] = await centre(out('bundle.mp4'), 5)
-  const [r2, , b2] = await centre(out('bundle.mp4'), CUT + 5)
-  assert.ok(r1 > 200 && b1 < 60, `frame 5 is red: ${[r1, b1]}`)
-  assert.ok(b2 > 200 && r2 < 60, `frame ${CUT + 5} is blue: ${[r2, b2]}`)
+  await assertCuts(out('bundle.mp4'))
   console.log('PASS  a bundle renders from its embedded media, written whole')
+
+  // ffmpeg encodes the frames the page composes; the page's own file brings the audio.
+  const markedBundle = path.join(root, 'marked.zip')
+  writeBundle(
+    markedBundle,
+    documentOf(
+      [clip('red', 0), clip('blue', CUT), marker],
+      [asset('red', { type: 'memory' }), asset('blue', { type: 'memory' })],
+    ),
+    { red, blue },
+  )
+  for (const [name, env] of [
+    ['GPU frames', {}],
+    ['2D canvas frames', SOFTWARE_GPU],
+  ]) {
+    const file = out(`x264-${name.replace(/\W/g, '')}.mp4`)
+    const run = await runCli(['--input', markedBundle, '--out', file, '--encoder', 'libx264'], {
+      env,
+    })
+    assert.equal(run.code, 0, run.stderr)
+    assert.equal(resultOf(run).videoEncoder, 'libx264')
+    assert.equal(await frames(file), CUT * 2)
+    const green = await centre(file, CUT + 5)
+    assert.ok(
+      green.every((v, i) => Math.abs(v - [0, 255, 0][i]) <= 8),
+      `${name}: the marker is green: ${green}`,
+    )
+    const [video, audio] = await streams(file)
+    assert.deepEqual(
+      [video.codec_name, video.color_range, video.color_space, audio?.codec_name],
+      ['h264', 'tv', 'bt709', 'aac'],
+    )
+  }
+  console.log('PASS  --encoder libx264 encodes GPU and 2D canvas frames, audio muxed in')
+
+  const browser = await runCli([
+    '--input',
+    bundle,
+    '--out',
+    out('webcodecs.mp4'),
+    '--encoder',
+    'webcodecs',
+  ])
+  assert.equal(browser.code, 0, browser.stderr)
+  assert.equal(resultOf(browser).videoEncoder, 'webcodecs')
+  await assertCuts(out('webcodecs.mp4'))
+  const mismatch = await runCli([
+    ...['--input', bundle, '--out', out('mismatch.mp4')],
+    ...['--codec', 'h264', '--encoder', 'libx265'],
+  ])
+  assert.equal(mismatch.code, 2)
+  assert.equal(errorOf(mismatch).code, 'ENCODER_MISMATCH')
+  console.log("PASS  --encoder webcodecs uses the browser's; one for another codec exits 2")
 
   const documentFile = path.join(root, 'cuts.json')
   fs.writeFileSync(documentFile, JSON.stringify(document({ type: 'workspace' })))
@@ -372,7 +476,7 @@ async function main() {
   const software = await runCli(
     ['--input', bundle, '--out', out('software.mp4'), '--gpu', 'hardware'],
     {
-      env: { EMBEDDABLECUT_CHROME_ARGS: '--use-webgpu-adapter=swiftshader' },
+      env: SOFTWARE_GPU,
     },
   )
   assert.equal(software.code, 3)

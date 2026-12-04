@@ -25,6 +25,7 @@ just render frame --workspace ~/Projects --project <id> --at 2
 - **`--json`** prints JSON lines: `progress` (`phase`, `percent`), `info`, `warning`, then one `result` (`out`, `fileSize`, `durationSeconds`, `effectiveSettings`, `gpu`) or `error` (`code`, `message`).
 - **Exit codes:** `0` rendered, `1` the render failed, `2` bad arguments or input (`MISSING_MEDIA`, `MEDIA_UNREACHABLE`, `SCHEMA_TOO_NEW`, `EXTENSION_MISSING`, ...), `3` no usable GPU, `4` Chrome crashed twice, `5` past `--timeout` (seconds, 1800 by default).
 - **Crashes.** When Chrome or its page crashes, or the page loses its GPU device, the CLI renders again in a fresh Chrome, once, and warns `CHROME_CRASHED`.
+- **`--encoder`** picks what encodes the video. `auto` (the default) is the best ffmpeg encoder this machine has for the codec: NVENC, then VA-API, then x264, x265, SVT-AV1 or libvpx; `webcodecs` is the browser's own; or name one (`h264_nvenc`, `hevc_vaapi`, `libx264`, ...), which fails with `3` (`ENCODER_UNAVAILABLE`) where it can't run. With ffmpeg, the page sends each composed frame's pixels to the CLI, which pipes them to ffmpeg and muxes in the browser's audio and subtitles, MP4 and MOV with their index up front. The result says which encoder ran (`videoEncoder`; `copy` when a lone unedited clip's packets were copied).
 - **`--gpu hardware`** fails with `3` (`GPU_UNAVAILABLE`) unless frames compose on a hardware GPU, so a node whose driver didn't reach the container fails fast instead of rendering several times slower.
 - `--strict` fails on any validation warning, `--allow-missing-media` renders missing media as gaps. `--extension a.js,b.js` installs extensions first. `nix build .#render` wraps each tool as `embeddablecut-<tool>`.
 
@@ -58,7 +59,7 @@ docker run --rm --gpus all \
 
 The image's entry point is the render CLI; its arguments are the CLI's.
 
-- **GPU.** Pass one through and frames are composed on it: NVIDIA with `--gpus all` (Docker) or `--device nvidia.com/gpu=all` (Podman, CDI) and the NVIDIA Container Toolkit on the host; AMD and Intel with `--device /dev/dri`, through the Mesa drivers in the image. Without one, Chrome's SwiftShader offers a software adapter: frames are composed on Canvas2D and GPU effects and transitions render on the CPU, correct but slow (a 720p blur costs over 100 ms a frame). Only a renderer with no adapter at all refuses GPU-effect renders (`GPU_REQUIRED`).
+- **GPU.** Pass one through and frames are composed on it: NVIDIA with `--gpus all` (Docker) or `--device nvidia.com/gpu=all` (Podman, CDI) and the NVIDIA Container Toolkit on the host; AMD and Intel with `--device /dev/dri`, through the Mesa drivers in the image. The same flags give ffmpeg NVENC (the image asks for the toolkit's `video` capability) and VA-API (`EMBEDDABLECUT_VAAPI_DEVICE`, `/dev/dri/renderD128` by default); the image builds FFmpeg 9.1 itself, against Debian's codec libraries and NVENC headers that need NVIDIA driver 530.41 or newer (`render/Dockerfile`). Without one, Chrome's SwiftShader offers a software adapter: frames are composed on Canvas2D and GPU effects and transitions render on the CPU, correct but slow (a 720p blur costs over 100 ms a frame). Only a renderer with no adapter at all refuses GPU-effect renders (`GPU_REQUIRED`).
 
 ## Performance
 
@@ -75,6 +76,8 @@ On a hardware GPU an export composes each frame there: decoded video goes up as 
 | Clip with six captions | 3.9 s | 2.0 s |
 
 What's left is decoding and encoding. Chrome on Linux only decodes and encodes on the GPU through VA-API, so on these hosts it does both in software; a render uses a core or two, and a machine with many cores serves more by running more containers.
+
+**Encoders.** Chrome's software H.264 encoder (OpenH264) is about as fast as NVENC but well behind it per bit: on the same 300 frames of 1080p it scored 25.6 dB PSNR (SSIM 0.865) at 5 Mbit/s, where NVENC scored 35.0 dB and x264 `medium` 35.6 dB (SSIM 0.909). So the CLI encodes with ffmpeg by default. Handing the frames over costs a little: the cuts project renders its frames in 3.0 s through NVENC against 2.8 s through Chrome's encoder, and muxing adds about 0.4 s. NVENC also frees the CPU cores Chrome's encoder used.
 
 ## Scaling
 

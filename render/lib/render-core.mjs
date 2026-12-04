@@ -14,13 +14,15 @@ import {
 import { createMediaServer } from '../media-server.mjs'
 import { createHarnessServer } from '../server.mjs'
 import { normalizeRenderInput, renderRequestSchema, validate } from './contract.mjs'
+import { createVideoEncoder, muxVideo, removeFiles } from './encoder.mjs'
 import { HttpError } from './http-security.mjs'
 import { probeGpu } from './page-session.mjs'
 import { HARNESS_DIST } from './paths.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-const CODEC_MAP = {
+/** The export codec each `--codec` names. */
+export const CODEC_MAP = {
   h264: 'avc',
   avc: 'avc',
   h265: 'hevc',
@@ -180,6 +182,7 @@ export async function startHarness({
     mediaUrlOf: (id) => server.mediaUrl(id),
     extensionUrls: server.extensionUrls,
     createOutput: server.createOutput,
+    createFrames: server.createFrames,
     closeServers: () => server.close(),
   }
 }
@@ -363,6 +366,82 @@ function warningMessage(warning) {
   return typeof warning === 'string' ? warning : warning.message
 }
 
+/** Files a render to `out` writes beside it, each moved or removed by the end. */
+export const partialFilesOf = (out) => ({
+  rest: `${out}.partial`,
+  video: `${out}.video.partial`,
+  muxed: `${out}.muxed.partial`,
+})
+
+/**
+ * Renders through the harness server: the page writes its file as it encodes,
+ * and, with `videoEncoder`, sends its frames to that ffmpeg encoder instead,
+ * its file then holding only audio and subtitles to mux in. Everything is
+ * written beside `job.outPath` and moved there whole, so a failed render
+ * leaves nothing.
+ */
+async function renderToFile(page, job, payload, { createOutput, createFrames, videoEncoder }) {
+  const files = partialFilesOf(job.outPath)
+  const output = await createOutput(files.rest)
+  const encoder =
+    videoEncoder && job.settings.mode === 'video'
+      ? createVideoEncoder({
+          name: videoEncoder,
+          fps: job.settings.fps,
+          bitrate: job.settings.videoBitrate,
+          file: files.video,
+        })
+      : null
+  const frames = encoder ? createFrames((frame) => encoder.write(frame)) : null
+  let summary
+  try {
+    summary = await page.evaluate((input) => window.embeddablecut.renderProject(input), {
+      ...payload,
+      outputUrl: output.url,
+      ...(frames ? { framesUrl: frames.url } : {}),
+    })
+    await encoder?.finish()
+    // A harness from before output streams ignores `outputUrl` and offers a download instead.
+    const written = (await fs.promises.stat(files.rest)).size
+    if (written !== summary.fileSize) {
+      throw new Error(`The page reported ${summary.fileSize} bytes but wrote ${written}`)
+    }
+    const container = effectiveContainerOf(summary)
+    const outputPath = outputPathForContainer(job.outPath, container)
+    // No frames came when the page copied a lone, unedited clip's packets: its file is the video.
+    if (!encoder?.frames) {
+      await fs.promises.rename(files.rest, outputPath)
+      return { summary: { ...summary, videoEncoder: encoder ? 'copy' : 'webcodecs' }, outputPath }
+    }
+    await muxVideo({
+      video: files.video,
+      rest: written > 0 ? files.rest : null,
+      out: files.muxed,
+      container,
+      codec: summary.effectiveSettings.codec,
+    })
+    await fs.promises.rename(files.muxed, outputPath)
+    await removeFiles(files.rest, files.video)
+    const fileSize = (await fs.promises.stat(outputPath)).size
+    return {
+      summary: {
+        ...summary,
+        fileSize,
+        mimeType: summary.mimeType.split(';', 1)[0],
+        videoEncoder,
+      },
+      outputPath,
+    }
+  } catch (error) {
+    encoder?.kill()
+    await removeFiles(files.rest, files.video, files.muxed)
+    throw error
+  } finally {
+    frames?.close()
+    await output.close()
+  }
+}
+
 /**
  * Render one prepared job through an already-loaded harness page; saves to
  * job.outPath, its extension following the container the render used. With
@@ -377,6 +456,8 @@ export async function renderJob(
     onWarn,
     allowMissingMedia = false,
     createOutput,
+    createFrames,
+    videoEncoder = null,
     downloadTimeoutMs = 30 * 60_000,
   } = {},
 ) {
@@ -438,28 +519,11 @@ export async function renderJob(
   let summary
   let outputPath
   if (createOutput) {
-    // Written beside the destination and moved there whole, so a failed render leaves nothing.
-    const partialPath = `${job.outPath}.partial`
-    const output = await createOutput(partialPath)
-    try {
-      summary = await page.evaluate((input) => window.embeddablecut.renderProject(input), {
-        ...payload,
-        outputUrl: output.url,
-      })
-    } catch (error) {
-      await output.close()
-      await fs.promises.rm(partialPath, { force: true })
-      throw error
-    }
-    await output.close()
-    // A harness from before output streams ignores `outputUrl` and offers a download instead.
-    const written = (await fs.promises.stat(partialPath)).size
-    if (written !== summary.fileSize) {
-      await fs.promises.rm(partialPath, { force: true })
-      throw new Error(`The page reported ${summary.fileSize} bytes but wrote ${written}`)
-    }
-    outputPath = outputPathForContainer(job.outPath, effectiveContainerOf(summary))
-    await fs.promises.rename(partialPath, outputPath)
+    ;({ summary, outputPath } = await renderToFile(page, job, payload, {
+      createOutput,
+      createFrames,
+      videoEncoder,
+    }))
   } else {
     const downloadPromise = page.waitForEvent('download', { timeout: downloadTimeoutMs })
     downloadPromise.catch(() => {})

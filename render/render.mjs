@@ -13,8 +13,11 @@ import { pathToFileURL } from 'node:url'
 import { listProjects } from './lib/workspace.mjs'
 import { parseArgs, chromeLaunchArgs, chromeLaunchTarget } from './lib/cli.mjs'
 import { BundleError, readBundle } from './lib/bundle.mjs'
+import { resolveEncoder } from './lib/encoder.mjs'
 import {
+  CODEC_MAP,
   acceptProjectDocument,
+  partialFilesOf,
   prepareJob,
   readProjectDocumentInPage,
   renderJob,
@@ -56,6 +59,7 @@ const OPTIONS = new Set([
   'strict',
   'allow-missing-media',
   'gpu',
+  'encoder',
   'timeout',
   'json',
   'extension',
@@ -87,6 +91,9 @@ Output:
 
 Behaviour:
   --gpu auto|hardware     hardware: fail unless frames compose on a hardware GPU
+  --encoder <e>           auto (default): the best ffmpeg encoder here for the codec, NVENC or
+                          VA-API before x264/x265/SVT-AV1/libvpx; webcodecs: the browser's;
+                          or one by name (h264_nvenc, hevc_vaapi, libx264, ...)
   --strict                Fail on any project validation warning
   --allow-missing-media   Render missing media as gaps, with a warning
   --timeout <s>           Give up after this long (default 1800)
@@ -105,6 +112,7 @@ const DRIVER_OPTIONS = [
   'media-urls',
   'workspace',
   'gpu',
+  'encoder',
   'timeout',
   'json',
   'extension',
@@ -253,7 +261,7 @@ function assertGpuPolicy(policy, gpu) {
  * One attempt: a fresh Chrome renders the job. Rejects with ChromeCrashedError
  * when Chrome or the page dies under it, which the caller may retry.
  */
-async function renderOnce({ args, jobArgs, input, harness, reporter, onBrowser }) {
+async function renderOnce({ args, jobArgs, input, harness, reporter, onBrowser, videoEncoderFor }) {
   const browser = await chromium.launch({
     ...chromeLaunchTarget(),
     headless: !args.head,
@@ -304,16 +312,20 @@ async function renderOnce({ args, jobArgs, input, harness, reporter, onBrowser }
       extraMedia = [...read.extraMedia, ...embedded]
     }
     const job = prepareJob(args.workspace, jobArgs, harness.mediaUrlOf, extraMedia)
+    const videoEncoder = await videoEncoderFor(job.settings)
     reporter.info(
       `${job.project.name ?? job.project.id} -> ${job.settings.codec}/${job.settings.container} ` +
         `${job.settings.resolution.width}x${job.settings.resolution.height}@${job.settings.fps}` +
         ` on ${gpu.available ? `${gpu.vendor || '?'} ${gpu.architecture || gpu.description || ''}`.trim() : 'no GPU'}` +
-        `${gpu.software ? ' (software)' : ''}`,
-      { gpu },
+        `${gpu.software ? ' (software)' : ''}` +
+        `, encoding with ${videoEncoder ?? 'the browser'}`,
+      { gpu, videoEncoder: videoEncoder ?? 'webcodecs' },
     )
     const summary = await renderJob(page, job, {
       allowMissingMedia: Boolean(args['allow-missing-media']),
       createOutput: harness.createOutput,
+      createFrames: harness.createFrames,
+      videoEncoder,
       onWarn: () => {},
     })
     return { summary, gpu }
@@ -346,8 +358,10 @@ function classify(error) {
     return new RenderCliError(EXIT.invalid, error.code, error.message)
   if (error?.code === 'MISSING_MEDIA')
     return new RenderCliError(EXIT.invalid, error.code, error.message)
-  if (error?.code === 'GPU_REQUIRED')
+  if (error?.code === 'GPU_REQUIRED' || error?.code === 'ENCODER_UNAVAILABLE')
     return new RenderCliError(EXIT.noGpu, error.code, error.message)
+  if (error?.code === 'ENCODER_MISMATCH')
+    return new RenderCliError(EXIT.invalid, error.code, error.message)
   return new RenderCliError(
     EXIT.failed,
     error?.code ?? 'RENDER_FAILED',
@@ -435,6 +449,21 @@ async function main(argv) {
       .map((file) => file.trim())
       .filter(Boolean),
   })
+  // Which encoder a codec gets is the machine's answer, asked once, and asked now: an
+  // encoder's probe (NVENC's takes 0.7 s) overlaps Chrome starting.
+  const encoderChoices = new Map()
+  const encoderFor = (codec) => {
+    if (!encoderChoices.has(codec)) {
+      const choice = resolveEncoder(args.encoder ?? 'auto', codec)
+      choice.catch(() => {})
+      encoderChoices.set(codec, choice)
+    }
+    return encoderChoices.get(codec)
+  }
+  const requestedCodec = CODEC_MAP[String(args.codec ?? 'h264').toLowerCase()]
+  if (!args['audio-only'] && requestedCodec) encoderFor(requestedCodec)
+  const videoEncoderFor = (settings) =>
+    settings.mode === 'video' ? encoderFor(settings.codec) : null
   let browser
   let timedOut = false
   // The deadline stops the render by closing its Chrome; a render that finished first stands.
@@ -455,6 +484,7 @@ async function main(argv) {
           input,
           harness,
           reporter,
+          videoEncoderFor,
           onBrowser: (launched) => {
             browser = launched
             if (timedOut) void launched.close().catch(() => {})
@@ -476,13 +506,16 @@ async function main(argv) {
       fileSize: summary.fileSize,
       durationSeconds: summary.durationSeconds,
       effectiveSettings: summary.effectiveSettings,
+      videoEncoder: summary.videoEncoder,
       gpu,
     })
     return EXIT.ok
   } catch (error) {
     // A render cut short leaves no Chrome behind, and no half-written file.
     await browser?.close().catch(() => {})
-    await fs.promises.rm(`${out}.partial`, { force: true })
+    await Promise.all(
+      Object.values(partialFilesOf(out)).map((file) => fs.promises.rm(file, { force: true })),
+    )
     throw error
   } finally {
     clearTimeout(timer)

@@ -57,18 +57,43 @@ function contentType(filePath) {
 
 /** The largest chunk the page's output stream sends in one request (it sends 4 MiB). */
 const MAX_OUTPUT_CHUNK_BYTES = 64 * 1024 * 1024
+/** The largest frame the page sends: an 8K RGBA one. */
+const MAX_FRAME_BYTES = 7680 * 4320 * 4
 
-async function readChunk(req) {
+async function readChunk(req, limit = MAX_OUTPUT_CHUNK_BYTES) {
   const chunks = []
   let length = 0
   for await (const chunk of req) {
     length += chunk.length
-    if (length > MAX_OUTPUT_CHUNK_BYTES) {
-      throw new HttpError(413, 'BODY_TOO_LARGE', 'Output chunk too large')
-    }
+    if (length > limit) throw new HttpError(413, 'BODY_TOO_LARGE', 'Request body too large')
     chunks.push(chunk)
   }
   return Buffer.concat(chunks, length)
+}
+
+/**
+ * Hands frames to `consume` strictly in index order, whatever order their
+ * requests finish in: the page sends a few at once.
+ */
+function createFrameQueue(consume) {
+  let next = 0
+  const turns = new Map()
+  const turnOf = (index) => {
+    if (index === next) return Promise.resolve()
+    return new Promise((resolve) => turns.set(index, resolve))
+  }
+  return async (index, frame) => {
+    if (index < next || turns.has(index))
+      throw new HttpError(409, 'FRAME_REPEATED', 'Frame sent twice')
+    await turnOf(index)
+    try {
+      await consume(frame)
+    } finally {
+      next = index + 1
+      turns.get(next)?.()
+      turns.delete(next)
+    }
+  }
 }
 
 /**
@@ -89,6 +114,8 @@ export async function createHarnessServer({
   const extensionFiles = extensions.map((file) => path.resolve(file))
   /** Open render outputs by token: the page writes encoded bytes into them as they're made. */
   const outputs = new Map()
+  /** Open frame streams by token: the page sends each video frame's pixels for the driver to encode. */
+  const frameStreams = new Map()
 
   const server = http.createServer(async (req, res) => {
     // Cross-origin isolation for the harness page (matches the Vite dev server).
@@ -103,6 +130,24 @@ export async function createHarnessServer({
         if (!handle) throw new HttpError(404, 'NOT_FOUND', 'output not found')
         const chunk = await readChunk(req)
         await handle.write(chunk, 0, chunk.length, Number(outputMatch[2]))
+        res.writeHead(204)
+        res.end()
+        return
+      }
+
+      const framesMatch = req.url.match(
+        /^\/frames\/([0-9a-f-]{36})\?n=(\d+)&format=([A-Z0-9]+)&width=(\d+)&height=(\d+)$/,
+      )
+      if (framesMatch && req.method === 'PUT') {
+        const enqueue = frameStreams.get(framesMatch[1])
+        if (!enqueue) throw new HttpError(404, 'NOT_FOUND', 'frame stream not found')
+        const bytes = await readChunk(req, MAX_FRAME_BYTES)
+        await enqueue(Number(framesMatch[2]), {
+          bytes,
+          format: framesMatch[3],
+          width: Number(framesMatch[4]),
+          height: Number(framesMatch[5]),
+        })
         res.writeHead(204)
         res.end()
         return
@@ -169,6 +214,15 @@ export async function createHarnessServer({
     extensionUrls: extensionFiles.map(
       (file, index) => `${base}/extensions/${index}/${encodeURIComponent(path.basename(file))}`,
     ),
+    /**
+     * Where the page sends a render's video frames, which `consume` gets in
+     * order as `{ bytes, format, width, height }`; `close` stops taking them.
+     */
+    createFrames: (consume) => {
+      const token = crypto.randomUUID()
+      frameStreams.set(token, createFrameQueue(consume))
+      return { url: `${base}/frames/${token}`, close: () => frameStreams.delete(token) }
+    },
     /** A file the page's render writes into, through the returned URL; `close` stops taking writes. */
     createOutput: async (filePath) => {
       const token = crypto.randomUUID()

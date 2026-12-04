@@ -35,6 +35,7 @@ import {
   type HeadlessMediaSource,
   type HeadlessProjectInput,
 } from '@embeddablecut/engine/headless/main'
+import type { ExportVideoFrameSink } from '@embeddablecut/engine/runtime/renderer/canvas-render-orchestrator'
 import { ExtensionHost, type Extension } from '../extensions'
 import { SDK_VERSION } from '../version'
 
@@ -123,16 +124,72 @@ function uploadTo(
 ): WritableStream<{ data: Uint8Array<ArrayBuffer>; position: number }> {
   return new WritableStream({
     async write({ data, position }) {
-      const response = await fetch(`${url}?at=${position}`, { method: 'PUT', body: data })
+      // A Blob: Chrome uploads a typed-array body about 20 times slower (23 MB/s against 490).
+      const response = await fetch(`${url}?at=${position}`, {
+        method: 'PUT',
+        body: new Blob([data]),
+      })
       if (!response.ok) throw new Error(`Writing the render's output failed: ${response.status}`)
     },
   })
 }
 
-/** `renderProject`, writing the file to `outputUrl` (the driver's `createOutput`) when given. */
-function renderProjectTo(input: HeadlessProjectInput & { outputUrl?: string }) {
-  const { outputUrl, ...rest } = input
-  return renderProject(outputUrl ? { ...rest, output: uploadTo(outputUrl) } : rest)
+/** Formats the driver can encode from as they are; any other is copied out as RGBA. */
+const RAW_FORMATS = new Set<VideoPixelFormat>(['I420', 'RGBA', 'RGBX', 'BGRA', 'BGRX'])
+/** Frames sent at once: measured on 1080p, one moves 90 fps, four 150, and eight keep up with the render. */
+const FRAMES_IN_FLIGHT = 8
+
+/**
+ * Sends each video frame's pixels to the driver's harness server, in order
+ * by index, for the driver's own encoder. A frame is copied out before
+ * `write` resolves, so the renderer may close it; sends overlap.
+ */
+function framesTo(url: string): ExportVideoFrameSink {
+  const pending = new Set<Promise<void>>()
+  let index = 0
+  let failure: unknown = null
+  const settle = async (limit: number) => {
+    while (pending.size > limit) await Promise.race(pending)
+    if (failure) throw failure
+  }
+  return {
+    async write(frame) {
+      await settle(FRAMES_IN_FLIGHT - 1)
+      // Chrome copies out in a frame's own format, or converts to RGB only.
+      const own = frame.format as VideoPixelFormat | null
+      const native = own !== null && RAW_FORMATS.has(own)
+      const format: VideoPixelFormat = native ? own : 'RGBA'
+      const options = native ? undefined : { format }
+      const bytes = new Uint8Array(frame.allocationSize(options))
+      await frame.copyTo(bytes, options)
+      const { width, height } = frame.visibleRect
+      const query = `n=${index++}&format=${format}&width=${width}&height=${height}`
+      const sent = fetch(`${url}?${query}`, { method: 'PUT', body: new Blob([bytes]) })
+        .then((response) => {
+          if (!response.ok) throw new Error(`Sending a frame failed: ${response.status}`)
+        })
+        .catch((error: unknown) => {
+          failure ??= error
+        })
+        .finally(() => pending.delete(sent))
+      pending.add(sent)
+    },
+    close: () => settle(0),
+  }
+}
+
+/**
+ * `renderProject`, writing the file to `outputUrl` (the driver's
+ * `createOutput`) and the video frames to `framesUrl` (its `createFrames`)
+ * when given.
+ */
+function renderProjectTo(input: HeadlessProjectInput & { outputUrl?: string; framesUrl?: string }) {
+  const { outputUrl, framesUrl, ...rest } = input
+  return renderProject({
+    ...rest,
+    ...(outputUrl ? { output: uploadTo(outputUrl) } : {}),
+    ...(framesUrl ? { videoFrames: framesTo(framesUrl) } : {}),
+  })
 }
 
 let lostReason: string | null = null
