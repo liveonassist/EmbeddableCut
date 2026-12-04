@@ -151,11 +151,16 @@ export async function decodeAudioRangeFromSink(
     throw new Error('Audio decode produced no output')
   }
 
+  // The last codec frame runs past endTime, up to a frame: kept, a clip played
+  // what follows its out-point over the start of the next clip.
+  const frames = Math.round((endTime - startTime) * state.sampleRate)
   return {
     itemId,
     sampleRate: state.sampleRate,
     channels: state.channels,
-    samples: mergeDecodedAudioChannels(state),
+    samples: mergeDecodedAudioChannels(state).map((channel) =>
+      channel.length > frames ? channel.subarray(0, frames) : channel,
+    ),
     duration: endTime - startTime,
   }
 }

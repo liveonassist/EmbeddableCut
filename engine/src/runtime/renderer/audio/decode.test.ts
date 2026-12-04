@@ -65,6 +65,19 @@ describe('decodeAudioRangeFromSink', () => {
     ])
   })
 
+  it('drops what the last codec frame holds past the range', async () => {
+    const decoded = await decodeAudioRangeFromSink(
+      sinkOf([sample(0, 100, 1), sample(0.1, 100, 2)]),
+      'clip',
+      0,
+      0.15,
+    )
+    expect(runs(decoded.samples[0]!)).toEqual([
+      [1, 100],
+      [2, 50],
+    ])
+  })
+
   it('keeps a hole in the track silent', async () => {
     const decoded = await decodeAudioRangeFromSink(
       sinkOf([sample(0, 100, 1), sample(0.3, 100, 2)]),
