@@ -9,6 +9,7 @@ import { resolveAnimatedColorEffects } from '@/runtime/renderer/deps/keyframes-c
 import {
   combineEffects,
   getAdjustmentLayerEffects,
+  getGpuEffectInstances,
   renderEffectsFromMaskedSource,
   type AdjustmentLayerWithTrackOrder,
 } from './canvas-effects'
@@ -234,6 +235,28 @@ export async function renderItemWithEffects(
     undefined,
     renderMasks,
   )
+
+  // EmbeddableCut: when the frame composes on the GPU, a drawn layer's GPU
+  // effects run texture to texture: one upload, where going through a 2D
+  // canvas reads the result back only for the compositor to upload it again.
+  const effectsPipeline = itemRenderContext.gpuPipeline
+  if (
+    preferGpuTextureOutput &&
+    deferred &&
+    effectsPipeline &&
+    gpu.texturePool &&
+    renderMasks.length === 0 &&
+    combinedEffects.length > 0 &&
+    combinedEffects.every((effect) => effect.enabled && effect.effect.type === 'gpu-effect')
+  ) {
+    const outputTexture = gpu.texturePool.acquire(canvasSettings.width, canvasSettings.height)
+    const instances = getGpuEffectInstances(combinedEffects, frame / maskSettings.fps)
+    if (effectsPipeline.applyEffectsToTexture(itemCanvas, instances, outputTexture)) {
+      canvasPool.release(itemCanvas)
+      return { gpuTexture: outputTexture, poolCanvases: [] }
+    }
+    gpu.texturePool.release(outputTexture)
+  }
 
   // Apply effects (per-item — GPU effects applied here for both preview and export)
   if (combinedEffects.length > 0) {

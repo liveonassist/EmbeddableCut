@@ -293,6 +293,12 @@ const shape = (id, trackId, extra = {}) => ({
   ...extra,
 })
 
+const gpuEffect = (gpuEffectType, params = {}) => ({
+  id: gpuEffectType,
+  enabled: true,
+  effect: { type: 'gpu-effect', gpuEffectType, params },
+})
+
 const fade = (id, trackId, left, right, presentation = 'fade') => ({
   id,
   trackId,
@@ -487,6 +493,23 @@ const PARITY = [
             },
           ],
         }),
+      ],
+    }),
+    frame: 10,
+  },
+  {
+    // Drawn layers' effects run texture to texture when frames compose on the GPU.
+    name: 'GPU effects on a shape and a title',
+    minPsnr: 51,
+    project: project({
+      tracks: [track('t1', 0), track('s1', 1), track('v1', 2)],
+      items: [
+        video('base', 'mandelbrot', 'v1'),
+        shape('box', 's1', {
+          transform: { x: 30, y: 10, width: 180, height: 120, rotation: 8, opacity: 0.85 },
+          effects: [gpuEffect('gpu-gaussian-blur', { radius: 6 }), gpuEffect('gpu-vignette')],
+        }),
+        text('title', 't1', { effects: [gpuEffect('gpu-saturation', { amount: 0 })] }),
       ],
     }),
     frame: 10,
