@@ -69,27 +69,6 @@
       ]
     },
     {
-      "path": "src/runtime/renderer/gpu-layer-cache.ts",
-      "reason": "EmbeddableCut: used by FrameRenderPass.runGpu through a lazily assigned field the analysis doesn't follow.",
-      "members": [
-        {
-          "parentName": "GpuLayerCache",
-          "memberName": "signatureOf",
-          "kind": "class_method"
-        },
-        {
-          "parentName": "GpuLayerCache",
-          "memberName": "get",
-          "kind": "class_method"
-        },
-        {
-          "parentName": "GpuLayerCache",
-          "memberName": "put",
-          "kind": "class_method"
-        }
-      ]
-    },
-    {
       "path": "src/runtime/renderer/gpu-media-uploads.ts",
       "reason": "EmbeddableCut: reached through ItemRenderContext.gpuMediaUploads, an optional field the analysis doesn't follow.",
       "members": [

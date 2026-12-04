@@ -1029,7 +1029,7 @@ export async function renderSingleFrame(options: SingleFrameOptions): Promise<Bl
     const gpuDevice = await renderer.startGpuFrames(composeOn)
     if (gpuDevice) {
       // Through the export's own last stage, background and all.
-      const output = new GpuFrameOutput(gpuDevice, {
+      const frameOutput = new GpuFrameOutput(gpuDevice, {
         sourceWidth: compositionWidth,
         sourceHeight: compositionHeight,
         outputWidth: compositionWidth,
@@ -1038,9 +1038,9 @@ export async function renderSingleFrame(options: SingleFrameOptions): Promise<Bl
       })
       try {
         const composite = await renderer.renderGpuFrame(frame)
-        renderCtx.putImageData(await output.readImageData(composite), 0, 0)
+        renderCtx.putImageData(await frameOutput.readImageData(composite), 0, 0)
       } finally {
-        output.destroy()
+        frameOutput.destroy()
       }
     } else {
       await renderer.renderFrame(frame)
