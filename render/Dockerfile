@@ -4,15 +4,15 @@
 #
 # Builds the harness (web/dist/) and runs serve.mjs with one warm headless Chrome.
 # Google Chrome (not Chromium) is used so H.264/AAC (proprietary codecs) work;
-# Mesa lavapipe provides software Vulkan for non-effect WebGPU capability
-# detection. GPU-effect projects are rejected on software adapters because
-# they can produce blank/corrupt frames; use a native Linux GPU host instead.
+# Without a GPU, Chrome's own SwiftShader provides software WebGPU, which
+# renders GPU effects and transitions on the CPU; a GPU passed through renders
+# them far faster.
 #
 # Build (context = repo root):
 #   docker build -f render/Dockerfile -t embeddablecut-render .
 # Run (the lifecycle service requires a writable workspace for locks/atomic writes):
 #   docker run --rm -p 8787:8787 -v /path/to/EmbeddableCutProjects:/workspace embeddablecut-render
-#   curl localhost:8787/health    # -> {"ok":true,"gpu":true,...}
+#   curl localhost:8787/health    # -> {"ok":true,"gpu":{"available":true,...},...}
 # Extensions: mount their modules and name them, e.g.
 #   -v /srv/extensions:/extensions:ro -e EMBEDDABLECUT_EXTENSIONS=/extensions/looks.js
 FROM docker.io/library/node:24-bookworm
@@ -54,9 +54,10 @@ RUN npm run build
 
 # Vulkan ICDs are auto-discovered: on a Linux GPU host (run with
 # `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all`) the NVIDIA Vulkan ICD is
-# mounted and WebGPU uses the real GPU; otherwise the bundled Mesa lavapipe
-# provides software WebGPU. --no-sandbox is required running Chrome as root.
-# (To force software even on a GPU host: -e VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json)
+# mounted and WebGPU uses the real GPU; otherwise WebGPU runs on Chrome's
+# SwiftShader. --no-sandbox is required running Chrome as root.
+# (To force software even on a GPU host:
+#  -e EMBEDDABLECUT_CHROME_ARGS="--no-sandbox --use-webgpu-adapter=swiftshader")
 ENV EMBEDDABLECUT_CHROME_ARGS="--no-sandbox"
 # The container port must accept traffic from the published Docker interface.
 # Native serve.mjs runs remain loopback-only unless explicitly overridden.

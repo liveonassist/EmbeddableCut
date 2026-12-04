@@ -272,15 +272,14 @@ export class MissingMediaError extends Error {
   }
 }
 
-class HardwareGpuRequiredError extends HttpError {
+class GpuRequiredError extends HttpError {
   constructor() {
     super(
       422,
-      'HARDWARE_GPU_REQUIRED',
-      'This project uses GPU effects, but this renderer has no usable hardware WebGPU ' +
-        "(none, software-only, or output a 2D canvas can't draw).",
+      'GPU_REQUIRED',
+      'This project uses GPU effects, but this renderer has no WebGPU adapter.',
     )
-    this.name = 'HardwareGpuRequiredError'
+    this.name = 'GpuRequiredError'
   }
 }
 
@@ -293,9 +292,10 @@ function projectUsesGpuEffects(project) {
   )
 }
 
-export function assertHardwareGpuForJob(job, softwareGpu) {
-  if (softwareGpu && projectUsesGpuEffects(job.project)) {
-    throw new HardwareGpuRequiredError()
+/** Refuses a GPU-effect job up front when the page has no WebGPU (`probeGpu`). */
+export function assertGpuForJob(job, gpu) {
+  if (!gpu.available && projectUsesGpuEffects(job.project)) {
+    throw new GpuRequiredError()
   }
 }
 
@@ -316,20 +316,13 @@ export function warningsHeaderValue(warnings) {
 export async function renderJob(
   page,
   job,
-  {
-    setProgressLabel,
-    onWarn,
-    allowMissingMedia = false,
-    softwareGpu = false,
-    downloadTimeoutMs = 30 * 60_000,
-  } = {},
+  { setProgressLabel, onWarn, allowMissingMedia = false, downloadTimeoutMs = 30 * 60_000 } = {},
 ) {
   const warn = onWarn ?? ((m) => console.warn(m))
-  assertHardwareGpuForJob(job, softwareGpu)
   if (job.missing.length > 0) {
     if (!allowMissingMedia) throw new MissingMediaError(job.missing)
   }
-  await probeGpu(page)
+  assertGpuForJob(job, await probeGpu(page))
   const preparationWarnings = []
   if (job.missing.length > 0)
     preparationWarnings.push({

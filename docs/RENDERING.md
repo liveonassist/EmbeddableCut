@@ -61,7 +61,7 @@ docker run --rm -p 8787:8787 \
   embeddablecut-render
 ```
 
-- **GPU.** The engine uses WebGPU only where its output can be drawn into a 2D canvas. Headless Chrome fails that on software adapters (lavapipe, SwiftShader) and, as of Chrome 157 and 158, on a real NVIDIA GPU too, so transitions render through Canvas2D and the service refuses GPU-effect renders (`422 HARDWARE_GPU_REQUIRED`); `/health` reports `software: true`. GPU effects render in the editor and in `editor.export()`, not on a server.
+- **GPU.** Effects and transitions render on whatever WebGPU adapter Chrome offers. Headless Chrome can't draw a WebGPU canvas into a 2D one, so the renderer reads GPU output back through a buffer (`/health` reports `gpu.output: "readback"`). Without a GPU, Chrome's SwiftShader renders them on the CPU (`software: true`): correct, but a heavy effect like a blur costs over 100 ms a 720p frame, against about 5 ms on an NVIDIA GPU. Pass the GPU through (`--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all`) for real-time effects. Only a renderer with no adapter at all refuses GPU-effect renders (`422 GPU_REQUIRED`).
 - **No authentication.** The service binds to `0.0.0.0` inside the container for its own network only. Put it behind a gateway that authenticates before exposing it.
 
 ## Scaling

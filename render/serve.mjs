@@ -40,7 +40,7 @@ import {
 } from './lib/workspace.mjs'
 import { parseArgs, chromeLaunchArgs, chromeLaunchTarget } from './lib/cli.mjs'
 import {
-  assertHardwareGpuForJob,
+  assertGpuForJob,
   acceptProjectDocument,
   prepareJob,
   readProjectDocumentInPage,
@@ -198,7 +198,7 @@ function sendJson(res, status, obj) {
 
 /** Heuristic: is this a software (CPU) WebGPU adapter rather than a real GPU? */
 function isSoftwareGpu(gpu) {
-  if (!gpu?.available) return true
+  if (!gpu?.available) return false
   const s = `${gpu.vendor} ${gpu.architecture} ${gpu.description}`.toLowerCase()
   return /llvmpipe|lavapipe|swiftshader|software|mesa/.test(s)
 }
@@ -275,13 +275,15 @@ async function main() {
   let gpu = await probeGpu(session.page)
   if (gpu.available) {
     console.log(
-      `WebGPU adapter: ${gpu.vendor || '?'} / ${gpu.architecture || gpu.description || '?'}`,
+      `WebGPU adapter: ${gpu.vendor || '?'} / ${gpu.architecture || gpu.description || '?'}` +
+        `, output by ${gpu.output}`,
     )
-  }
-  if (isSoftwareGpu(gpu)) {
+    if (isSoftwareGpu(gpu)) {
+      console.warn('WARNING: software WebGPU: GPU effects and transitions render on the CPU.')
+    }
+  } else {
     console.warn(
-      'WARNING: no usable hardware WebGPU (none, software-only, or output a 2D canvas ' +
-        "can't draw) — GPU-effect renders are rejected; transitions use Canvas2D.",
+      'WARNING: no WebGPU adapter: GPU-effect renders are rejected; transitions use Canvas2D.',
     )
   }
 
@@ -362,7 +364,7 @@ async function main() {
         },
         mediaUrlOf,
       )
-      assertHardwareGpuForJob(job, isSoftwareGpu(gpu))
+      assertGpuForJob(job, gpu)
       let summary
       try {
         summary = await renderJob(session.page, job, { downloadTimeoutMs: 0 })
@@ -500,7 +502,7 @@ async function main() {
     }
     const outPath = path.join(tmpDir, `render-${process.pid}-${++counter}.out`)
     const job = prepareJob(workspace, { ...body, out: outPath }, mediaUrlOf, extraMedia)
-    assertHardwareGpuForJob(job, isSoftwareGpu(gpu))
+    assertGpuForJob(job, gpu)
 
     const t0 = Date.now()
     const summary = await queue.enqueue(

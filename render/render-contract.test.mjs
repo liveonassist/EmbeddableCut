@@ -73,10 +73,11 @@ test('supported settings remain requested settings without fallback warning', as
   assert.equal(result.outputPath, path.join(dir, 'result.mp4'))
 })
 
-test('software WebGPU rejects GPU-effect projects before browser rendering', async (t) => {
+test('no WebGPU rejects GPU-effect projects before rendering', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'embeddablecut-render-contract-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const page = fakePage(summary())
+  // The page answers the GPU probe: no adapter.
+  const page = fakePage({ available: false })
   const effectProject = {
     id: 'project-1',
     name: 'Project',
@@ -86,10 +87,10 @@ test('software WebGPU rejects GPU-effect projects before browser rendering', asy
     },
   }
   await assert.rejects(
-    () => renderJob(page, job(dir, { project: effectProject }), { softwareGpu: true }),
-    (error) => error.code === 'HARDWARE_GPU_REQUIRED' && error.statusCode === 422,
+    () => renderJob(page, job(dir, { project: effectProject })),
+    (error) => error.code === 'GPU_REQUIRED' && error.statusCode === 422,
   )
-  assert.equal(page.evaluateCalls, 0)
+  assert.equal(page.evaluateCalls, 1, 'only the GPU probe ran')
 })
 
 test('fallback metadata controls extension, MIME, summary, and output signature', async (t) => {
