@@ -273,12 +273,14 @@ async function renderOnce({
   onBrowser,
   videoEncoderFor,
   conformCache,
+  attempt: attemptNumber,
 }) {
   const browser = await chromium.launch({
     ...chromeLaunchTarget(),
     headless: !args.head,
     args: chromeLaunchArgs(),
   })
+  let abandoned = false
   onBrowser(browser)
   let crash
   const crashed = new Promise((_, reject) => {
@@ -348,6 +350,8 @@ async function renderOnce({
         dir: partialFilesOf(jobArgs.out).media,
         cache: conformCache,
       },
+      attempt: attemptNumber,
+      abandoned: () => abandoned,
       onWarn: () => {},
     })
     return { summary, gpu }
@@ -362,6 +366,7 @@ async function renderOnce({
     if (lost) throw new ChromeCrashedError(`lost its GPU: ${lost}`)
     throw error
   } finally {
+    abandoned = true
     closing = true
     await browser.close().catch(() => {})
     attempt.catch(() => {})
@@ -523,6 +528,7 @@ async function main(argv) {
           reporter,
           videoEncoderFor,
           conformCache,
+          attempt,
           onBrowser: (launched) => {
             browser = launched
             if (stopped) void launched.close().catch(() => {})
@@ -552,9 +558,9 @@ async function main(argv) {
     // A render cut short leaves no Chrome behind, and no half-written file.
     await browser?.close().catch(() => {})
     await Promise.all(
-      Object.values(partialFilesOf(out)).map((file) =>
-        fs.promises.rm(file, { force: true, recursive: true }),
-      ),
+      [1, 2]
+        .flatMap((attempt) => Object.values(partialFilesOf(out, attempt)))
+        .map((file) => fs.promises.rm(file, { force: true, recursive: true })),
     )
     throw error
   } finally {

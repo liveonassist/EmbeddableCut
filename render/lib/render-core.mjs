@@ -468,13 +468,17 @@ function warningMessage(warning) {
 }
 
 /** Files a render to `out` writes beside it, each moved or removed by the end. */
-export const partialFilesOf = (out) => ({
-  rest: `${out}.partial`,
-  video: `${out}.video.partial`,
-  muxed: `${out}.muxed.partial`,
-  /** A directory: media converted for the page (`conformUndecodableMedia`). */
-  media: `${out}.media.partial`,
-})
+export const partialFilesOf = (out, attempt = 1) => {
+  // A retry's own files: the attempt it replaces may still be winding down.
+  const tag = attempt > 1 ? `.${attempt}` : ''
+  return {
+    rest: `${out}${tag}.partial`,
+    video: `${out}${tag}.video.partial`,
+    muxed: `${out}${tag}.muxed.partial`,
+    /** A directory of media converted for the page (`conformUndecodableMedia`), shared by retries. */
+    media: `${out}.media.partial`,
+  }
+}
 
 /**
  * Renders through the harness server: the page writes its file as it encodes,
@@ -483,8 +487,13 @@ export const partialFilesOf = (out) => ({
  * written beside `job.outPath` and moved there whole, so a failed render
  * leaves nothing.
  */
-async function renderToFile(page, job, payload, { createOutput, createFrames, videoEncoder }) {
-  const files = partialFilesOf(job.outPath)
+async function renderToFile(
+  page,
+  job,
+  payload,
+  { createOutput, createFrames, videoEncoder, attempt, assertCurrent },
+) {
+  const files = partialFilesOf(job.outPath, attempt)
   const output = await createOutput(files.rest)
   const encoder =
     videoEncoder && job.settings.mode === 'video'
@@ -505,6 +514,7 @@ async function renderToFile(page, job, payload, { createOutput, createFrames, vi
     })
     await frames?.flush()
     await encoder?.finish()
+    assertCurrent()
     // A harness from before output streams ignores `outputUrl` and offers a download instead.
     const written = (await fs.promises.stat(files.rest)).size
     if (written !== summary.fileSize) {
@@ -524,6 +534,7 @@ async function renderToFile(page, job, payload, { createOutput, createFrames, vi
       container,
       codec: summary.effectiveSettings.codec,
     })
+    assertCurrent()
     await fs.promises.rename(files.muxed, outputPath)
     await removeFiles(files.rest, files.video)
     const fileSize = (await fs.promises.stat(outputPath)).size
@@ -563,9 +574,15 @@ export async function renderJob(
     createFrames,
     videoEncoder = null,
     conform = null,
+    attempt = 1,
+    abandoned = () => false,
     downloadTimeoutMs = 30 * 60_000,
   } = {},
 ) {
+  // An attempt given up for a retry stops at its next step, and never writes the output.
+  const assertCurrent = () => {
+    if (abandoned()) throw new Error('Abandoned for a retry')
+  }
   const warn = onWarn ?? ((m) => console.warn(m))
   if (job.missing.length > 0) {
     if (!allowMissingMedia) throw new MissingMediaError(job.missing)
@@ -642,10 +659,13 @@ export async function renderJob(
   let summary
   let outputPath
   if (createOutput) {
+    assertCurrent()
     ;({ summary, outputPath } = await renderToFile(page, job, payload, {
       createOutput,
       createFrames,
       videoEncoder,
+      attempt,
+      assertCurrent,
     }))
   } else {
     const downloadPromise = page.waitForEvent('download', { timeout: downloadTimeoutMs })
