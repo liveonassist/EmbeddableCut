@@ -8,6 +8,7 @@
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import { promisify } from 'node:util'
+import { endingWithProcess } from './children.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -16,13 +17,15 @@ const CONFORM_TIMEOUT_MS = 4 * 60 * 60_000
 
 /** The pixel format a conformed picture keeps: 10-bit stays 10-bit (H.264 High 10, which Chrome decodes). */
 async function conformedPixelFormat(input) {
-  const { stdout } = await execFileAsync(
-    'ffprobe',
-    [
-      ...['-v', 'error', '-select_streams', 'v:0'],
-      ...['-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', input],
-    ],
-    { timeout: 60_000 },
+  const { stdout } = await endingWithProcess(
+    execFileAsync(
+      'ffprobe',
+      [
+        ...['-v', 'error', '-select_streams', 'v:0'],
+        ...['-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', input],
+      ],
+      { timeout: 60_000 },
+    ),
   )
   return /1[0-6](le|be)?$/.test(stdout.trim()) ? 'yuv420p10le' : 'yuv420p'
 }
@@ -63,10 +66,12 @@ export async function conformMedia({ input, out, video, audio }) {
     let pixelFormat = null
     const run = async (tracks) => {
       if (tracks.video === 'encode') pixelFormat ??= await conformedPixelFormat(input)
-      await execFileAsync('ffmpeg', conformArgs({ input, out, pixelFormat, ...tracks }), {
-        timeout: CONFORM_TIMEOUT_MS,
-        maxBuffer: 1024 * 1024,
-      })
+      await endingWithProcess(
+        execFileAsync('ffmpeg', conformArgs({ input, out, pixelFormat, ...tracks }), {
+          timeout: CONFORM_TIMEOUT_MS,
+          maxBuffer: 1024 * 1024,
+        }),
+      )
     }
     try {
       await run({ video, audio })

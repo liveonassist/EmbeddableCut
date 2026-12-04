@@ -9,6 +9,7 @@
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import { promisify } from 'node:util'
+import { endWithProcess, endingWithProcess } from './children.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -132,21 +133,23 @@ export function createVideoEncoder({ name, fps, bitrate, file }) {
   const start = ({ format, width, height }) => {
     const pixelFormat = PIXEL_FORMATS[format]
     if (!pixelFormat) throw new Error(`Frames in ${format} can't be encoded`)
-    child = spawn(
-      'ffmpeg',
-      [
-        ...['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', pixelFormat],
-        ...['-s', `${width}x${height}`, '-r', String(fps)],
-        ...(pixelFormat === 'yuv420p' ? COLOR_TAGS : []),
-        ...['-i', 'pipe:0'],
-        ...(isVaapi(name) ? ['-vaapi_device', VAAPI_DEVICE] : []),
-        ...videoFilter(name, pixelFormat),
-        ...['-c:v', name, ...encoderArgs(name, bitrate, fps), ...COLOR_TAGS, '-an'],
-        // NUT keeps the 1/fps time base; Matroska's milliseconds made a 24 fps
-        // MP4's frames alternate 41 and 42 ms.
-        ...['-flags', '+global_header', '-f', 'nut', file],
-      ],
-      { stdio: ['pipe', 'ignore', 'pipe'] },
+    child = endWithProcess(
+      spawn(
+        'ffmpeg',
+        [
+          ...['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', pixelFormat],
+          ...['-s', `${width}x${height}`, '-r', String(fps)],
+          ...(pixelFormat === 'yuv420p' ? COLOR_TAGS : []),
+          ...['-i', 'pipe:0'],
+          ...(isVaapi(name) ? ['-vaapi_device', VAAPI_DEVICE] : []),
+          ...videoFilter(name, pixelFormat),
+          ...['-c:v', name, ...encoderArgs(name, bitrate, fps), ...COLOR_TAGS, '-an'],
+          // NUT keeps the 1/fps time base; Matroska's milliseconds made a 24 fps
+          // MP4's frames alternate 41 and 42 ms.
+          ...['-flags', '+global_header', '-f', 'nut', file],
+        ],
+        { stdio: ['pipe', 'ignore', 'pipe'] },
+      ),
     )
     tail = collectTail(child.stderr)
     exited = new Promise((resolve) =>
@@ -202,20 +205,22 @@ export function createVideoEncoder({ name, fps, bitrate, file }) {
  */
 export async function muxVideo({ video, rest, out, container, codec }) {
   const mp4Like = container === 'mp4' || container === 'mov'
-  await execFileAsync(
-    'ffmpeg',
-    [
-      ...['-v', 'error', '-y', '-i', video],
-      ...(rest ? ['-i', rest] : []),
-      ...['-map', '0:v'],
-      ...(rest ? ['-map', '1:a?', '-map', '1:s?'] : []),
-      ...['-c', 'copy'],
-      ...(rest && mp4Like ? ['-c:s', 'mov_text'] : []),
-      ...(mp4Like ? ['-movflags', '+faststart'] : []),
-      ...(mp4Like && codec === 'hevc' ? ['-tag:v', 'hvc1'] : []),
-      ...['-f', MUXERS[container] ?? container, out],
-    ],
-    { timeout: 30 * 60_000, maxBuffer: 1024 * 1024 },
+  await endingWithProcess(
+    execFileAsync(
+      'ffmpeg',
+      [
+        ...['-v', 'error', '-y', '-i', video],
+        ...(rest ? ['-i', rest] : []),
+        ...['-map', '0:v'],
+        ...(rest ? ['-map', '1:a?', '-map', '1:s?'] : []),
+        ...['-c', 'copy'],
+        ...(rest && mp4Like ? ['-c:s', 'mov_text'] : []),
+        ...(mp4Like ? ['-movflags', '+faststart'] : []),
+        ...(mp4Like && codec === 'hevc' ? ['-tag:v', 'hvc1'] : []),
+        ...['-f', MUXERS[container] ?? container, out],
+      ],
+      { timeout: 30 * 60_000, maxBuffer: 1024 * 1024 },
+    ),
   )
 }
 
