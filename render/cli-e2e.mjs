@@ -178,8 +178,9 @@ function documentOf(items, assets, { projectSchema = 15 } = {}) {
  * progress passes that percent, `kills` times, as a crash would: once per
  * attempt, the next only after the CLI reports the crash, since progress the
  * dying attempt already printed would otherwise spend a kill on it too.
+ * `terminateAt` sends the CLI SIGTERM there, as a host cancelling it would.
  */
-function runCli(args, { env = {}, killAt, kills = 0 } = {}) {
+function runCli(args, { env = {}, killAt, kills = 0, terminateAt } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args, '--json'], {
       env: { ...process.env, ...env },
@@ -190,6 +191,7 @@ function runCli(args, { env = {}, killAt, kills = 0 } = {}) {
     let stderr = ''
     let killed = 0
     let armed = true
+    let terminated = false
     child.stdout.on('data', (chunk) => {
       stdout += chunk
       const lines = stdout.split('\n')
@@ -198,6 +200,10 @@ function runCli(args, { env = {}, killAt, kills = 0 } = {}) {
         const event = { ...JSON.parse(line), at: performance.now() - startedAt }
         events.push(event)
         if (event.code === 'CHROME_CRASHED') armed = true
+        if (event.type === 'progress' && event.percent >= terminateAt && !terminated) {
+          terminated = true
+          child.kill('SIGTERM')
+        }
         if (event.type === 'progress' && killAt !== undefined && event.percent >= killAt) {
           if (armed && killed < kills && killRenderers(child.pid)) {
             killed++
@@ -472,6 +478,19 @@ async function main() {
   assert.ok(!fs.existsSync(out('slow.mp4')))
   assert.deepEqual(leftovers(path.join(root, 'out')), [])
   console.log('PASS  a render past --timeout exits 5, TIMED_OUT, leaving no file')
+
+  const cancelled = await runCli(
+    ['--input', longBundle, '--out', out('cancelled.mp4'), ...scaled],
+    {
+      terminateAt: 10,
+    },
+  )
+  assert.equal(cancelled.code, 143, cancelled.stderr)
+  assert.equal(errorOf(cancelled).code, 'CANCELLED')
+  assert.ok(!cancelled.events.some((event) => event.code === 'CHROME_CRASHED'))
+  assert.ok(!fs.existsSync(out('cancelled.mp4')))
+  assert.deepEqual(leftovers(path.join(root, 'out')), [])
+  console.log('PASS  SIGTERM cancels a render: exit 143, CANCELLED, no retry and no file')
 
   if (process.platform === 'linux') {
     const once = await runCli(['--input', bundle, '--out', out('crash-once.mp4')], {

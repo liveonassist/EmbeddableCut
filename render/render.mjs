@@ -39,6 +39,9 @@ const EXIT = Object.freeze({
   noGpu: 3,
   crashed: 4,
   timedOut: 5,
+  /** 128 + the signal's number, as a shell reports a process the signal ended. */
+  interrupted: 130,
+  terminated: 143,
 })
 
 const OPTIONS = new Set([
@@ -103,7 +106,7 @@ Behaviour:
 
 Exit codes:
   0 rendered   1 the render failed   2 bad arguments or input   3 no usable GPU
-  4 Chrome crashed, twice   5 timed out
+  4 Chrome crashed, twice   5 timed out   130 SIGINT, 143 SIGTERM (CANCELLED)
 `
 
 /** Arguments that aren't the render job's own. */
@@ -484,20 +487,33 @@ async function main(argv) {
   const videoEncoderFor = (settings) =>
     settings.mode === 'video' ? encoderFor(settings.codec) : null
   let browser
-  let timedOut = false
+  /** Why the render was stopped, as the error to end with, once it has been. */
+  let stopped = null
+  const stop = (error) => {
+    stopped ??= error
+    void browser?.close().catch(() => {})
+  }
   // Media converted for the page, kept for a retry after a crash.
   const conformCache = new Map()
   // The deadline stops the render by closing its Chrome; a render that finished first stands.
-  const timer = setTimeout(() => {
-    timedOut = true
-    void browser?.close().catch(() => {})
-  }, timeoutSeconds * 1000)
-  const pastDeadline = () =>
-    new RenderCliError(EXIT.timedOut, 'TIMED_OUT', `No result after ${timeoutSeconds} s`)
+  const timer = setTimeout(
+    () =>
+      stop(new RenderCliError(EXIT.timedOut, 'TIMED_OUT', `No result after ${timeoutSeconds} s`)),
+    timeoutSeconds * 1000,
+  )
+  // A host cancels a job with a signal: it ends as cancelled, never as a crash to retry.
+  for (const [signal, exitCode] of [
+    ['SIGTERM', EXIT.terminated],
+    ['SIGINT', EXIT.interrupted],
+  ]) {
+    process.once(signal, () =>
+      stop(new RenderCliError(exitCode, 'CANCELLED', `Cancelled by ${signal}`)),
+    )
+  }
   const run = async () => {
     // A crash is the machine's, not the job's: a fresh Chrome gets one more try.
     for (let attempt = 1; ; attempt++) {
-      if (timedOut) throw pastDeadline()
+      if (stopped) throw stopped
       try {
         return await renderOnce({
           args,
@@ -509,11 +525,11 @@ async function main(argv) {
           conformCache,
           onBrowser: (launched) => {
             browser = launched
-            if (timedOut) void launched.close().catch(() => {})
+            if (stopped) void launched.close().catch(() => {})
           },
         })
       } catch (error) {
-        if (timedOut) throw pastDeadline()
+        if (stopped) throw stopped
         if (!(error instanceof ChromeCrashedError) || attempt === 2) throw error
         reporter.warning({ code: 'CHROME_CRASHED', message: `${error.message}; retrying once` })
       }
