@@ -2,7 +2,8 @@
 //
 // GPU output contract: GPU effects, transitions and blend compositing render
 // correct pixels in headless Chrome, where a WebGPU canvas drawn into a 2D one
-// comes out blank and the engine reads its output back through a buffer.
+// comes out blank, both in frames composed on the GPU and in frames composed
+// on a 2D canvas, which read GPU output back through a buffer.
 //
 // Every case is solid colors, so the right pixels follow from the math, not a
 // golden image: a blank, swapped-channel, unconverted-alpha or crossed read
@@ -280,14 +281,15 @@ const matches = (pixel, expected) =>
   typeof expected === 'function' ? expected(pixel) : near(pixel.slice(0, 3), expected, 4)
 
 /** The pixels at `points` of one rendered frame, decoded in the page. */
-function grabPixels(page, { project, media, frame, points }) {
+function grabPixels(page, { project, media, frame, points, composeOn }) {
   return page.evaluate(
-    async ({ project, media, frame, points }) => {
+    async ({ project, media, frame, points, composeOn }) => {
       let delivered = null
       const summary = await window.embeddablecut.renderFrame({
         project,
         media,
         frame,
+        composeOn,
         deliver: (blob) => (delivered = blob),
       })
       const bitmap = await createImageBitmap(delivered)
@@ -298,7 +300,7 @@ function grabPixels(page, { project, media, frame, points }) {
       const pixels = points.map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data))
       return { pixels, warnings: summary.warnings.map((warning) => warning.code) }
     },
-    { project, media, frame, points },
+    { project, media, frame, points, composeOn },
   )
 }
 
@@ -396,22 +398,28 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
     console.log(`  adapter: ${gpu.vendor} / ${gpu.architecture || gpu.description}`)
     check('the renderer reads GPU output back', gpu.output === 'readback', gpu.output)
 
-    for (const testCase of CASES) {
-      const points = testCase.expect.map(([point]) => point)
-      const { pixels, warnings } = await grabPixels(page, {
-        project: testCase.project,
-        media,
-        frame: testCase.frame,
-        points,
-      })
-      testCase.expect.forEach(([point, expected], index) => {
-        check(
-          `${testCase.name} at ${point.join(',')}`,
-          matches(pixels[index], expected),
-          `got ${JSON.stringify(pixels[index])}, want ${describeExpectation(expected)}`,
-        )
-      })
-      check(`${testCase.name}: no fallback`, warnings.length === 0, warnings.join(', '))
+    // Each case composed on the GPU, as exports are on hardware, and on a 2D
+    // canvas, as on a software adapter, where GPU output is read back into it.
+    for (const composeOn of ['gpu', 'canvas']) {
+      for (const testCase of CASES) {
+        const name = `${testCase.name} (${composeOn})`
+        const points = testCase.expect.map(([point]) => point)
+        const { pixels, warnings } = await grabPixels(page, {
+          project: testCase.project,
+          media,
+          frame: testCase.frame,
+          points,
+          composeOn,
+        })
+        testCase.expect.forEach(([point, expected], index) => {
+          check(
+            `${name} at ${point.join(',')}`,
+            matches(pixels[index], expected),
+            `got ${JSON.stringify(pixels[index])}, want ${describeExpectation(expected)}`,
+          )
+        })
+        check(`${name}: no fallback`, warnings.length === 0, warnings.join(', '))
+      }
     }
 
     // The export loop batches GPU work across items and frames; its frames

@@ -1,0 +1,903 @@
+// SPDX-License-Identifier: MIT
+//
+// GPU frame contract: a frame composed on the GPU, as exports are on a
+// hardware adapter, shows what the same frame composed on a 2D canvas shows,
+// and an export of GPU frames encodes them in order.
+//
+// The media is real decoded video in the formats and color spaces the GPU
+// path converts itself (H.264 and VP9, BT.709 and full-range BT.601, rotated
+// for display) and one it hands back to the browser (10-bit VP9). Frames are
+// compared on luma PSNR rather than exact pixels: the paths resample
+// differently, and a GPU frame carries the export's 4:2:0 chroma. Where the
+// right pixels follow from the math (rotation, a background, a frame's own
+// color, which also proves its range and matrix tags) they're checked exactly.
+//
+// Runs on the machine's adapter and on SwiftShader, forcing GPU frames there
+// (`composeOn: 'gpu'`), so a host without a GPU tests the path too.
+//
+// Run: node render/gpu-frames-e2e.mjs   (after `just web build`; needs ffmpeg)
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { chromium } from 'playwright'
+import { createHarnessServer } from './server.mjs'
+import { chromeLaunchArgs, chromeLaunchTarget } from './lib/cli.mjs'
+import { HARNESS_DIST } from './lib/paths.mjs'
+
+const execFileAsync = promisify(execFile)
+
+const WIDTH = 320
+const HEIGHT = 180
+const FPS = 30
+const SECONDS = 2
+
+/** Eight colors far apart, one per frame of `steps`, so a frame out of order shows. */
+const PALETTE = [
+  [255, 0, 0],
+  [0, 255, 0],
+  [0, 0, 255],
+  [255, 255, 0],
+  [255, 0, 255],
+  [0, 255, 255],
+  [255, 255, 255],
+  [0, 0, 0],
+]
+
+const geqChannel = (channel) =>
+  PALETTE.map((color, index) => `eq(mod(N\\,8)\\,${index})*${color[channel]}`).join('+')
+
+/**
+ * Generated colors converted and tagged as BT.709: untagged, ffmpeg would
+ * convert them as BT.601, and Chrome reads untagged HD as BT.709.
+ */
+const TO_BT709 = 'scale=out_color_matrix=bt709:out_range=tv'
+const BT709_TAGS = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+
+/** ffmpeg arguments per source, written as `<name>.<ext>`. */
+const SOURCES = {
+  bars: [
+    'mp4',
+    [
+      '-f',
+      'lavfi',
+      '-i',
+      `testsrc2=size=${WIDTH}x${HEIGHT}:rate=${FPS}`,
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-colorspace',
+      'bt709',
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709',
+    ],
+  ],
+  'bars-601-full': [
+    'mp4',
+    [
+      '-f',
+      'lavfi',
+      '-i',
+      `testsrc2=size=${WIDTH}x${HEIGHT}:rate=${FPS}`,
+      '-vf',
+      'scale=out_range=full:out_color_matrix=bt601',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuvj420p',
+      '-colorspace',
+      'smpte170m',
+      '-color_primaries',
+      'smpte170m',
+      '-color_trc',
+      'smpte170m',
+      '-color_range',
+      'pc',
+    ],
+  ],
+  'bars-vp9': [
+    'webm',
+    [
+      '-f',
+      'lavfi',
+      '-i',
+      `testsrc2=size=${WIDTH}x${HEIGHT}:rate=${FPS}`,
+      '-c:v',
+      'libvpx-vp9',
+      '-pix_fmt',
+      'yuv420p',
+      '-b:v',
+      '2M',
+    ],
+  ],
+  'bars-10bit': [
+    'webm',
+    [
+      '-f',
+      'lavfi',
+      '-i',
+      `testsrc2=size=${WIDTH}x${HEIGHT}:rate=${FPS}`,
+      '-c:v',
+      'libvpx-vp9',
+      '-pix_fmt',
+      'yuv420p10le',
+      '-b:v',
+      '2M',
+    ],
+  ],
+  mandelbrot: [
+    'mp4',
+    [
+      '-f',
+      'lavfi',
+      '-i',
+      `mandelbrot=size=${WIDTH}x${HEIGHT}:rate=${FPS}`,
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+    ],
+  ],
+  // Red, green, blue and white quadrants, stored on their side for a 90° display turn.
+  quadrants: [
+    'mp4',
+    [
+      '-f',
+      'lavfi',
+      '-i',
+      `color=red:size=${HEIGHT / 2}x${WIDTH / 2}:rate=${FPS}`,
+      '-f',
+      'lavfi',
+      '-i',
+      `color=0x00ff00:size=${HEIGHT / 2}x${WIDTH / 2}:rate=${FPS}`,
+      '-f',
+      'lavfi',
+      '-i',
+      `color=blue:size=${HEIGHT / 2}x${WIDTH / 2}:rate=${FPS}`,
+      '-f',
+      'lavfi',
+      '-i',
+      `color=white:size=${HEIGHT / 2}x${WIDTH / 2}:rate=${FPS}`,
+      '-filter_complex',
+      `[0][1]hstack[top];[2][3]hstack[bottom];[top][bottom]vstack,format=gbrp,${TO_BT709}`,
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      ...BT709_TAGS,
+    ],
+  ],
+  steps: [
+    'mp4',
+    [
+      '-f',
+      'lavfi',
+      '-i',
+      `color=black:size=${WIDTH}x${HEIGHT}:rate=${FPS}`,
+      '-vf',
+      `format=gbrp,geq=r='${geqChannel(0)}':g='${geqChannel(1)}':b='${geqChannel(2)}',${TO_BT709}`,
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-crf',
+      '1',
+      ...BT709_TAGS,
+    ],
+  ],
+}
+
+async function writeSources(dir) {
+  const files = {}
+  for (const [name, [ext, args]] of Object.entries(SOURCES)) {
+    const file = path.join(dir, `${name}.${ext}`)
+    await execFileAsync('ffmpeg', ['-v', 'error', '-y', ...args, '-t', String(SECONDS), file])
+    files[name] = file
+  }
+  // Mark the quadrants for a 90° clockwise display turn, as a phone does.
+  const turned = path.join(dir, 'quadrants-turned.mp4')
+  await execFileAsync('ffmpeg', [
+    '-v',
+    'error',
+    '-y',
+    '-display_rotation',
+    '-90',
+    '-i',
+    files.quadrants,
+    '-c',
+    'copy',
+    turned,
+  ])
+  files.quadrants = turned
+  // A logo with soft alpha, for the image path.
+  const logo = path.join(dir, 'logo.png')
+  await execFileAsync('ffmpeg', [
+    '-v',
+    'error',
+    '-y',
+    '-f',
+    'lavfi',
+    '-i',
+    'color=c=0xff8800@0.6:size=96x64,format=rgba',
+    '-frames:v',
+    '1',
+    logo,
+  ])
+  files.logo = logo
+  return files
+}
+
+const track = (id, order) => ({
+  id,
+  name: id,
+  kind: 'video',
+  height: 60,
+  locked: false,
+  syncLock: true,
+  visible: true,
+  muted: false,
+  solo: false,
+  order,
+  items: [],
+})
+
+const video = (id, source, trackId, extra = {}) => ({
+  id,
+  type: 'video',
+  trackId,
+  from: 0,
+  durationInFrames: SECONDS * FPS,
+  label: id,
+  mediaId: source,
+  src: '',
+  sourceStart: 0,
+  sourceEnd: SECONDS * FPS,
+  sourceDuration: SECONDS * FPS,
+  sourceFps: FPS,
+  speed: 1,
+  volume: 0,
+  sourceWidth: WIDTH,
+  sourceHeight: HEIGHT,
+  ...extra,
+})
+
+const text = (id, trackId, extra = {}) => ({
+  id,
+  type: 'text',
+  trackId,
+  from: 0,
+  durationInFrames: SECONDS * FPS,
+  label: id,
+  text: 'GPU frames',
+  fontSize: 40,
+  color: '#ffffff',
+  ...extra,
+})
+
+const shape = (id, trackId, extra = {}) => ({
+  id,
+  type: 'shape',
+  trackId,
+  from: 0,
+  durationInFrames: SECONDS * FPS,
+  label: id,
+  shapeType: 'rectangle',
+  fillColor: '#00c0ff',
+  ...extra,
+})
+
+const fade = (id, trackId, left, right, presentation = 'fade') => ({
+  id,
+  trackId,
+  leftClipId: left,
+  rightClipId: right,
+  type: 'crossfade',
+  presentation,
+  timing: 'linear',
+  alignment: 0.5,
+  durationInFrames: 20,
+})
+
+function project({
+  tracks = [track('v1', 0)],
+  items,
+  transitions = [],
+  keyframes = [],
+  background,
+  width = WIDTH,
+  height = HEIGHT,
+}) {
+  return {
+    id: 'gpu-frames',
+    name: 'GPU frames',
+    description: '',
+    createdAt: 1735689600000,
+    updatedAt: 1735689600000,
+    duration: SECONDS * FPS,
+    schemaVersion: 10,
+    metadata: { width, height, fps: FPS, ...(background ? { backgroundColor: background } : {}) },
+    timeline: { masterBusDb: 0, tracks, items, transitions, keyframes, compositions: [] },
+  }
+}
+
+const cut = (item, from, durationInFrames, sourceStart = from) => ({
+  ...item,
+  from,
+  durationInFrames,
+  sourceStart,
+  sourceEnd: sourceStart + durationInFrames,
+})
+
+/** Parity cases: each frame composed both ways, compared on luma PSNR. */
+const PARITY = [
+  {
+    name: 'H.264 BT.709',
+    minPsnr: 50,
+    project: project({ items: [video('clip', 'bars', 'v1')] }),
+    frame: 12,
+  },
+  {
+    name: 'H.264 full-range BT.601',
+    minPsnr: 46,
+    project: project({ items: [video('clip', 'bars-601-full', 'v1')] }),
+    frame: 12,
+  },
+  {
+    name: 'VP9',
+    minPsnr: 46,
+    project: project({ items: [video('clip', 'bars-vp9', 'v1')] }),
+    frame: 12,
+  },
+  {
+    name: '10-bit VP9 (the browser converts it)',
+    minPsnr: 43,
+    project: project({ items: [video('clip', 'bars-10bit', 'v1')] }),
+    frame: 12,
+  },
+  {
+    name: 'video turned for display',
+    minPsnr: 55,
+    project: project({ items: [video('clip', 'quadrants', 'v1')] }),
+    frame: 5,
+  },
+  {
+    name: 'picture in picture: scaled, rotated, half-transparent',
+    minPsnr: 35,
+    project: project({
+      tracks: [track('v2', 0), track('v1', 1)],
+      items: [
+        video('base', 'mandelbrot', 'v1'),
+        video('inset', 'bars', 'v2', {
+          transform: { x: 70, y: -35, width: 140, height: 79, rotation: 12, opacity: 0.7 },
+        }),
+      ],
+    }),
+    frame: 20,
+  },
+  {
+    name: 'crop, flip and rounded corners',
+    minPsnr: 40,
+    project: project({
+      items: [
+        video('clip', 'bars', 'v1', {
+          crop: { left: 0.1, right: 0.2, top: 0.05 },
+          transform: { flipHorizontal: true, cornerRadius: 24, width: 260, height: 146 },
+        }),
+      ],
+    }),
+    frame: 8,
+  },
+  {
+    name: 'image with alpha over video',
+    minPsnr: 49,
+    project: project({
+      tracks: [track('v2', 0), track('v1', 1)],
+      items: [
+        video('base', 'bars', 'v1'),
+        {
+          ...video('logo', 'logo', 'v2', { transform: { x: -80, y: 40, width: 96, height: 64 } }),
+          type: 'image',
+        },
+      ],
+    }),
+    frame: 8,
+  },
+  {
+    name: 'title over video',
+    minPsnr: 46,
+    project: project({
+      tracks: [track('t1', 0), track('v1', 1)],
+      items: [video('base', 'mandelbrot', 'v1'), text('title', 't1')],
+    }),
+    frame: 15,
+  },
+  {
+    name: 'shape mask over video',
+    minPsnr: 52,
+    project: project({
+      tracks: [track('m1', 0), track('v1', 1)],
+      items: [
+        video('base', 'bars', 'v1'),
+        shape('mask', 'm1', {
+          shapeType: 'ellipse',
+          isMask: true,
+          maskType: 'alpha',
+          maskFeather: 6,
+          transform: { width: 180, height: 120 },
+        }),
+      ],
+    }),
+    frame: 10,
+  },
+  {
+    name: 'fade between videos',
+    minPsnr: 50,
+    project: project({
+      items: [
+        cut(video('left', 'bars', 'v1'), 0, 30),
+        cut(video('right', 'mandelbrot', 'v1'), 30, 30, 0),
+      ],
+      transitions: [fade('fade', 'v1', 'left', 'right')],
+    }),
+    frame: 30,
+  },
+  {
+    name: 'wipe between videos',
+    minPsnr: 50,
+    project: project({
+      items: [
+        cut(video('left', 'bars', 'v1'), 0, 30),
+        cut(video('right', 'mandelbrot', 'v1'), 30, 30, 0),
+      ],
+      transitions: [fade('wipe', 'v1', 'left', 'right', 'wipe')],
+    }),
+    frame: 28,
+  },
+  {
+    name: 'GPU effects on video',
+    minPsnr: 44,
+    project: project({
+      items: [
+        video('clip', 'bars', 'v1', {
+          effects: [
+            {
+              id: 'blur',
+              enabled: true,
+              effect: {
+                type: 'gpu-effect',
+                gpuEffectType: 'gpu-gaussian-blur',
+                params: { radius: 6 },
+              },
+            },
+            {
+              id: 'sat',
+              enabled: true,
+              effect: {
+                type: 'gpu-effect',
+                gpuEffectType: 'gpu-saturation',
+                params: { amount: 1.5 },
+              },
+            },
+          ],
+        }),
+      ],
+    }),
+    frame: 10,
+  },
+]
+
+/** One frame composed `composeOn`, as RGBA bytes. */
+function grabFrame(page, { project, media, frame, composeOn }) {
+  return page.evaluate(
+    async ({ project, media, frame, composeOn }) => {
+      let delivered = null
+      const summary = await window.embeddablecut.renderFrame({
+        project,
+        media,
+        frame,
+        composeOn,
+        deliver: (blob) => (delivered = blob),
+      })
+      const bitmap = await createImageBitmap(delivered)
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', {
+        willReadFrequently: true,
+      })
+      context.drawImage(bitmap, 0, 0)
+      const data = context.getImageData(0, 0, bitmap.width, bitmap.height).data
+      const png = Array.from(new Uint8Array(await delivered.arrayBuffer()))
+      return {
+        rgba: Array.from(data),
+        png,
+        warnings: summary.warnings.map((warning) => warning.code),
+      }
+    },
+    { project, media, frame, composeOn },
+  )
+}
+
+const luma = (rgba, index) =>
+  0.2126 * rgba[index] + 0.7152 * rgba[index + 1] + 0.0722 * rgba[index + 2]
+
+function lumaPsnr(a, b) {
+  let squared = 0
+  for (let index = 0; index < a.length; index += 4)
+    squared += (luma(a, index) - luma(b, index)) ** 2
+  const mse = squared / (a.length / 4)
+  return mse === 0 ? Infinity : 10 * Math.log10((255 * 255) / mse)
+}
+
+const pixelAt = (rgba, x, y, width = WIDTH) =>
+  rgba.slice((y * width + x) * 4, (y * width + x) * 4 + 3)
+const near = (actual, expected, tolerance) =>
+  actual.every((value, channel) => Math.abs(value - expected[channel]) <= tolerance)
+
+/** Frames of an encoded video, decoded by ffmpeg, as RGB. */
+async function decodeFrames(file, width, height) {
+  const { stdout } = await execFileAsync(
+    'ffmpeg',
+    ['-v', 'error', '-i', file, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+    {
+      encoding: 'buffer',
+      maxBuffer: 256 * 1024 * 1024,
+      timeout: 60_000,
+    },
+  )
+  const size = width * height * 3
+  return Array.from({ length: stdout.length / size }, (_, index) =>
+    stdout.subarray(index * size, (index + 1) * size),
+  )
+}
+
+async function renderVideo(
+  page,
+  { project, media, composeOn, width, height, codec = 'avc', container = 'mp4' },
+) {
+  const bytes = await page.evaluate(
+    async ({ project, media, composeOn, width, height, codec, container }) => {
+      let delivered = null
+      await window.embeddablecut.renderProject({
+        project,
+        media,
+        settings: {
+          mode: 'video',
+          codec,
+          container,
+          quality: 'high',
+          resolution: { width, height },
+          fps: project.metadata.fps,
+          videoBitrate: 8_000_000,
+          composeOn,
+        },
+        deliver: (blob) => (delivered = blob),
+      })
+      return Array.from(new Uint8Array(await delivered.arrayBuffer()))
+    },
+    { project, media, composeOn, width, height, codec, container },
+  )
+  return Buffer.from(bytes)
+}
+
+/** `fn` over `values` one at a time: renders in one page share its stores and decoders. */
+async function inTurn(values, fn) {
+  const results = []
+  for (const value of values) results.push(await fn(value))
+  return results
+}
+
+let failures = 0
+function check(name, condition, detail) {
+  if (condition) {
+    console.log(`  PASS  ${name}${detail ? ` (${detail})` : ''}`)
+  } else {
+    failures++
+    console.error(`  FAIL  ${name}${detail ? ` — ${detail}` : ''}`)
+  }
+}
+
+async function runAdapter(label, extraArgs, server, media, tempDir) {
+  console.log(`\n${label}:`)
+  const browser = await chromium.launch({
+    ...chromeLaunchTarget(),
+    headless: true,
+    args: [...chromeLaunchArgs(), ...extraArgs],
+  })
+  try {
+    const page = await browser.newPage()
+    page.on('pageerror', (error) => {
+      failures++
+      console.error('  FAIL  page error —', error.message)
+    })
+    await page.goto(server.harnessUrl, { waitUntil: 'load', timeout: 60_000 })
+    await page.waitForFunction(() => Boolean(window.embeddablecut?.ready), { timeout: 30_000 })
+    await page.waitForFunction(async () => Boolean(await navigator.gpu?.requestAdapter()), null, {
+      timeout: 10_000,
+    })
+    const gpu = await page.evaluate(() => window.embeddablecut.gpu())
+    assert.equal(gpu.available, true, `${label}: no WebGPU adapter`)
+    console.log(
+      `  adapter: ${gpu.vendor} / ${gpu.architecture || gpu.description}${gpu.software ? ' (software)' : ''}`,
+    )
+
+    // GPU_FRAMES_ONLY=<text> runs just the parity cases whose names contain it.
+    const only = process.env.GPU_FRAMES_ONLY
+    for (const testCase of PARITY.filter((entry) => !only || entry.name.includes(only))) {
+      const [onGpu, onCanvas] = await inTurn(['gpu', 'canvas'], (composeOn) =>
+        grabFrame(page, { ...testCase, media, composeOn }),
+      )
+      const psnr = lumaPsnr(onGpu.rgba, onCanvas.rgba)
+      // GPU_FRAMES_DEBUG_DIR=<dir> keeps both frames of every case, to look at.
+      const debugDir = process.env.GPU_FRAMES_DEBUG_DIR
+      if (debugDir) {
+        const stem = path.join(debugDir, `${label}-${testCase.name}`.replace(/\W+/g, '-'))
+        fs.writeFileSync(`${stem}-gpu.png`, Buffer.from(onGpu.png))
+        fs.writeFileSync(`${stem}-canvas.png`, Buffer.from(onCanvas.png))
+      }
+      check(
+        `${testCase.name} matches the 2D canvas`,
+        psnr >= testCase.minPsnr,
+        `luma PSNR ${psnr.toFixed(1)} dB, want ≥ ${testCase.minPsnr}`,
+      )
+      check(`${testCase.name}: no fallback`, onGpu.warnings.length === 0, onGpu.warnings.join(', '))
+    }
+
+    if (only) return
+
+    // The quadrants are stored on their side: turned for display, they land
+    // where the browser's own drawing puts them, four different colors.
+    const [turnedGpu, turnedCanvas] = await inTurn(['gpu', 'canvas'], (composeOn) =>
+      grabFrame(page, { project: PARITY[4].project, media, frame: 5, composeOn }),
+    )
+    const quadrants = (rgba) =>
+      [
+        [0.25, 0.25],
+        [0.75, 0.25],
+        [0.25, 0.75],
+        [0.75, 0.75],
+      ].map(([x, y]) => pixelAt(rgba, Math.round(WIDTH * x), Math.round(HEIGHT * y)))
+    const expected = quadrants(turnedCanvas.rgba)
+    const distinct =
+      new Set(expected.map((color) => color.map((value) => Math.round(value / 64)).join())).size ===
+      4
+    check(
+      'a turned video shows its quadrants as the browser turns them',
+      distinct &&
+        quadrants(turnedGpu.rgba).every((color, index) => near(color, expected[index], 12)),
+      JSON.stringify({ gpu: quadrants(turnedGpu.rgba), canvas: expected }),
+    )
+
+    // A small item on a colored background: the background comes from the last stage.
+    const background = await grabFrame(page, {
+      project: project({
+        items: [shape('dot', 'v1', { transform: { width: 40, height: 40 } })],
+        background: '#336699',
+      }),
+      media,
+      frame: 3,
+      composeOn: 'gpu',
+    })
+    check(
+      'the background fills what nothing covers',
+      near(pixelAt(background.rgba, 10, 10), [0x33, 0x66, 0x99], 3),
+      JSON.stringify(pixelAt(background.rgba, 10, 10)),
+    )
+
+    // Frames reach the encoder in order through the frames in flight, odd
+    // chroma width included (322 / 2 = 161).
+    const stepsProject = project({
+      items: [video('clip', 'steps', 'v1', { transform: { width: 322, height: 180 } })],
+      width: 322,
+    })
+    const stepsFile = path.join(tempDir, `${label.replace(/\W+/g, '-')}-steps.mp4`)
+    fs.writeFileSync(
+      stepsFile,
+      await renderVideo(page, {
+        project: stepsProject,
+        media,
+        composeOn: 'gpu',
+        width: 322,
+        height: 180,
+      }),
+    )
+    const steps = await decodeFrames(stepsFile, 322, 180)
+    const centers = steps.map((frame) => [
+      ...frame.subarray((90 * 322 + 161) * 3, (90 * 322 + 161) * 3 + 3),
+    ])
+    const wrong = centers.findIndex((color, index) => !near(color, PALETTE[index % 8], 24))
+    check(
+      'an export of GPU frames has every frame, in order',
+      steps.length === SECONDS * FPS && wrong === -1,
+      wrong === -1
+        ? `${steps.length} frames`
+        : `${steps.length} frames, first wrong at ${wrong}: ${JSON.stringify(centers.slice(wrong, wrong + 4))}`,
+    )
+    const { stdout: tags } = await execFileAsync('ffprobe', [
+      '-v',
+      'error',
+      '-select_streams',
+      'v',
+      '-show_entries',
+      'stream=color_space,color_transfer,color_primaries,color_range',
+      '-of',
+      'csv=p=0',
+      stepsFile,
+    ])
+    check(
+      'GPU frames are tagged as the limited-range BT.709 they hold',
+      tags.trim() === 'tv,bt709,bt709,bt709',
+      tags.trim(),
+    )
+
+    // Captions in a row: each layer is cached while it shows and gone after.
+    const captions = project({
+      tracks: [track('t1', 0), track('v1', 1)],
+      items: [
+        video('base', 'bars', 'v1'),
+        {
+          ...shape('first', 't1', {
+            fillColor: '#ff0000',
+            transform: { x: -100, width: 60, height: 60 },
+          }),
+          durationInFrames: 10,
+        },
+        {
+          ...shape('second', 't1', {
+            fillColor: '#00ff00',
+            transform: { x: 100, width: 60, height: 60 },
+          }),
+          from: 10,
+          durationInFrames: 10,
+        },
+      ],
+    })
+    const captionsFile = path.join(tempDir, `${label.replace(/\W+/g, '-')}-captions.mp4`)
+    fs.writeFileSync(
+      captionsFile,
+      await renderVideo(page, {
+        project: { ...captions, duration: 20 },
+        media,
+        composeOn: 'gpu',
+        width: WIDTH,
+        height: HEIGHT,
+      }),
+    )
+    const captionFrames = await decodeFrames(captionsFile, WIDTH, HEIGHT)
+    const at = (frame, x) => [
+      ...captionFrames[frame].subarray((90 * WIDTH + x) * 3, (90 * WIDTH + x) * 3 + 3),
+    ]
+    check(
+      'a cached layer shows only while its item does',
+      near(at(5, 60), [255, 0, 0], 40) &&
+        !near(at(15, 60), [255, 0, 0], 60) &&
+        near(at(15, 260), [0, 255, 0], 40) &&
+        !near(at(5, 260), [0, 255, 0], 60),
+      JSON.stringify({ 5: [at(5, 60), at(5, 260)], 15: [at(15, 60), at(15, 260)] }),
+    )
+
+    // A shape moving by keyframes is drawn anew each frame, never cached.
+    const moving = project({
+      tracks: [track('t1', 0), track('v1', 1)],
+      items: [
+        video('base', 'bars', 'v1'),
+        shape('mover', 't1', {
+          fillColor: '#ff00ff',
+          transform: { x: -100, width: 40, height: 40 },
+        }),
+      ],
+      keyframes: [
+        {
+          itemId: 'mover',
+          properties: [
+            {
+              property: 'x',
+              keyframes: [
+                { id: 'k0', frame: 0, value: -100, easing: 'linear' },
+                { id: 'k1', frame: 20, value: 100, easing: 'linear' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    const [early, late] = await inTurn([0, 20], (frame) =>
+      grabFrame(page, { project: moving, media, frame, composeOn: 'gpu' }),
+    )
+    check(
+      'a keyframed layer moves',
+      near(pixelAt(early.rgba, 60, 90), [255, 0, 255], 30) &&
+        near(pixelAt(late.rgba, 260, 90), [255, 0, 255], 30) &&
+        !near(pixelAt(late.rgba, 60, 90), [255, 0, 255], 60),
+      JSON.stringify([
+        pixelAt(early.rgba, 60, 90),
+        pixelAt(late.rgba, 260, 90),
+        pixelAt(late.rgba, 60, 90),
+      ]),
+    )
+
+    // Exported at another size, the last stage scales; it matches a canvas export.
+    const scaledProject = PARITY[5].project
+    const [scaledGpu, scaledCanvas] = await inTurn(['gpu', 'canvas'], async (composeOn) => {
+      const file = path.join(tempDir, `${label.replace(/\W+/g, '-')}-scaled-${composeOn}.mp4`)
+      fs.writeFileSync(
+        file,
+        await renderVideo(page, {
+          project: scaledProject,
+          media,
+          composeOn,
+          width: 192,
+          height: 108,
+        }),
+      )
+      return (await decodeFrames(file, 192, 108))[20]
+    })
+    const toRgba = (rgb) =>
+      Array.from({ length: rgb.length / 3 }, (_, index) => [
+        rgb[index * 3],
+        rgb[index * 3 + 1],
+        rgb[index * 3 + 2],
+        255,
+      ]).flat()
+    const scaledPsnr = lumaPsnr(toRgba(scaledGpu), toRgba(scaledCanvas))
+    check(
+      'an export scaled on the GPU matches one scaled on a canvas',
+      scaledPsnr >= 35,
+      `luma PSNR ${scaledPsnr.toFixed(1)} dB`,
+    )
+    await page.close()
+  } finally {
+    await browser.close()
+  }
+}
+
+async function main() {
+  if (!fs.existsSync(path.join(HARNESS_DIST, 'headless.html'))) {
+    throw new Error('web/dist/headless.html is missing; run `just web build` first')
+  }
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'embeddablecut-gpu-frames-'))
+  try {
+    const files = await writeSources(tempDir)
+    const server = await createHarnessServer({
+      distDir: HARNESS_DIST,
+      resolveMedia: (id) => files[id] ?? null,
+    })
+    const media = Object.entries(files).map(([name, file]) => {
+      const isImage = file.endsWith('.png')
+      return {
+        mediaId: name,
+        url: server.mediaUrl(name),
+        metadata: {
+          id: name,
+          fileName: path.basename(file),
+          fileSize: fs.statSync(file).size,
+          mimeType: isImage ? 'image/png' : file.endsWith('.webm') ? 'video/webm' : 'video/mp4',
+          duration: isImage ? 0 : SECONDS,
+          width: isImage ? 96 : WIDTH,
+          height: isImage ? 64 : HEIGHT,
+          ...(isImage ? {} : { fps: FPS }),
+        },
+      }
+    })
+    try {
+      await runAdapter("This machine's adapter", [], server, media, tempDir)
+      await runAdapter('SwiftShader', ['--use-webgpu-adapter=swiftshader'], server, media, tempDir)
+    } finally {
+      await server.close()
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+  if (failures > 0) {
+    console.error(`\n${failures} GPU frame check(s) failed`)
+    process.exit(1)
+  }
+  console.log('\nGPU frame contract passed')
+}
+
+main().catch((error) => {
+  console.error(error)
+  process.exit(1)
+})
