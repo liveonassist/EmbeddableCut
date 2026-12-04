@@ -141,16 +141,64 @@ const RAW_FORMATS = new Set<VideoPixelFormat>(['I420', 'RGBA', 'RGBX', 'BGRA', '
 const FRAMES_IN_FLIGHT = 8
 
 /**
- * Sends each video frame's pixels to the driver's harness server, in order
- * by index, for the driver's own encoder. A frame is copied out before
- * `write` resolves, so the renderer may close it; sends overlap.
+ * Bytes one upload worker sends before it's retired. Each frame goes up as a
+ * Blob, the only body Chrome uploads fast (an ArrayBuffer moves 20 MB/s),
+ * and a Blob's bytes stay in Chrome's blob storage until its wrapper is
+ * collected, which a worker that barely allocates rarely does. In a headless
+ * context that storage is memory only, and when it filled, a long 4K render
+ * failed "Failed to fetch". Ending the worker frees every Blob it made.
+ */
+const WORKER_BYTES = 256 * 1024 * 1024
+
+interface UploadWorker {
+  worker: Worker
+  sent: number
+  pending: Set<number>
+  retired: boolean
+}
+
+/**
+ * Sends each video frame's pixels to the driver's harness server, which
+ * hands them to its encoder in index order. A frame is copied out before
+ * `write` resolves, so the renderer may close it; a worker uploads it while
+ * the next is rendered.
  */
 function framesTo(url: string): ExportVideoFrameSink {
-  const pending = new Set<Promise<void>>()
   let index = 0
+  let inFlight = 0
   let failure: unknown = null
+  let wake: (() => void) | null = null
+  const answered = () => {
+    wake?.()
+    wake = null
+  }
+  const spawn = (): UploadWorker => {
+    const upload: UploadWorker = {
+      worker: new Worker(new URL('./frame-upload-worker.ts', import.meta.url), { type: 'module' }),
+      sent: 0,
+      pending: new Set(),
+      retired: false,
+    }
+    upload.worker.onmessage = ({ data }: MessageEvent<{ id: number; error: string | null }>) => {
+      if (data.error) failure ??= new Error(data.error)
+      upload.pending.delete(data.id)
+      inFlight--
+      if (upload.retired && upload.pending.size === 0) upload.worker.terminate()
+      answered()
+    }
+    upload.worker.onerror = (event) => {
+      failure ??= new Error(`The frame upload worker failed: ${event.message}`)
+      answered()
+    }
+    return upload
+  }
+  const retire = (upload: UploadWorker) => {
+    upload.retired = true
+    if (upload.pending.size === 0) upload.worker.terminate()
+  }
+  let current = spawn()
   const settle = async (limit: number) => {
-    while (pending.size > limit) await Promise.race(pending)
+    while (inFlight > limit && !failure) await new Promise<void>((resolve) => (wake = resolve))
     if (failure) throw failure
   }
   return {
@@ -161,21 +209,27 @@ function framesTo(url: string): ExportVideoFrameSink {
       const native = own !== null && RAW_FORMATS.has(own)
       const format: VideoPixelFormat = native ? own : 'RGBA'
       const options = native ? undefined : { format }
-      const bytes = new Uint8Array(frame.allocationSize(options))
+      const bytes = new ArrayBuffer(frame.allocationSize(options))
       await frame.copyTo(bytes, options)
+      if (current.sent >= WORKER_BYTES) {
+        retire(current)
+        current = spawn()
+      }
       const { width, height } = frame.visibleRect
-      const query = `n=${index++}&format=${format}&width=${width}&height=${height}`
-      const sent = fetch(`${url}?${query}`, { method: 'PUT', body: new Blob([bytes]) })
-        .then((response) => {
-          if (!response.ok) throw new Error(`Sending a frame failed: ${response.status}`)
-        })
-        .catch((error: unknown) => {
-          failure ??= error
-        })
-        .finally(() => pending.delete(sent))
-      pending.add(sent)
+      const id = index++
+      current.pending.add(id)
+      current.sent += bytes.byteLength
+      inFlight++
+      const query = `n=${id}&format=${format}&width=${width}&height=${height}`
+      current.worker.postMessage({ id, url: `${url}?${query}`, bytes }, [bytes])
     },
-    close: () => settle(0),
+    async close() {
+      try {
+        await settle(0)
+      } finally {
+        retire(current)
+      }
+    },
   }
 }
 
