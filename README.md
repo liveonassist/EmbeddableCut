@@ -4,7 +4,7 @@ _A real video editor, in any app_ 🎬✂️
 
 EmbeddableCut is an embeddable video editing SDK built from [FreeCut](https://github.com/walterlow/freecut), a browser-based multi-track editor. It keeps that editor whole and makes it something you can build on: a framework-independent engine for editing, playback and rendering, the full editor to mount in your own app, and a headless Chrome renderer for your servers.
 
-> **Status: pre-alpha.** The engine, the SDK, the Svelte 5 editor, URL media and the render service work end to end. APIs and formats still change without notice.
+> **Status: pre-alpha.** The engine, the SDK, the Svelte 5 editor, URL media and the server renderer work end to end. APIs and formats still change without notice.
 
 ![The editor's workspace](./web/public/assets/landing/main.png)
 
@@ -37,6 +37,7 @@ Everything the editor does, the SDK keeps. Projects and media stay local: editin
 
 - **The editor's own engine, headless.** The renderer drives the same engine in Google Chrome, so a server render matches the editor's export.
 - **CLIs and a container:** render, grab frames, measure layouts and apply edit operations from a script; your own service wraps them with its queues, authentication and storage.
+- **Built for render nodes:** frames compose on the GPU where there is one and encode through ffmpeg (NVENC, VA-API or x264 by default); sources headless Chrome can't decode, such as HEVC on Linux and MPEG-2, are converted first; a crashed Chrome is retried once, and every failure exits with a code your service can act on.
 - **Stateless, portable jobs:** send a project document whose media are URLs, and any render node can take it; the custom effects and transitions it needs load as extension modules, and a node without them refuses the job.
 
 ## Layout & Tech Stack
@@ -45,7 +46,7 @@ Everything the editor does, the SDK keeps. Projects and media stay local: editin
 
 **🖥️ Editor: Svelte 5.** `ui/` is the editor, ported from FreeCut's React UI file for file, mountable in any page, in a shadow root or an iframe. `web/` builds it with Vite+ into a static PWA.
 
-**🎥 Render: headless Chrome.** `render/` drives the engine through Playwright for CLIs and an HTTP service, with a container image for clusters.
+**🎥 Render: headless Chrome.** `render/` drives the engine in Chrome through Playwright, as CLIs and a container image for render nodes.
 
 **🎨 Rendering stack.** WebGPU for effects, compositing, transitions, masks and scopes; WebCodecs and [Mediabunny](https://mediabunny.dev/) for decode and export; [Transformers.js](https://huggingface.co/docs/transformers.js) and Kokoro for local AI.
 
@@ -75,17 +76,17 @@ just            # every other command
 - [`docs/UPSTREAM.md`](docs/UPSTREAM.md): where FreeCut's files went, and how to port a FreeCut change.
 - [`docs/SCHEMAS.md`](docs/SCHEMAS.md): the versioned formats and their migration policy.
 - [`docs/MEDIA.md`](docs/MEDIA.md): local files and URL media, authentication, caching.
-- [`docs/RENDERING.md`](docs/RENDERING.md): preview, browser export and the render service; extensions on servers; scaling.
+- [`docs/RENDERING.md`](docs/RENDERING.md): preview, browser export and the server renderer; extensions on servers; performance and scaling.
 - [`docs/EMBEDDING.md`](docs/EMBEDDING.md): putting the editor or its preview in a page, theming it, adding panels and tools.
 - [`docs/BROWSERS.md`](docs/BROWSERS.md): what Chromium and Firefox each support, and how the editor handles the difference.
 - [`docs/BRIDGE.md`](docs/BRIDGE.md): driving an editor in an iframe or a WebView.
 - [`docs/FLUTTER.md`](docs/FLUTTER.md): using EmbeddableCut from a Flutter app, and toward a native one.
 - [`sdk/README.md`](sdk/README.md): driving the editor from your own app.
 - [`docs/DESIGN.md`](docs/DESIGN.md) and [`docs/PRODUCT.md`](docs/PRODUCT.md): the design system and who it's for.
-- [`render/AGENTS.md`](render/AGENTS.md): the render CLIs, HTTP service and container.
+- [`render/AGENTS.md`](render/AGENTS.md): the render CLIs and container.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): how changes land.
 - The app's user guide (`/docs` in `just web dev`) covers the editor itself.
 
 ## License
 
-[MIT](LICENSE). EmbeddableCut is a fork of [FreeCut](https://github.com/walterlow/freecut) and keeps its copyright notice.
+[MIT](LICENSE). EmbeddableCut is a full fork of [FreeCut](https://github.com/walterlow/freecut) and keeps its copyright notice.

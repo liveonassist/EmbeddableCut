@@ -10,7 +10,7 @@ Each project subdirectory owns an `AGENTS.md` describing its stack, commands, an
 - [`sdk/AGENTS.md`](sdk/AGENTS.md) — the SDK: the public API, extensions, the bridge, one editor per page.
 - [`ui/AGENTS.md`](ui/AGENTS.md) — the Svelte 5 editor UI: mounting, theming, contributions, porting from React.
 - [`web/AGENTS.md`](web/AGENTS.md) — the editor app.
-- [`render/AGENTS.md`](render/AGENTS.md) — headless rendering: CLIs, the HTTP service, the container.
+- [`render/AGENTS.md`](render/AGENTS.md) — headless rendering: the CLIs and the container.
 
 ### Writing an `AGENTS.md`
 
