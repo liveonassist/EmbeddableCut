@@ -34,8 +34,6 @@ export type EditorErrorCode =
   | 'NETWORK_RULE_INVALID'
   /** The file isn't a project bundle or document, or is damaged. */
   | 'BUNDLE_INVALID'
-  /** The project and its media don't fit one file. */
-  | 'BUNDLE_TOO_LARGE'
 
 export class EditorError extends Error {
   readonly code: EditorErrorCode

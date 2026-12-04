@@ -13,7 +13,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import zlib from 'node:zlib'
+import { writeBundle } from './test-bundle.mjs'
 
 const execFileAsync = promisify(execFile)
 const CLI = path.join(import.meta.dirname, 'render.mjs')
@@ -171,49 +171,6 @@ function documentOf(items, assets, { projectSchema = 15 } = {}) {
     assets,
     requires: [],
   }
-}
-
-/** A store-only ZIP as `editor.toBundle()` writes one. */
-function writeBundle(file, doc, media) {
-  const entries = [
-    ['document.json', Buffer.from(JSON.stringify(doc))],
-    ...Object.entries(media).map(([id, from]) => [
-      `media/${encodeURIComponent(id)}`,
-      fs.readFileSync(from),
-    ]),
-  ]
-  const locals = []
-  const centrals = []
-  let offset = 0
-  for (const [name, data] of entries) {
-    const nameBytes = Buffer.from(name)
-    const common = Buffer.alloc(26)
-    common.writeUInt16LE(20, 0)
-    common.writeUInt16LE(0x0800, 2)
-    common.writeUInt32LE(zlib.crc32(data), 10)
-    common.writeUInt32LE(data.length, 14)
-    common.writeUInt32LE(data.length, 18)
-    common.writeUInt16LE(nameBytes.length, 22)
-    const local = Buffer.alloc(30)
-    local.writeUInt32LE(0x04034b50, 0)
-    common.copy(local, 4)
-    const central = Buffer.alloc(46)
-    central.writeUInt32LE(0x02014b50, 0)
-    central.writeUInt16LE(20, 4)
-    common.copy(central, 6)
-    central.writeUInt32LE(offset, 42)
-    locals.push(local, nameBytes, data)
-    centrals.push(central, nameBytes)
-    offset += 30 + nameBytes.length + data.length
-  }
-  const centralLength = centrals.reduce((sum, part) => sum + part.length, 0)
-  const end = Buffer.alloc(22)
-  end.writeUInt32LE(0x06054b50, 0)
-  end.writeUInt16LE(entries.length, 8)
-  end.writeUInt16LE(entries.length, 10)
-  end.writeUInt32LE(centralLength, 12)
-  end.writeUInt32LE(offset, 16)
-  fs.writeFileSync(file, Buffer.concat([...locals, ...centrals, end]))
 }
 
 /**

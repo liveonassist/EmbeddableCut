@@ -667,8 +667,8 @@ export class Editor {
    * media its timeline uses, so it opens anywhere. URL assets stay URLs,
    * resolved again by their keys when it's opened.
    *
-   * @throws {EditorError} `NO_PROJECT`, `MEDIA_NOT_FOUND` when a local asset's
-   *   bytes are gone (with the asset as `details`), or `BUNDLE_TOO_LARGE`.
+   * @throws {EditorError} `NO_PROJECT`, or `MEDIA_NOT_FOUND` when a local
+   *   asset's bytes are gone (with the asset as `details`).
    */
   async toBundle(): Promise<Blob> {
     const document = this.toDocument()

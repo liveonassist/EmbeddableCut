@@ -21,7 +21,8 @@ just render image                                # the container image (render/D
 
 - `lib/contract.mjs` — the job and edit-operation schemas (zod), `HEADLESS_API_VERSION`, the edit operation names.
 - `lib/render-core.mjs` — starts the harness server, maps CLI options to the app's export settings, runs a render job.
-- `lib/bundle.mjs` — reads a project bundle (`editor.toBundle()`, a store-only ZIP) in place: its document, and each embedded asset's byte range.
+- `lib/bundle.mjs` — reads a project bundle (`editor.toBundle()`, a store-only ZIP64; classic ZIP from before) in place: its document, and each embedded asset's byte range.
+- `test-bundle.mjs` — writes bundles for the suites in the SDK's layout; an asset given as a byte count is a hole in a sparse file, so `bundle.test.mjs` reads one past 4 GiB for free.
 - `lib/paths.mjs` — where the built harness is: `EMBEDDABLECUT_HARNESS_DIR`, else `web/dist`.
 - `server.mjs` — the static harness server (COOP/COEP/CORP, Range requests for `/media/:id`, extension modules at `/extensions/<n>/<file>`, and `PUT /output/<token>?at=<offset>`, where a render writes its file).
 - The page side is `sdk/src/harness/harness.ts`: the engine's render API from `engine/src/headless/main.ts`, plus `installExtensions`, `readDocument`, `describe` and `gpu`.
