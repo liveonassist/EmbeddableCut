@@ -713,6 +713,21 @@ export async function prepareGpuMediaParticipant(
     height: participant.transform.height,
   }
 
+  // A flip mirrors the whole item about its center, as a 2D canvas does, so the
+  // crop window and its feathered edges mirror with the pixels.
+  const flipX = participant.item.transform?.flipHorizontal ?? false
+  const flipY = participant.item.transform?.flipVertical ?? false
+  const viewport = { ...layout.viewportRect }
+  const featherPixels = { ...layout.featherPixels }
+  if (flipX) {
+    viewport.x = 2 * (transformRect.x + transformRect.width / 2) - viewport.x - viewport.width
+    ;[featherPixels.left, featherPixels.right] = [featherPixels.right, featherPixels.left]
+  }
+  if (flipY) {
+    viewport.y = 2 * (transformRect.y + transformRect.height / 2) - viewport.y - viewport.height
+    ;[featherPixels.top, featherPixels.bottom] = [featherPixels.bottom, featherPixels.top]
+  }
+
   return {
     timelineTimeSeconds: frame / rctx.fps,
     participant,
@@ -726,14 +741,14 @@ export async function prepareGpuMediaParticipant(
       width: (layout.viewportRect.width / layout.mediaRect.width) * media.sourceWidth,
       height: (layout.viewportRect.height / layout.mediaRect.height) * media.sourceHeight,
     },
-    destRect: layout.viewportRect,
+    destRect: viewport,
     transformRect,
-    featherPixels: layout.featherPixels,
+    featherPixels,
     cornerRadius: participant.transform.cornerRadius,
     cornerPin: resolveGpuMediaCornerPin(media.item, layout.mediaRect),
     rotationRad: (participant.transform.rotation * Math.PI) / 180,
-    flipX: participant.item.transform?.flipHorizontal ?? false,
-    flipY: participant.item.transform?.flipVertical ?? false,
+    flipX,
+    flipY,
   }
 }
 

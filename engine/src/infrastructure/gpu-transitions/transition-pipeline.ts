@@ -3,6 +3,7 @@ import { TRANSITION_COMMON_WGSL } from './common'
 import type { GpuTransitionDefinition } from './types'
 import { GPU_TRANSITION_REGISTRY, getGpuTransition } from './registry'
 import { configureGpuCanvas, copyImageToTexture } from '@/infrastructure/gpu-shared/gpu-readback'
+import { encodeAlphaConversion } from '@/infrastructure/gpu-shared/alpha-convert'
 
 const log = createLogger('TransitionPipeline')
 
@@ -27,20 +28,13 @@ export class TransitionPipeline {
   private pipelines = new Map<string, TransitionPipelineRecord>()
   private uniformBuffers = new Map<string, GPUBuffer>()
   private cachedBindGroups = new Map<string, GPUBindGroup>()
-  // GPU-native transition participants usually come from a stable texture pool.
-  // Cache their views and bind groups by texture identity so repeated frames do
-  // not recreate short-lived WebGPU wrapper objects.
-  private textureViews = new WeakMap<GPUTexture, GPUTextureView>()
-  private textureBindGroups = new WeakMap<
-    GPUTexture,
-    WeakMap<GPUTexture, Map<string, GPUBindGroup>>
-  >()
-
-  // Input textures (left/right clip content)
+  // Input textures (left/right clip content), premultiplied
   private leftTexture: GPUTexture | null = null
   private rightTexture: GPUTexture | null = null
   private leftView: GPUTextureView | null = null
   private rightView: GPUTextureView | null = null
+  // What a transition renders into a texture, premultiplied, before it's straightened.
+  private premultipliedOutput: GPUTexture | null = null
 
   // Output canvas with WebGPU context
   private outputCanvas: OffscreenCanvas | null = null
@@ -178,6 +172,8 @@ export class TransitionPipeline {
     }
     this.leftTexture = this.device.createTexture(inputDesc)
     this.rightTexture = this.device.createTexture(inputDesc)
+    this.premultipliedOutput?.destroy()
+    this.premultipliedOutput = this.device.createTexture(inputDesc)
     this.leftView = this.leftTexture.createView()
     this.rightView = this.rightTexture.createView()
 
@@ -271,45 +267,6 @@ export class TransitionPipeline {
     }
 
     return this.device.createBindGroup({ layout, entries })
-  }
-
-  private getOrCreateTextureView(texture: GPUTexture): GPUTextureView {
-    let view = this.textureViews.get(texture)
-    if (!view) {
-      view = texture.createView()
-      this.textureViews.set(texture, view)
-    }
-    return view
-  }
-
-  private getOrCreateTextureBindGroup(
-    transitionId: string,
-    layout: GPUBindGroupLayout,
-    leftTexture: GPUTexture,
-    rightTexture: GPUTexture,
-    uniformBuffer: GPUBuffer | null,
-  ): GPUBindGroup {
-    let rightTextures = this.textureBindGroups.get(leftTexture)
-    if (!rightTextures) {
-      rightTextures = new WeakMap()
-      this.textureBindGroups.set(leftTexture, rightTextures)
-    }
-    let transitionGroups = rightTextures.get(rightTexture)
-    if (!transitionGroups) {
-      transitionGroups = new Map()
-      rightTextures.set(rightTexture, transitionGroups)
-    }
-    let bindGroup = transitionGroups.get(transitionId)
-    if (!bindGroup) {
-      bindGroup = this.createBindGroup(
-        layout,
-        this.getOrCreateTextureView(leftTexture),
-        this.getOrCreateTextureView(rightTexture),
-        uniformBuffer,
-      )
-      transitionGroups.set(transitionId, bindGroup)
-    }
-    return bindGroup
   }
 
   private uploadInputs(
@@ -439,11 +396,8 @@ export class TransitionPipeline {
   }
 
   /**
-   * Render a GPU transition directly into a caller-owned GPU texture.
-   *
-   * This still uploads the participant canvases today, but it keeps the
-   * transition output GPU-native so a downstream GPU compositor can consume it
-   * without drawing through an intermediate canvas and uploading again.
+   * Render a GPU transition from two canvases into a caller-owned texture, in
+   * straight alpha, as the GPU compositor takes its layers.
    */
   renderToTexture(
     transitionId: string,
@@ -461,21 +415,22 @@ export class TransitionPipeline {
     if (outputTexture.width !== width || outputTexture.height !== height) return false
 
     if (!this.uploadInputs(leftCanvas, rightCanvas, width, height)) return false
-    return this.renderUploadedInputsToView(
+    return this.renderInputsToStraightTexture(
       transitionId,
       progress,
       width,
       height,
-      outputTexture.createView(),
+      outputTexture,
       direction,
       properties,
     )
   }
 
   /**
-   * Render a transition from existing GPU textures into a caller-owned GPU
-   * texture. This is the zero-upload transition path for render graph nodes that
-   * already keep clip/effect output on the GPU.
+   * Render a transition from straight-alpha GPU textures (the clips' own
+   * renders) into a caller-owned texture, in straight alpha. The transition
+   * shaders mix premultiplied colors, as 2D canvases hold them; mixing
+   * straight ones would weight a transparent clip's color by its opacity twice.
    */
   renderTexturesToTexture(
     transitionId: string,
@@ -488,9 +443,7 @@ export class TransitionPipeline {
     direction?: string,
     properties?: Record<string, unknown>,
   ): boolean {
-    const def = getGpuTransition(transitionId)
-    const record = def ? this.ensureTransitionPipeline(transitionId, def) : undefined
-    if (!record || !def) return false
+    if (!getGpuTransition(transitionId)) return false
     if (width < 2 || height < 2) return false
     if (
       leftTexture.width !== width ||
@@ -503,41 +456,47 @@ export class TransitionPipeline {
       return false
     }
 
-    const uniformBuffer = this.writeUniforms(
+    this.ensureTextures(width, height)
+    if (!this.leftTexture || !this.rightTexture) return false
+    const encoder = this.device.createCommandEncoder({ label: 'transition-premultiply' })
+    encodeAlphaConversion(this.device, encoder, leftTexture, this.leftTexture, 'premultiply')
+    encodeAlphaConversion(this.device, encoder, rightTexture, this.rightTexture, 'premultiply')
+    this.device.queue.submit([encoder.finish()])
+    return this.renderInputsToStraightTexture(
       transitionId,
-      def,
       progress,
       width,
       height,
+      outputTexture,
       direction,
       properties,
     )
-    if (def.uniformSize > 0 && !uniformBuffer) return false
+  }
 
-    const bindGroup = this.getOrCreateTextureBindGroup(
+  private renderInputsToStraightTexture(
+    transitionId: string,
+    progress: number,
+    width: number,
+    height: number,
+    outputTexture: GPUTexture,
+    direction?: string,
+    properties?: Record<string, unknown>,
+  ): boolean {
+    const premultiplied = this.premultipliedOutput
+    if (!premultiplied) return false
+    const rendered = this.renderUploadedInputsToView(
       transitionId,
-      record.bindGroupLayout,
-      leftTexture,
-      rightTexture,
-      uniformBuffer,
+      progress,
+      width,
+      height,
+      premultiplied.createView(),
+      direction,
+      properties,
     )
-
-    const commandEncoder = this.device.createCommandEncoder()
-    const pass = commandEncoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: this.getOrCreateTextureView(outputTexture),
-          loadOp: 'clear',
-          storeOp: 'store',
-        },
-      ],
-    })
-    pass.setPipeline(record.pipeline)
-    pass.setBindGroup(0, bindGroup)
-    pass.draw(6)
-    pass.end()
-
-    this.device.queue.submit([commandEncoder.finish()])
+    if (!rendered) return false
+    const encoder = this.device.createCommandEncoder({ label: 'transition-unpremultiply' })
+    encodeAlphaConversion(this.device, encoder, premultiplied, outputTexture, 'unpremultiply')
+    this.device.queue.submit([encoder.finish()])
     return true
   }
 
@@ -549,6 +508,8 @@ export class TransitionPipeline {
   destroy(): void {
     this.leftTexture?.destroy()
     this.rightTexture?.destroy()
+    this.premultipliedOutput?.destroy()
+    this.premultipliedOutput = null
     this.leftTexture = null
     this.rightTexture = null
     this.leftView = null
@@ -560,8 +521,6 @@ export class TransitionPipeline {
     }
     this.uniformBuffers.clear()
     this.cachedBindGroups.clear()
-    this.textureViews = new WeakMap()
-    this.textureBindGroups = new WeakMap()
     this.pipelines.clear()
     this.initialized = false
   }

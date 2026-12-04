@@ -309,7 +309,12 @@ export class MediaRenderPipeline {
     this.inputTexture = this.device.createTexture({
       size: { width, height },
       format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      // Uploads write it with copyExternalImageToTexture or a render pass,
+      // and both need it to be a render attachment.
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
     })
     this.inputView = this.inputTexture.createView()
     this.bindGroup = null
