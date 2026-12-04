@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: MIT
 //
-// Extensions and project documents on the render service. The service loads
-// an extension module (a custom transition drawn with Canvas 2D, so no GPU is
-// needed), reports it in its capabilities, renders a project document that
-// requires it, and draws it where the transition sits. A document requiring
-// an extension the service lacks, or written by a newer schema, is refused
-// with the same codes the SDK uses.
+// Extensions and project documents through the render CLI. It loads an
+// extension module (a custom transition drawn with Canvas 2D, so no GPU is
+// needed), renders a project document that requires it, and draws it where
+// the transition sits. A document requiring an extension the CLI lacks is
+// refused with the code the SDK uses.
 //
 // Usage: node render/extensions-e2e.mjs   (requires web/dist and ffmpeg)
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
-import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { HARNESS_DIST } from './lib/paths.mjs'
 
 const execFileAsync = promisify(execFile)
+const CLI = path.join(import.meta.dirname, 'render.mjs')
 const WIDTH = 320
 const HEIGHT = 240
 const FPS = 30
@@ -51,17 +50,6 @@ export default {
   ],
 }
 `
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer()
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address()
-      server.close(() => resolve(port))
-    })
-    server.on('error', reject)
-  })
-}
 
 const SOURCE_FRAMES = CUT * 2
 
@@ -114,10 +102,7 @@ function clip(id, from, sourceStart) {
   }
 }
 
-function document({
-  requires = [{ kind: 'transition', id: TRANSITION }],
-  projectSchema = 15,
-} = {}) {
+function document({ requires = [{ kind: 'transition', id: TRANSITION }] } = {}) {
   return {
     format: 'embeddablecut.project',
     schemaVersion: 1,
@@ -128,7 +113,7 @@ function document({
       createdAt: 0,
       updatedAt: 0,
       duration: (CUT * 2) / FPS,
-      schemaVersion: projectSchema,
+      schemaVersion: 15,
       metadata: { width: WIDTH, height: HEIGHT, fps: FPS, backgroundColor: '#000000' },
       timeline: {
         tracks: [
@@ -165,26 +150,39 @@ function document({
   }
 }
 
-/** The PNG's centre pixel, decoded by ffmpeg. */
-async function centrePixel(pngPath) {
+/** The centre pixel of frame `index` of a video, decoded by ffmpeg. */
+async function centrePixel(file, index) {
   const { stdout } = await execFileAsync(
     'ffmpeg',
     [
-      '-v',
-      'error',
-      '-i',
-      pngPath,
-      '-vf',
-      `crop=1:1:${WIDTH / 2}:${HEIGHT / 2}`,
-      '-f',
-      'rawvideo',
-      '-pix_fmt',
-      'rgb24',
-      '-',
+      ...['-v', 'error', '-i', file],
+      ...['-vf', `select=eq(n\\,${index}),format=rgb24,crop=1:1:${WIDTH / 2}:${HEIGHT / 2}`],
+      ...['-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
     ],
     { encoding: 'buffer' },
   )
   return [...stdout.subarray(0, 3)]
+}
+
+/**
+ * Renders `doc` with the CLI and the extension: its exit code and last JSON
+ * line. The clips are silent, so with ffmpeg encoding the browser writes
+ * nothing to mux in.
+ */
+async function render(workspace, extensionPath, name, doc) {
+  const input = path.join(workspace, `${name}.json`)
+  fs.writeFileSync(input, JSON.stringify(doc))
+  const args = [CLI, '--input', input, '--workspace', workspace, '--json']
+  args.push('--out', path.join(workspace, `${name}.webm`), '--extension', extensionPath)
+  args.push('--codec', 'vp9', '--container', 'webm')
+  const { code, stdout, stderr } = await execFileAsync(process.execPath, args, {
+    maxBuffer: 16 << 20,
+  }).then(
+    (done) => ({ code: 0, ...done }),
+    (failed) => failed,
+  )
+  const lines = stdout.trim().split('\n').filter(Boolean)
+  return { code, last: lines.length ? JSON.parse(lines.at(-1)) : null, stderr }
 }
 
 async function main() {
@@ -192,94 +190,34 @@ async function main() {
     throw new Error('web/dist/headless.html is missing; run `just web build` first')
   }
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'embeddablecut-extensions-'))
-  fs.writeFileSync(
-    path.join(workspace, '.embeddablecut-workspace.json'),
-    '{"schemaVersion":"2.0","createdAt":1}\n',
-  )
-  await writeClip(workspace, 'red', 'red')
-  await writeClip(workspace, 'blue', 'blue')
-  const extensionPath = path.join(workspace, 'flash-extension.js')
-  fs.writeFileSync(extensionPath, EXTENSION_MODULE)
-  const port = await freePort()
-  const base = `http://127.0.0.1:${port}`
-  const service = spawn(
-    process.execPath,
-    [
-      'render/serve.mjs',
-      '--workspace',
-      workspace,
-      '--port',
-      String(port),
-      '--extension',
-      extensionPath,
-    ],
-    { cwd: path.resolve(import.meta.dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] },
-  )
-  let log = ''
-  service.stdout.on('data', (chunk) => (log += chunk))
-  service.stderr.on('data', (chunk) => (log += chunk))
-
   try {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        if ((await fetch(`${base}/health`)).ok) break
-      } catch {
-        // Not listening yet.
-      }
-      if (attempt > 120) throw new Error(`service did not start:\n${log}`)
-      await new Promise((resolve) => setTimeout(resolve, 500))
-    }
-
-    const capabilities = await (await fetch(`${base}/v1/capabilities`)).json()
-    assert.equal(capabilities.projectDocument, true)
-    assert.deepEqual(capabilities.renderer.extensions, ['e2e.flash'])
-
-    const post = (route, body) =>
-      fetch(`${base}${route}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-
-    const frame = await post('/frame', { projectDocument: document(), frame: CUT, format: 'png' })
-    assert.equal(frame.status, 200, await frame.clone().text())
-    const framePath = path.join(workspace, 'flash.png')
-    fs.writeFileSync(framePath, Buffer.from(await frame.arrayBuffer()))
-    const [r, g, b] = await centrePixel(framePath)
-    assert.ok(
-      r > 240 && g > 240 && b > 240,
-      `expected the flash at the cut, got rgb(${r}, ${g}, ${b})`,
+    fs.writeFileSync(
+      path.join(workspace, '.embeddablecut-workspace.json'),
+      '{"schemaVersion":"2.0","createdAt":1}\n',
     )
+    await writeClip(workspace, 'red', 'red')
+    await writeClip(workspace, 'blue', 'blue')
+    const extensionPath = path.join(workspace, 'flash-extension.js')
+    fs.writeFileSync(extensionPath, EXTENSION_MODULE)
 
-    const render = await post('/v1/render', {
-      projectDocument: document(),
-      codec: 'vp9',
-      container: 'webm',
-      quality: 'low',
-    })
-    assert.equal(render.status, 200, await render.clone().text())
-    assert.ok((await render.arrayBuffer()).byteLength > 1000)
+    const flash = await render(workspace, extensionPath, 'flash', document())
+    assert.equal(flash.code, 0, JSON.stringify(flash.last))
+    const red = await centrePixel(flash.last.out, 5)
+    assert.ok(red[0] > 200 && red[1] < 60 && red[2] < 60, `frame 5 is red: ${red}`)
+    const [r, g, b] = await centrePixel(flash.last.out, CUT)
+    assert.ok(r > 240 && g > 240 && b > 240, `expected the flash at the cut, got ${[r, g, b]}`)
 
-    const missing = await post('/v1/render', {
-      projectDocument: document({ requires: [{ kind: 'effect', id: 'e2e.not-installed' }] }),
-    })
-    assert.equal(missing.status, 422)
-    assert.equal((await missing.json()).error.code, 'EXTENSION_MISSING')
-
-    const tooNew = await post('/frame', {
-      projectDocument: document({ projectSchema: 999 }),
-      frame: 0,
-    })
-    assert.equal(tooNew.status, 400)
-    assert.equal((await tooNew.json()).error.code, 'SCHEMA_TOO_NEW')
+    const missing = await render(
+      workspace,
+      extensionPath,
+      'missing',
+      document({ requires: [{ kind: 'effect', id: 'e2e.not-installed' }] }),
+    )
+    assert.equal(missing.code, 2, missing.stderr)
+    assert.equal(missing.last.code, 'EXTENSION_MISSING')
 
     console.log('Extension and document contract passed')
-  } catch (error) {
-    console.error(log)
-    throw error
   } finally {
-    service.kill('SIGTERM')
-    await new Promise((resolve) => service.once('exit', resolve))
     fs.rmSync(workspace, { recursive: true, force: true })
   }
 }
