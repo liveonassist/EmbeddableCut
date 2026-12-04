@@ -186,8 +186,13 @@ export interface ProjectSummary {
 export interface BinaryResult {
   mimeType: string
   fileName?: string
-  data: Blob | string
+  /** Absent when the bytes went another way (`ref`). */
+  data?: Blob | string
   encoding?: 'base64'
+  /** Names bytes the transport delivered itself (`BridgeTransport.sendBinary`). */
+  ref?: string
+  /** Their size in bytes, given with `ref`. */
+  size?: number
 }
 
 /**
@@ -231,6 +236,13 @@ export type BridgeMessage = BridgeRequest | BridgeResponse | BridgeEventMessage
 export interface BridgeTransport {
   /** Whether `data` in binary results must be base64 (true for string channels). */
   readonly textOnly: boolean
+  /**
+   * Hands bytes to the host some other way than in the message, and returns
+   * what the result carries instead of `data`. A native shell's string channel
+   * can't take a video as base64: its page sends the bytes to the shell's
+   * loopback server, and the result names the upload (`ref`).
+   */
+  sendBinary?(blob: Blob, fileName?: string): Promise<BinaryResult>
   send(message: BridgeMessage, transfer?: Transferable[]): void
   onMessage(listener: (message: BridgeMessage) => void): () => void
   close?(): void

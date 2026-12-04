@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { createEditor, type Editor } from '../editor'
-import { serveBridge } from './guest'
+import { serveBridge, type ActionDispatch } from './guest'
 import { BridgeError, RemoteEditor } from './host'
 import { fromBase64, portTransport, stringTransport, toBase64 } from './protocol'
 
@@ -83,6 +83,67 @@ describe('bridge', () => {
 
     expect(description.bridgeVersion).toBe(1)
     expect(description.operations).toContain('addClip')
+  })
+
+  it("serves a guest's own methods beside the editor's, which they can't replace", async () => {
+    editor = await createEditor()
+    const channel = new MessageChannel()
+    const remote = new RemoteEditor(portTransport(channel.port2))
+    stop = serveBridge(editor, portTransport(channel.port1), {
+      methods: {
+        'shell.echo': (params) => params,
+        'editor.describe': () => 'replaced',
+        'shell.refuse': () => {
+          throw Object.assign(new Error('nope'), { code: 'SHELL_REFUSED' })
+        },
+      },
+    })
+    await remote.whenReady()
+    const call = remote.call.bind(remote) as (method: string, params?: unknown) => Promise<unknown>
+
+    expect(await call('shell.echo', { a: 1 })).toEqual({ a: 1 })
+    expect(await call('editor.describe')).toMatchObject({ bridgeVersion: 1 })
+    expect(await call('shell.refuse').catch((e: BridgeError) => e.code)).toBe('SHELL_REFUSED')
+    remote.close()
+  })
+
+  it("hands bytes to the transport's own channel when it has one", async () => {
+    editor = await createEditor()
+    const channel = new MessageChannel()
+    const sent: Blob[] = []
+    let dispatch: ActionDispatch | null = null
+    const remote = new RemoteEditor(portTransport(channel.port2))
+    stop = serveBridge(
+      editor,
+      {
+        ...portTransport(channel.port1),
+        sendBinary: async (blob) => {
+          sent.push(blob)
+          return { mimeType: blob.type, ref: 'upload-1', size: blob.size }
+        },
+      },
+      { setActions: (_actions, given) => (dispatch = given) },
+    )
+    await remote.whenReady()
+    await remote.call('ui.setActions', { actions: { deliver: true } })
+    const delivered = new Promise((resolve) => remote.on('action', resolve))
+
+    // Never completed: the host disconnecting at the end fails it.
+    dispatch!(
+      'deliver',
+      { file: new Blob(['video'], { type: 'video/mp4' }) },
+      async () => {},
+    ).catch(() => {})
+
+    expect(await delivered).toMatchObject({
+      action: 'deliver',
+      file: { mimeType: 'video/mp4', ref: 'upload-1', size: 5 },
+    })
+    expect(sent).toHaveLength(1)
+    expect(() => RemoteEditor.toBlob({ mimeType: 'video/mp4', ref: 'upload-1' })).toThrow(
+      /upload-1/,
+    )
+    remote.close()
   })
 
   it('round-trips binary results as base64', () => {

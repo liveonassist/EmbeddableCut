@@ -97,6 +97,9 @@ export class RemoteEditor {
 
   /** A binary result as a Blob, whichever transport carried it. */
   static toBlob(result: BinaryResult): Blob {
+    if (result.data === undefined) {
+      throw new BridgeError('OPERATION_FAILED', `The bytes went by ${result.ref ?? 'another way'}`)
+    }
     if (typeof result.data !== 'string') return result.data
     return new Blob([fromBase64(result.data)], { type: result.mimeType })
   }

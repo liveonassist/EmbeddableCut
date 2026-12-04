@@ -45,6 +45,12 @@ export interface ServeBridgeOptions {
   setFeatures?: (features: Record<string, boolean | 'locked'>) => void
   /** Applies `ui.setActions`, routing each action the host took to `dispatch`; without it the method fails. */
   setActions?: (actions: BridgeActions, dispatch: ActionDispatch) => void
+  /**
+   * Methods a particular guest adds beside the editor's (a native shell's
+   * page, say). They can't replace the editor's own, and they answer like any
+   * other: an error with a `code` keeps it.
+   */
+  methods?: Record<string, (params: unknown) => unknown>
 }
 
 /**
@@ -57,6 +63,7 @@ export function serveBridge(
   options: ServeBridgeOptions = {},
 ): () => void {
   const binary = async (blob: Blob, fileName?: string): Promise<BinaryResult> => {
+    if (transport.sendBinary) return transport.sendBinary(blob, fileName)
     const named = { mimeType: blob.type, ...(fileName ? { fileName } : {}) }
     return transport.textOnly
       ? { ...named, data: toBase64(await blob.arrayBuffer()), encoding: 'base64' }
@@ -218,7 +225,9 @@ export function serveBridge(
     }
     const handler = Object.hasOwn(handlers, request.method)
       ? (handlers[request.method] as (params: unknown) => unknown)
-      : null
+      : options.methods && Object.hasOwn(options.methods, request.method)
+        ? options.methods[request.method]!
+        : null
     if (!handler) {
       transport.send({
         ...reply,

@@ -67,7 +67,20 @@ Every message carries `"protocol": "embeddablecut.bridge"` and `"version": 1`.
 | `ui.runDefaultAction` | `id` of a waiting action | `null`, once the editor's own behavior has run |
 | `ui.completeAction` | `id` of a waiting action, `error?` | `null` |
 
-A **binary result** is `{ "mimeType", "fileName"?, "data", "encoding"? }`. Over a port `data` is a `Blob`, which a port carries by reference so the file is never read into memory; over strings it's base64 and `encoding` is `"base64"`.
+A **binary result** is `{ "mimeType", "fileName"?, "data", "encoding"? }`. Over a port `data` is a `Blob`, which a port carries by reference so the file is never read into memory; over strings it's base64 and `encoding` is `"base64"`. A transport with a channel of its own for bytes (`BridgeTransport.sendBinary`) sends them there instead, and the result carries `ref` and `size` in place of `data`: the native page uploads them to its shell's loopback server, since base64 through a web view's string channel stalls both sides on anything the size of a video.
+
+### Native shells
+
+The page native shells load (`native.html`, `ui/src/native/`) serves the methods above and adds what a native editor UI needs, through `ServeBridgeOptions.methods`. They follow the engine rather than a version, since the page ships inside the shell that loads it ([`flutter/AGENTS.md`](../flutter/AGENTS.md#the-engine)):
+
+| Method | What it does |
+| --- | --- |
+| `state.watch` | `slices`: mirrors the engine's state as `state` events, `{ rev, slices: { <name>: { set?, upsert?, remove? } } }`: each slice whole first, then what changed |
+| `actions.invoke`, `actions.list` | `name` (`timeline.splitItem`, `selection.selectItems`, …), `args`: the engine's own actions, as the web editor's components call them |
+| `media.addDeviceFiles` | `files`: `{ id, fileName, mimeType? }` the shell serves at `/files/<id>`, added as URL media keyed `device:<id>` |
+| `media.followFilmstrip`, `media.unfollowFilmstrip` | `filmstrip` events with new frames packed into one upload |
+| `media.waveform` | `mediaId`, `pixelsPerSecond`: peaks as float32, uploaded |
+| `render.exportWithProgress` | `render.export`, with `exportProgress` events |
 
 ### Events
 
