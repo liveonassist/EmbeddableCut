@@ -11,6 +11,7 @@ import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import type { ObjectUrlSourceMetadata } from '@/infrastructure/browser/object-url-registry'
 
 const TIMESTAMP_EPSILON = 1e-4
@@ -50,6 +51,8 @@ interface ExtractorState {
   cachedVideoFrame: VideoFrame | null
   cachedVideoFrameSample: WorkerSample | null
   drawLock: Promise<void> | null
+  /** The file timestamp of source time 0: requests arrive in source time. */
+  origin: number
 }
 
 const extractors = new Map<string, ExtractorState>()
@@ -133,6 +136,8 @@ async function getExtractor(
         return null
       }
 
+      const origin = await getMediaTimeOrigin(input)
+
       // Lazy-extract a keyframe index for sources that arrive without one.
       // The main thread persists it for other preview/proxy consumers; the
       // VideoSampleSink range path performs its own verified keyframe lookup.
@@ -148,7 +153,7 @@ async function getExtractor(
           const metadataOpts = { metadataOnly: true } as const
           let pkt = await eps.getFirstKeyPacket(metadataOpts)
           while (pkt) {
-            kfTimestamps.push(pkt.timestamp)
+            kfTimestamps.push(pkt.timestamp - origin)
             pkt = await eps.getNextKeyPacket(pkt, metadataOpts)
           }
           eps.dispose?.()
@@ -198,6 +203,7 @@ async function getExtractor(
         cachedVideoFrame: null,
         cachedVideoFrameSample: null,
         drawLock: null,
+        origin,
       }
       extractors.set(src, state)
       pruneOldExtractors(
@@ -495,13 +501,14 @@ async function preseekWithState(
   timestamp: number,
   shouldContinue?: () => boolean,
 ): Promise<ImageBitmap | null> {
+  const fileTime = timestamp + state.origin
   try {
-    await ensureSampleForTimestamp(state, timestamp, shouldContinue)
+    await ensureSampleForTimestamp(state, fileTime, shouldContinue)
     if (shouldContinue && !shouldContinue()) return null
     return renderCurrentSampleToBitmap(state)
   } catch (error) {
     if (error === ACTIVE_PREVIEW_CANCELLED) return null
-    const recovered = await recoverAndPrime(state, timestamp, error)
+    const recovered = await recoverAndPrime(state, fileTime, error)
     if (!recovered) {
       return null
     }
@@ -521,7 +528,7 @@ async function sparsePreseekWithState(
     // sparse path seeks/decodes directly to the requested presentation sample.
     // Sink calls are independent, so another generation may decode concurrently;
     // only the shared canvas draw is serialized below.
-    sample = await state.sink.getSample(timestamp)
+    sample = await state.sink.getSample(timestamp + state.origin)
     if (!sample || !shouldContinue()) return null
     const previousDraw = state.drawLock ?? Promise.resolve()
     const draw = previousDraw.then(() =>
@@ -593,7 +600,9 @@ async function batchPreseek(
     try {
       // samplesAtTimestamps uses an optimized pipeline that shares decoder
       // state across the batch — each packet decoded at most once.
-      const iterator = state.sink.samplesAtTimestamps(timestamps)
+      const iterator = state.sink.samplesAtTimestamps(
+        timestamps.map((timestamp) => timestamp + state.origin),
+      )
       let i = 0
       try {
         for await (const sample of iterator) {

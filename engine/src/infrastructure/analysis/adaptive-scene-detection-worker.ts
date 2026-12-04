@@ -2,6 +2,7 @@ import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import { ensureProResDecoderRegistered } from '@/infrastructure/browser/register-prores-decoder'
 import {
   classifyAdaptiveSceneCuts,
@@ -108,6 +109,8 @@ async function decodeFrameScores(
   sink: SceneCanvasSink,
   request: AdaptiveSceneAnalyzeRequest,
   active: ActiveAnalysis,
+  /** The file timestamp of source time 0: cuts are reported in source time. */
+  origin: number,
 ): Promise<DecodeState> {
   const state: DecodeState = {
     scores: [],
@@ -120,8 +123,9 @@ async function decodeFrameScores(
   for await (const wrapped of sink.canvases()) {
     if (active.aborted) break
 
-    appendFrameScore(state, readFrameFeatures(wrapped), wrapped.timestamp)
-    const percent = analysisPercent(wrapped.timestamp, request.duration)
+    const time = wrapped.timestamp - origin
+    appendFrameScore(state, readFrameFeatures(wrapped), time)
+    const percent = analysisPercent(time, request.duration)
     if (percent !== state.lastReportedPercent || state.decodedFrames <= 2) {
       reportAnalysisProgress(request, state, percent)
     }
@@ -158,7 +162,12 @@ async function analyze(
       width: 96,
       poolSize: 1,
     }) as unknown as SceneCanvasSink
-    const { scores, decodedFrames } = await decodeFrameScores(sink, request, active)
+    const { scores, decodedFrames } = await decodeFrameScores(
+      sink,
+      request,
+      active,
+      await getMediaTimeOrigin(input),
+    )
 
     if (active.aborted) {
       post({ type: 'aborted', requestId: request.requestId })

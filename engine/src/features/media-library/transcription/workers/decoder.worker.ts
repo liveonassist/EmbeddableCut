@@ -1,4 +1,5 @@
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } from 'mediabunny'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import { Chunker } from '../lib/chunker'
 import { downmixToMono, resampleTo16kHz } from '../lib/resampler'
 import type { MainThreadMessage, PCMChunk } from '../types'
@@ -74,7 +75,11 @@ async function run(file: File): Promise<void> {
     throw new Error('No audio track found in file')
   }
 
-  const duration = await audioTrack.computeDuration()
+  // Words are timed from the source's zero: sound that starts after it is
+  // preceded by that much silence, so captions land on the timeline's clock.
+  const origin = await getMediaTimeOrigin(input)
+  const duration = (await audioTrack.computeDuration()) - origin
+  const lead = Math.max(0, (await audioTrack.getFirstTimestamp()) - origin)
   const decoderConfig = await audioTrack.getDecoderConfig()
   if (!decoderConfig) {
     input.dispose()
@@ -93,6 +98,7 @@ async function run(file: File): Promise<void> {
     }
     port.postMessage(chunk, [chunk.samples.buffer])
   }, duration)
+  chunker.push(new Float32Array(Math.round(lead * 16_000)))
 
   const decoder = new AudioDecoder({
     output(audioData: AudioData) {
@@ -187,7 +193,7 @@ async function run(file: File): Promise<void> {
       decoder.decode(packet.toEncodedAudioChunk())
 
       if (duration > 0) {
-        const progress = Math.min(packet.timestamp / duration, 1)
+        const progress = Math.min(Math.max(0, packet.timestamp - origin) / duration, 1)
         const pct = Math.floor(progress * 100)
         if (pct > lastDecodePct) {
           lastDecodePct = pct

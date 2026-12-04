@@ -48,6 +48,12 @@ describe('isNonNativeAudioContainer', () => {
     expect(isNonNativeAudioContainer('', 'UPPERCASE.MKV')).toBe(true)
   })
 
+  it('flags MPEG-TS by mime type or file extension', () => {
+    expect(isNonNativeAudioContainer('video/mp2t', undefined)).toBe(true)
+    expect(isNonNativeAudioContainer(undefined, 'camera/00001.MTS')).toBe(true)
+    expect(isNonNativeAudioContainer(undefined, 'broadcast.m2ts')).toBe(true)
+  })
+
   it('does not flag natively demuxable containers', () => {
     expect(isNonNativeAudioContainer(undefined, undefined)).toBe(false)
     expect(isNonNativeAudioContainer('video/mp4', 'clip.mp4')).toBe(false)

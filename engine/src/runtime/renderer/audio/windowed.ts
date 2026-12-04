@@ -15,6 +15,7 @@ import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import type { AudioProcessingConfig, AudioSegment, DecodedAudio } from './types'
 import { decodeAudioFromSource, decodeAudioRangeFromSink } from './decode'
 import { applyAnimatedVolume, applyVolume, dbToGain, resample } from './dsp'
@@ -166,7 +167,9 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
   type Session = {
     input: InstanceType<typeof mb.Input>
     sink: InstanceType<typeof mb.AudioSampleSink>
+    /** In source time; `origin` is where it starts in the file's. */
     duration: number
+    origin: number
   }
   const sessions = new Map<string, Promise<Session>>()
 
@@ -182,10 +185,12 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
       try {
         const track = await input.getPrimaryAudioTrack()
         if (!track) throw new Error('No audio track found')
+        const origin = await getMediaTimeOrigin(input)
         return {
           input,
           sink: new mb.AudioSampleSink(track),
-          duration: await input.computeDuration(),
+          duration: (await input.computeDuration()) - origin,
+          origin,
         }
       } catch (error) {
         input.dispose()
@@ -203,8 +208,8 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
         return await decodeAudioRangeFromSink(
           session.sink,
           segment.itemId,
-          Math.max(0, startTime),
-          Math.min(session.duration, endTime),
+          Math.max(0, startTime) + session.origin,
+          Math.min(session.duration, endTime) + session.origin,
         )
       } catch (error) {
         log.warn('Persistent audio decoder failed; retrying with isolated decoder', {

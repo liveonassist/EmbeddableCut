@@ -21,6 +21,8 @@ export interface TrackDecodability {
 
 export interface MediaDecodability {
   mediaId: string
+  /** The container's MIME type (`video/MP2T`, `video/mp4`, ...); null where it couldn't be read. */
+  container: string | null
   /** Null where the source has no such track. */
   video: TrackDecodability | null
   audio: TrackDecodability | null
@@ -44,16 +46,22 @@ export async function probeDecodability(
         source: createMediabunnyInputSource(mb, url, { read: { purpose: 'export' } }),
       })
       try {
-        const [video, audio] = await Promise.all([
+        const [format, video, audio] = await Promise.all([
+          input.getFormat(),
           input.getPrimaryVideoTrack(),
           input.getPrimaryAudioTrack(),
         ])
         const of = async (track: typeof video | typeof audio) =>
           track ? { codec: track.codec ?? null, decodable: await track.canDecode() } : null
-        return { mediaId, video: await of(video), audio: await of(audio) }
+        return {
+          mediaId,
+          container: format.mimeType,
+          video: await of(video),
+          audio: await of(audio),
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        return { mediaId, video: null, audio: null, error: message }
+        return { mediaId, container: null, video: null, audio: null, error: message }
       } finally {
         input.dispose()
       }

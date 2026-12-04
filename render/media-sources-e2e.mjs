@@ -374,22 +374,34 @@ check('a variable-frame-rate source shows the frame each instant holds', async (
 })
 
 check('streams that start after zero keep their picture and sound together', async () => {
-  // An MP4 offset as a cut leaves it, and MPEG-TS, which starts near 1.4 s.
+  // An MP4 whose edit list delays it, as a cut leaves it: black until its first
+  // frame, as the browser plays it.
   const offset = await source('offset', { after: ['-output_ts_offset', '0.5'] })
-  const ts = await source('ts', { ext: 'ts' })
-  for (const [name, file, mimeType] of [
-    ['offset', offset, 'video/mp4'],
-    ['ts', ts, 'video/mp2t'],
+  const offsetTimes = await frameTimes(offset)
+  const delayed = [{ from: 0, frames: 120, start: -offsetTimes[0] }]
+  const late = await render('start-offset', [clip('c', { frames: 120 })], {
+    src: [offset, { seconds: 4 + offsetTimes[0], mimeType: 'video/mp4' }],
+  })
+  assert.equal(late.code, 0, late.stderr)
+  await assertFrames(late.out, delayed, offsetTimes)
+  await assertBeeps(late.out, delayed)
+
+  // MPEG-TS, whose clock starts wherever its muxer's stood (1.4 s from ffmpeg,
+  // an hour in here): it starts at its first frame.
+  for (const [name, after] of [
+    ['ts', []],
+    ['ts-hour', ['-output_ts_offset', '3600']],
   ]) {
+    const file = await source(name, { ext: 'ts', after })
     const times = await frameTimes(file)
-    const clips = [{ from: 0, frames: 120, start: -times[0] }]
+    assert.ok(times[0] > 1, `${name} starts at ${times[0]} s`)
+    const clips = [{ from: 0, frames: 120, start: 0 }]
     const run = await render(`start-${name}`, [clip('c', { frames: 120 })], {
-      src: [file, { seconds: 4 + times[0], mimeType }],
+      src: [file, { seconds: 4, mimeType: 'video/mp2t' }],
     })
     assert.equal(run.code, 0, run.stderr)
-    // The engine reads a source at its own timestamps: black until its first frame.
     await assertFrames(run.out, clips, times)
-    await assertBeeps(run.out, [{ from: 0, frames: 120, start: -times[0] }])
+    await assertBeeps(run.out, clips)
   }
 })
 
@@ -447,9 +459,10 @@ check('a source the browser cannot decode is converted, frame for frame', async 
   ]) {
     const file = await source(name, options)
     const times = await frameTimes(file)
-    const clips = [{ from: 0, frames: 90, start: -times[0] }]
+    // Each starts at its first frame: MPEG-TS stays MPEG-TS through the conversion.
+    const clips = [{ from: 0, frames: 90, start: 0 }]
     const run = await render(`convert-${name}`, [clip('c', { frames: 90 })], {
-      src: [file, { seconds: 4 + times[0], mimeType, codec }],
+      src: [file, { seconds: 4, mimeType, codec }],
     })
     assert.equal(run.code, 0, run.stderr)
     const decodable = !run.warnings.includes('MEDIA_CONVERTED')

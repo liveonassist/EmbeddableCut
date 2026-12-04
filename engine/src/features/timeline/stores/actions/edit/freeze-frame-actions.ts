@@ -1,4 +1,5 @@
 import type { ImageItem } from '@/types/timeline'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import { useItemsStore } from '../../items-store'
 import { useTransitionsStore } from '../../transitions-store'
 import { useTimelineSettingsStore } from '../../timeline-settings-store'
@@ -87,7 +88,7 @@ export async function insertFreezeFrame(itemId: string, playheadFrame: number): 
       fit: 'fill',
     })
 
-    const wrapped = await sink.getCanvas(timestampSeconds)
+    const wrapped = await sink.getCanvas(timestampSeconds + (await getMediaTimeOrigin(input)))
     if (!wrapped) {
       ;(sink as unknown as { dispose?: () => void }).dispose?.()
       input.dispose()

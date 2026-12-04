@@ -7,6 +7,7 @@
  */
 
 import { ensureProResDecoderRegistered } from '@/infrastructure/browser/register-prores-decoder'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import { getMimeType } from './validation'
 
 interface ThumbnailOptions {
@@ -53,9 +54,10 @@ async function generateVideoThumbnail(file: File, options: ThumbnailOptions = {}
     const width = dw > dh ? opts.maxSize : Math.floor((opts.maxSize * dw) / dh)
     const height = dh > dw ? opts.maxSize : Math.floor((opts.maxSize * dh) / dw)
 
-    // Get timestamp, clamped to valid range
-    const duration = await input.computeDuration()
-    const timestamp = Math.max(0, Math.min(opts.timestamp, duration - 0.1))
+    // Get timestamp in source time, clamped to valid range
+    const origin = await getMediaTimeOrigin(input)
+    const duration = (await input.computeDuration()) - origin
+    const timestamp = Math.max(0, Math.min(opts.timestamp, duration - 0.1)) + origin
 
     // ProRes decodes through the registered @mediabunny/prores decoder like any other
     // codec, so CanvasSink handles it directly.

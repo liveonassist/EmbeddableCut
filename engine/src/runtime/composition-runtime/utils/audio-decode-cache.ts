@@ -20,6 +20,7 @@ import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import {
   getObjectUrlBlob,
   getObjectUrlSourceMetadata,
@@ -419,7 +420,9 @@ async function decodeAudioWindow(
         throw new Error(`No audio track found for media ${mediaId}`)
       }
 
-      const safeStartTime = Math.max(0, startTime)
+      // The window is asked for and answered in source time; the sink reads file time.
+      const origin = await getMediaTimeOrigin(input)
+      const safeStartTime = Math.max(0, startTime) + origin
       const targetCoverageEndTime = safeStartTime + Math.max(0.5, durationSeconds)
       // Use AudioSampleSink here as well as in the proven full-decode path.
       // AudioBufferSink can fail for custom codecs even after their decoder is
@@ -536,7 +539,7 @@ async function decodeAudioWindow(
       )
       return {
         buffer,
-        startTime: sliceStartTime,
+        startTime: sliceStartTime - origin,
         isComplete: false,
       }
     } finally {

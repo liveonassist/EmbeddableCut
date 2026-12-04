@@ -8,6 +8,7 @@ import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import { ensureAc3DecoderRegistered, isAc3AudioCodec } from '@/shared/utils/ac3-decoder'
 import type { DecodedAudio } from './types'
 
@@ -182,7 +183,8 @@ async function decodeAudioWithMediabunny(params: {
   try {
     const audioTrack = await input.getPrimaryAudioTrack()
     if (!audioTrack) throw new Error('No audio track found')
-    const duration = await input.computeDuration()
+    const origin = await getMediaTimeOrigin(input)
+    const duration = (await input.computeDuration()) - origin
     const actualStartTime = params.startTime ?? 0
     const actualEndTime = params.endTime ?? duration
     log.debug('Extracting audio range', {
@@ -194,8 +196,8 @@ async function decodeAudioWithMediabunny(params: {
     return await decodeAudioRangeFromSink(
       new mb.AudioSampleSink(audioTrack),
       params.itemId,
-      actualStartTime,
-      actualEndTime,
+      actualStartTime + origin,
+      actualEndTime + origin,
     )
   } finally {
     input.dispose()

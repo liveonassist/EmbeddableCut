@@ -13,6 +13,7 @@ import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import { ensureProResDecoderRegistered } from '@/infrastructure/browser/register-prores-decoder'
 import { createLogger } from '@/shared/logging/logger'
 import { getAdaptiveStreamStart } from '@/shared/utils/keyframe-index-registry'
@@ -48,13 +49,16 @@ interface MediabunnySample {
 }
 
 interface MediabunnyInput {
+  getFormat(): Promise<{ mimeType: string }>
   getPrimaryVideoTrack(): Promise<MediabunnyVideoTrack | null>
+  getPrimaryAudioTrack(): Promise<{ getFirstTimestamp(): Promise<number> } | null>
   computeDuration(): Promise<number>
   dispose(): void
 }
 
 interface MediabunnyVideoTrack {
   duration: number
+  getFirstTimestamp(): Promise<number>
   displayWidth: number
   displayHeight: number
   canDecode?: () => Promise<boolean>
@@ -105,6 +109,11 @@ export class VideoFrameExtractor {
   private input: MediabunnyInput | null = null
   private videoTrack: MediabunnyVideoTrack | null = null
   private duration: number = 0
+  /**
+   * The file timestamp of source time 0 (`getMediaTimeOrigin`). Callers speak
+   * source time; the sink and every sample held here speak file time.
+   */
+  private timeOrigin = 0
   private ready: boolean = false
   /**
    * Whether the decoded source can carry alpha (resolved once during init).
@@ -195,8 +204,8 @@ export class VideoFrameExtractor {
         this.canBeTransparent = await this.videoTrack.canBeTransparent().catch(() => false)
       }
 
-      // Get duration
-      this.duration = await this.input!.computeDuration()
+      this.timeOrigin = await getMediaTimeOrigin(this.input!)
+      this.duration = (await this.input!.computeDuration()) - this.timeOrigin
 
       this.sink = new mb.VideoSampleSink(
         this.videoTrack as unknown as ConstructorParameters<typeof mb.VideoSampleSink>[0],
@@ -248,7 +257,7 @@ export class VideoFrameExtractor {
     }
 
     const maxTime = Math.max(0, this.duration - 0.001)
-    const clampedTime = Math.max(0, Math.min(timestamp, maxTime))
+    const clampedTime = Math.max(0, Math.min(timestamp, maxTime)) + this.timeOrigin
     let lastError: unknown = this.sampleLoopError
 
     try {
@@ -304,7 +313,7 @@ export class VideoFrameExtractor {
     return {
       success: true,
       capturedFrame: await this.captureCurrentOrientedFrame(),
-      capturedSourceTime: this.currentSample?.timestamp ?? null,
+      capturedSourceTime: this.currentSample ? this.currentSample.timestamp - this.timeOrigin : null,
     }
   }
 
@@ -315,9 +324,9 @@ export class VideoFrameExtractor {
   ): Promise<CaptureFrameResult> {
     const duration = this.duration
     const clampedTime =
-      duration > 0
+      (duration > 0
         ? Math.max(0, Math.min(timestamp, duration - VideoFrameExtractor.TIMESTAMP_EPSILON))
-        : Math.max(0, timestamp)
+        : Math.max(0, timestamp)) + this.timeOrigin
 
     this.sampleLoopError = null
     this.lastFailureKind = 'none'
@@ -334,14 +343,14 @@ export class VideoFrameExtractor {
         return {
           success: frame !== null,
           frame,
-          sourceTime: this.currentSample.timestamp,
+          sourceTime: this.currentSample.timestamp - this.timeOrigin,
           rotation: this.currentSample.rotation ?? 0,
         }
       }
       return {
         success: true,
         frame: await this.captureCurrentOrientedFrame(),
-        sourceTime: this.currentSample.timestamp,
+        sourceTime: this.currentSample.timestamp - this.timeOrigin,
       }
     } catch (error) {
       if (error === DRAW_CANCELLED) {
@@ -464,10 +473,16 @@ export class VideoFrameExtractor {
     this.closeStreamState()
     if (!this.sink) return
 
-    // Use keyframe index for precise backtrack; fall back to fixed 1.0s
-    const adaptiveStart = getAdaptiveStreamStart(this.src, startTimestamp)
+    // Use keyframe index for precise backtrack; fall back to fixed 1.0s.
+    // The index holds source times.
+    const adaptiveStart = getAdaptiveStreamStart(this.src, startTimestamp - this.timeOrigin)
     const streamStart =
-      adaptiveStart ?? Math.max(0, startTimestamp - VideoFrameExtractor.STREAM_BACKTRACK_SECONDS)
+      adaptiveStart !== null
+        ? adaptiveStart + this.timeOrigin
+        : Math.max(
+            this.timeOrigin,
+            startTimestamp - VideoFrameExtractor.STREAM_BACKTRACK_SECONDS,
+          )
     if (reason === 'recover') {
       log.debug('Restarting mediabunny sample stream', {
         itemId: this.itemId,
@@ -710,7 +725,8 @@ export class VideoFrameExtractor {
 
     let decoded = 0
     try {
-      for await (const sample of this.sink.samplesAtTimestamps(timestamps)) {
+      const fileTimes = timestamps.map((timestamp) => timestamp + this.timeOrigin)
+      for await (const sample of this.sink.samplesAtTimestamps(fileTimes)) {
         if (!sample) continue
         try {
           if (typeof sample.draw === 'function') {

@@ -382,6 +382,8 @@ async function conformUndecodableMedia(page, media, { serveFile, dir, cache }) {
           video: pictureUnseen ? 'encode' : conformTrack(verdict.video),
           audio: conformTrack(verdict.audio),
         }
+    // MPEG-TS stays MPEG-TS, whose time counts from its first frame, as the source's does.
+    plan.container = /^video\/mp2t$/i.test(verdict.container ?? '') ? 'mpegts' : 'mp4'
     if (plan.video === 'encode' || plan.audio === 'encode') plans.set(verdict.mediaId, plan)
   }
   if (plans.size === 0) return { media, converted: [] }
@@ -396,7 +398,7 @@ async function conformUndecodableMedia(page, media, { serveFile, dir, cache }) {
     const input = pageUrlOf(entry)
     const key = `${entry.mediaId}\n${input}`
     if (!cache.has(key)) {
-      const out = path.join(dir, `${cache.size}.mp4`)
+      const out = path.join(dir, `${cache.size}.${plan.container === 'mpegts' ? 'ts' : 'mp4'}`)
       const converting = conformMedia({ input, out, ...plan }).then(() => out)
       converting.catch(() => cache.delete(key))
       cache.set(key, converting)
@@ -410,13 +412,14 @@ async function conformUndecodableMedia(page, media, { serveFile, dir, cache }) {
       })
     }
     const { remote: _remote, ...metadata } = entry.metadata
+    const mimeType = plan.container === 'mpegts' ? 'video/mp2t' : 'video/mp4'
     replaced.push({
       mediaId: entry.mediaId,
-      url: serveFile(file, 'video/mp4'),
+      url: serveFile(file, mimeType),
       metadata: {
         ...metadata,
         storageType: 'memory',
-        mimeType: 'video/mp4',
+        mimeType,
         ...(plan.video === 'encode' ? { codec: 'avc1.640033' } : {}),
         ...(plan.audio === 'encode' ? { audioCodec: 'aac' } : {}),
       },

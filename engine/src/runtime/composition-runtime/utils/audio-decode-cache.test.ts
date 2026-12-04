@@ -75,6 +75,9 @@ const mediabunnyMocks = vi.hoisted(() => {
       void sourceConfig
       stats.inputConstructed += 1
     }
+    async getFormat() {
+      return { mimeType: 'audio/mp4' }
+    }
     async getPrimaryAudioTrack() {
       return { id: 'track-1' }
     }

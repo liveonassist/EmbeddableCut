@@ -10,6 +10,7 @@ import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import type { ObjectUrlSourceMetadata } from '@/infrastructure/browser/object-url-registry'
 import { ensureProResDecoderRegistered } from '@/infrastructure/browser/register-prores-decoder'
 import { fitFilmstripFrameSize } from '../utils/fit-filmstrip-frame-size'
@@ -221,6 +222,8 @@ async function extractAndSave(request: ExtractRequest, state: { aborted: boolean
       fit: 'fill',
       poolSize: 4, // Reduced for 1fps extraction
     })
+    // Frames are asked for in source time; the sink reads file time.
+    const origin = await getMediaTimeOrigin(input)
     const canvasIterable: AsyncIterable<{ canvas: OffscreenCanvas | HTMLCanvasElement } | null> =
       sink.canvasesAtTimestamps(timestampGenerator())
 
@@ -234,7 +237,7 @@ async function extractAndSave(request: ExtractRequest, state: { aborted: boolean
     async function* timestampGenerator(): AsyncGenerator<number> {
       for (const frame of framesToExtract) {
         if (state.aborted) return
-        yield frame.timestamp
+        yield frame.timestamp + origin
       }
     }
 

@@ -23,6 +23,7 @@ import {
 } from '@/infrastructure/remote-media/remote-fetch'
 import { isVideoMimeType } from '@/shared/utils/media-mime'
 import { MEDIA_INPUT_FORMAT_OPTIONS } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 
 const logger = createLogger('MediaProcessorWorker')
 const KEYFRAME_EXTRACTION_TIMEOUT_MS = 8_000
@@ -32,6 +33,7 @@ const THUMBNAIL_TIMEOUT_MS = 12_000
 
 // Type definitions for mediabunny module
 interface MediabunnyVideoTrack {
+  getFirstTimestamp(): Promise<number>
   displayWidth: number
   displayHeight: number
   codec: string
@@ -42,6 +44,7 @@ interface MediabunnyVideoTrack {
 }
 
 interface MediabunnyAudioTrack {
+  getFirstTimestamp(): Promise<number>
   channels?: number
   sampleRate?: number
   codec?: string
@@ -50,6 +53,7 @@ interface MediabunnyAudioTrack {
 
 interface MediabunnyInput {
   computeDuration(): Promise<number>
+  getFormat(): Promise<{ mimeType: string }>
   getPrimaryVideoTrack(): Promise<MediabunnyVideoTrack | null>
   getPrimaryAudioTrack(): Promise<MediabunnyAudioTrack | null>
   dispose(): void
@@ -384,9 +388,11 @@ async function extractVideoMetadata(
     // track, and concurrent iteration would share one packet-read cursor and
     // interleave reads — yielding a wrong FPS or corrupted keyframe index.
     const { fps, metrics: frameRateMetrics } = await probeVideoFrameRate(videoTrack)
+    // Duration and keyframes are kept in source time, from the source's own zero.
+    const origin = await getMediaTimeOrigin(input)
     const keyframeTimestamps = options.fastMetadata
       ? undefined
-      : await extractKeyframeTimestamps(mb, videoTrack)
+      : (await extractKeyframeTimestamps(mb, videoTrack))?.map((timestamp) => timestamp - origin)
 
     const audioCodec = audioTrack?.codec
     const audioCodecSupported = isAudioCodecSupported(audioCodec)
@@ -412,7 +418,7 @@ async function extractVideoMetadata(
 
     return {
       type: 'video',
-      duration: duration || 0,
+      duration: Math.max(0, (duration || 0) - origin),
       width: videoTrack.displayWidth || DEFAULT_PROJECT_WIDTH,
       height: videoTrack.displayHeight || DEFAULT_PROJECT_HEIGHT,
       fps,
@@ -448,9 +454,10 @@ async function extractAudioMetadata(file: ProbeFile): Promise<AudioMetadata> {
       input.getPrimaryAudioTrack(),
     ])
 
+    const origin = await getMediaTimeOrigin(input)
     return {
       type: 'audio',
-      duration: duration || 0,
+      duration: Math.max(0, (duration || 0) - origin),
       codec: audioTrack?.codec,
       channels: audioTrack?.channels,
       sampleRate: audioTrack?.sampleRate,
@@ -544,8 +551,9 @@ async function generateVideoThumbnail(
     const height = dh > dw ? maxSize : Math.floor((maxSize * dh) / dw)
 
     // Clamp timestamp to valid range
-    const duration = await input.computeDuration()
-    const clampedTimestamp = Math.max(0, Math.min(timestamp, duration - 0.1))
+    const origin = await getMediaTimeOrigin(input)
+    const duration = (await input.computeDuration()) - origin
+    const clampedTimestamp = Math.max(0, Math.min(timestamp, duration - 0.1)) + origin
 
     // ProRes decodes through the registered @mediabunny/prores decoder (getMediabunny
     // registers it), so CanvasSink handles it directly like any other codec.

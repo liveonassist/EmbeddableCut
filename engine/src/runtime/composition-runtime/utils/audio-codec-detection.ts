@@ -56,6 +56,9 @@ export function needsCustomAudioDecoder(audioCodec: string | undefined): boolean
  */
 const MATROSKA_MIME_PATTERN = /x-matroska/i
 const MATROSKA_EXTENSION_PATTERN = /\.mk[av]$/i
+/** MPEG-TS, which no browser's media element plays. */
+const MPEG_TS_MIME_PATTERN = /^video\/mp2t\b/i
+const MPEG_TS_EXTENSION_PATTERN = /\.(ts|mts|m2ts)$/i
 
 export function isNonNativeAudioContainer(
   mimeType: string | undefined,
@@ -63,6 +66,8 @@ export function isNonNativeAudioContainer(
 ): boolean {
   if (mimeType && MATROSKA_MIME_PATTERN.test(mimeType)) return true
   if (fileName && MATROSKA_EXTENSION_PATTERN.test(fileName.trim())) return true
+  if (mimeType && MPEG_TS_MIME_PATTERN.test(mimeType)) return true
+  if (fileName && MPEG_TS_EXTENSION_PATTERN.test(fileName.trim())) return true
   // EmbeddableCut: an HLS playlist is a container only some browsers play (not Firefox).
   if (mimeType && isHlsMimeType(mimeType) && !hasNativeHlsPlayback()) return true
   return false

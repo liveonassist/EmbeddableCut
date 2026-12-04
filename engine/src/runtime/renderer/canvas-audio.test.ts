@@ -20,6 +20,10 @@ vi.mock('mediabunny', () => {
       this.source = params.source
     }
 
+    async getFormat() {
+      return { mimeType: 'audio/mp4' }
+    }
+
     async getPrimaryAudioTrack() {
       return { src: this.source.url, isDisposed: () => this.disposed }
     }

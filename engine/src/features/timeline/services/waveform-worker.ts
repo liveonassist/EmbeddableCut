@@ -10,6 +10,7 @@ import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import type { ObjectUrlSourceMetadata } from '@/infrastructure/browser/object-url-registry'
 import { ensureAc3DecoderRegistered, isAc3AudioCodec } from '@/shared/utils/ac3-decoder'
 
@@ -142,7 +143,9 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
     const trackSampleRate = audioTrack.sampleRate || 0
     const fallbackSampleRate = trackSampleRate > 0 ? trackSampleRate : 48000
     const channels = audioTrack.numberOfChannels || 1
-    const duration = await audioTrack.computeDuration()
+    // Peaks are laid out in source time; the sink reads file time.
+    const origin = await getMediaTimeOrigin(input)
+    const duration = (await audioTrack.computeDuration()) - origin
     const decodeStartTime = Math.max(
       0,
       Math.min(duration, Number.isFinite(startTimeSec) ? (startTimeSec as number) : 0),
@@ -205,7 +208,7 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
     }
 
     // Process samples
-    for await (const sample of sink.samples(decodeStartTime, decodeEndTime)) {
+    for await (const sample of sink.samples(decodeStartTime + origin, decodeEndTime + origin)) {
       try {
         if (state.aborted) {
           throw new Error('Aborted')
@@ -227,8 +230,9 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
           sampleData.duration && sampleData.duration > 0
             ? sampleData.duration
             : frameCount / sampleRate
+        // Frames before zero (AAC's priming) fall outside the range below.
         const sampleTimestampSec = Number.isFinite(sampleData.timestamp)
-          ? Math.max(0, sampleData.timestamp as number)
+          ? (sampleData.timestamp as number) - origin
           : processedEndTimeSec
         const channelsToCopy = stereo ? Math.min(2, channelCount) : channelCount
         const channelData: Float32Array[] = []

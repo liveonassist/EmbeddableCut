@@ -30,7 +30,7 @@ async function conformedPixelFormat(input) {
   return /1[0-6](le|be)?$/.test(stdout.trim()) ? 'yuv420p10le' : 'yuv420p'
 }
 
-function conformArgs({ input, out, video, audio, pixelFormat }) {
+function conformArgs({ input, out, video, audio, pixelFormat, container }) {
   const videoArgs = {
     none: ['-vn'],
     copy: ['-map', '0:v:0?', '-c:v', 'copy'],
@@ -49,7 +49,8 @@ function conformArgs({ input, out, video, audio, pixelFormat }) {
     ...['-v', 'error', '-y', '-i', input, ...videoArgs, ...audioArgs],
     // The render reads the source at its own timestamps, frame for frame.
     ...['-copyts', '-fps_mode', 'passthrough'],
-    ...['-movflags', '+faststart', '-f', 'mp4', out],
+    ...(container === 'mpegts' ? ['-f', 'mpegts'] : ['-movflags', '+faststart', '-f', 'mp4']),
+    out,
   ]
 }
 
@@ -57,17 +58,21 @@ function conformArgs({ input, out, video, audio, pixelFormat }) {
  * Writes `input` (a path or URL) to `out` as an MP4 the page decodes: each of
  * `video` and `audio` is `'none'` (the source has no such track), `'copy'`
  * (the page decodes it) or `'encode'` (to H.264 or AAC, where the source has
- * one). A track to copy that MP4 can't hold is encoded instead.
+ * one). A track to copy that the container can't hold is encoded instead.
+ *
+ * `container` `'mpegts'` writes MPEG-TS instead, for an MPEG-TS source: its
+ * time counts from its first frame, wherever its timestamps start, and kept
+ * in MP4 those timestamps would count from zero.
  *
  * @throws {Error} with `code` `MEDIA_UNDECODABLE` when ffmpeg can't convert it.
  */
-export async function conformMedia({ input, out, video, audio }) {
+export async function conformMedia({ input, out, video, audio, container = 'mp4' }) {
   try {
     let pixelFormat = null
     const run = async (tracks) => {
       if (tracks.video === 'encode') pixelFormat ??= await conformedPixelFormat(input)
       await endingWithProcess(
-        execFileAsync('ffmpeg', conformArgs({ input, out, pixelFormat, ...tracks }), {
+        execFileAsync('ffmpeg', conformArgs({ input, out, pixelFormat, container, ...tracks }), {
           timeout: CONFORM_TIMEOUT_MS,
           maxBuffer: 1024 * 1024,
         }),
@@ -77,7 +82,7 @@ export async function conformMedia({ input, out, video, audio }) {
       await run({ video, audio })
     } catch (error) {
       if (video !== 'copy' && audio !== 'copy') throw error
-      // MP4 can't hold every codec the page decodes.
+      // The container can't hold every codec the page decodes.
       await run({
         video: video === 'copy' ? 'encode' : video,
         audio: audio === 'copy' ? 'encode' : audio,

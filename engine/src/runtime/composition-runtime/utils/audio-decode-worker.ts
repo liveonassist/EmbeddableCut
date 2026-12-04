@@ -14,6 +14,7 @@ import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
+import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import { writeDecodedPreviewAudioToRoot } from '@/infrastructure/storage/workspace-fs/decoded-preview-audio'
 import { createLogger } from '@/shared/logging/logger'
 import { ensureAc3DecoderRegistered, isAc3AudioCodec } from '@/shared/utils/ac3-decoder'
@@ -253,7 +254,9 @@ async function decodeWindow(
       await ensureAc3DecoderRegistered()
     }
 
-    const safeStartTime = Math.max(0, startTime)
+    // The window is asked for and answered in source time; the sink reads file time.
+    const origin = await getMediaTimeOrigin(input)
+    const safeStartTime = Math.max(0, startTime) + origin
     const targetCoverageEndTime = safeStartTime + Math.max(0.5, durationSeconds)
     const sink = new mb.AudioSampleSink(audioTrack)
 
@@ -362,7 +365,7 @@ async function decodeWindow(
     const response: AudioDecodeWindowResponse = {
       type: 'window',
       requestId,
-      startTime: sliceStartTime,
+      startTime: sliceStartTime - origin,
       frames: ds.frames,
       sampleRate: ds.sampleRate,
       left: ds.left.buffer as ArrayBuffer,
