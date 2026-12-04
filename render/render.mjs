@@ -40,6 +40,7 @@ const EXIT = Object.freeze({
   crashed: 4,
   timedOut: 5,
   /** 128 + the signal's number, as a shell reports a process the signal ended. */
+  hungUp: 129,
   interrupted: 130,
   terminated: 143,
 })
@@ -106,7 +107,7 @@ Behaviour:
 
 Exit codes:
   0 rendered   1 the render failed   2 bad arguments or input   3 no usable GPU
-  4 Chrome crashed, twice   5 timed out   130 SIGINT, 143 SIGTERM (CANCELLED)
+  4 Chrome crashed, twice   5 timed out   129 SIGHUP, 130 SIGINT, 143 SIGTERM (CANCELLED)
 `
 
 /** Arguments that aren't the render job's own. */
@@ -279,6 +280,10 @@ async function renderOnce({
     ...chromeLaunchTarget(),
     headless: !args.head,
     args: chromeLaunchArgs(),
+    // The CLI's own handlers stop the render and clean up; Playwright's exited first on SIGINT.
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
   })
   let abandoned = false
   onBrowser(browser)
@@ -510,6 +515,7 @@ async function main(argv) {
   for (const [signal, exitCode] of [
     ['SIGTERM', EXIT.terminated],
     ['SIGINT', EXIT.interrupted],
+    ['SIGHUP', EXIT.hungUp],
   ]) {
     process.once(signal, () =>
       stop(new RenderCliError(exitCode, 'CANCELLED', `Cancelled by ${signal}`)),
