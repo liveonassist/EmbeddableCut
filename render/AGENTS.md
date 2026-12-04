@@ -29,6 +29,7 @@ just render image                                # the container image (render/D
 
 ## Conventions
 
+- **Format from the repo root:** `npx oxfmt --config .oxfmtrc.json render/<file>`. `render/` has no Vite config, so `vp fmt` here formats with oxfmt's defaults (semicolons, double quotes).
 - **Google Chrome, not Chromium:** export needs its H.264 and AAC encoders. Playwright uses the `chrome` channel unless `EMBEDDABLECUT_CHROME_PATH` names an executable; the dev shell sets it on x86_64 Linux. `EMBEDDABLECUT_CHROME_ARGS` adds launch flags, `EMBEDDABLECUT_CHROME_ARGS_REPLACE` replaces them.
 - **The Firefox suite drives stock Firefox over WebDriver BiDi** (`lib/firefox-bidi.mjs`), not Playwright's patched build, so it tests the browser users run: `EMBEDDABLECUT_FIREFOX_PATH`, set by the dev shell on Linux, else `firefox` on the PATH. It forces `dom.webgpu.enabled`, which release Firefox sets only on Windows and Apple Silicon. Services stay on Chrome.
 - **The `firefox` launcher is often a wrapper script**: `launchFirefox` starts it in its own process group and kills the group, or the browser outlives it and keeps the profile locked.
