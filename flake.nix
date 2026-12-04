@@ -3,12 +3,17 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Flutter and the Android SDK follow their own pin, as NoFlex's do, so
+    # bumping them never rebuilds the web packages, and the unfree Android
+    # license stays out of the package set those are built from.
+    nixpkgs-flutter.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
   outputs = {
     self,
     nixpkgs,
+    nixpkgs-flutter,
     flake-utils,
   }:
     flake-utils.lib.eachSystem ["x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin"] (
@@ -181,6 +186,72 @@
           ++ lib.optional (chrome != null) chrome
           ++ lib.optional (firefox != null) firefox;
 
+        # ---- Flutter + Android: the Flutter SDK in flutter/ ----------------
+        # NoFlex's setup, at NoFlex's pin, so the two repos share a store.
+        pkgsFlutter = import nixpkgs-flutter {
+          inherit system;
+          config = {
+            allowUnfree = true;
+            android_sdk.accept_license = true;
+          };
+        };
+        flutter = pkgsFlutter.flutter347;
+        jdk = pkgsFlutter.jdk17;
+
+        # Keep in step with flutter/: AGP can't install anything into the
+        # read-only store, so every compileSdk and the NDK a plugin asks for
+        # must be composed here.
+        androidBuildTools = "36.0.0";
+        androidSdk =
+          ((pkgsFlutter.androidenv.override {licenseAccepted = true;}).composeAndroidPackages {
+            buildToolsVersions = [androidBuildTools "35.0.0"];
+            cmakeVersions = ["3.22.1"];
+            platformVersions = ["36" "35" "34"];
+            abiVersions = ["x86_64" "arm64-v8a"];
+            # Google publishes no emulator for arm64 Linux.
+            includeEmulator = !(pkgsFlutter.stdenv.hostPlatform.isLinux && pkgsFlutter.stdenv.hostPlatform.isAarch64);
+            includeSystemImages = true;
+            systemImageTypes = ["google_apis_playstore"];
+            includeNDK = true;
+            ndkVersions = ["28.2.13676358"];
+          }).androidsdk;
+
+        flutterBasePkgs = with pkgsFlutter;
+          [
+            flutter
+            git
+            unzip
+            pkg-config
+          ]
+          # path_provider asks this for the documents folder on Linux.
+          ++ lib.optional stdenv.hostPlatform.isLinux xdg-user-dirs;
+
+        flutterEnv = {
+          # The wrapper only sets this when unset, and a stale value makes it
+          # write a broken `flutter.sdk` into android/local.properties.
+          FLUTTER_ROOT = "${flutter}";
+        };
+
+        androidEnv = let
+          root = "${androidSdk}/libexec/android-sdk";
+        in {
+          ANDROID_HOME = root;
+          ANDROID_SDK_ROOT = root;
+          JAVA_HOME = "${jdk.home}";
+          # Gradle's bundled aapt2 is a glibc ELF that won't run on NixOS.
+          GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${root}/build-tools/${androidBuildTools}/aapt2";
+        };
+
+        flutterPkgs = flutterBasePkgs ++ [jdk androidSdk];
+
+        flutterShellHook = ''
+          # Keep AVDs with the repo so they don't collide on a shared ~/.android/avd.
+          export ANDROID_AVD_HOME="$(git rev-parse --git-common-dir | xargs dirname | xargs realpath)/.cache/android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "  - 🦋 Flutter:  ${flutter.version}''${ANDROID_HOME:+, Android SDK at $ANDROID_HOME}"
+          echo ""
+        '';
+
         shellHook = ''
           echo "🎬 EmbeddableCut development environment loaded!"
           echo ""
@@ -206,15 +277,34 @@
           name = "embeddablecut-render";
         };
 
-        devShells.default = pkgs.mkShell ({
-            packages = taskPkgs ++ webPkgs ++ renderPkgs;
-            inherit shellHook;
-            # Playwright drives the Chrome above, never one it downloads.
-            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
-          }
-          // chromeEnv
-          // firefoxEnv
-          // webkitEnv);
+        devShells = let
+          # Playwright drives the Chrome above, never one it downloads.
+          webEnv = {PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";} // chromeEnv // firefoxEnv // webkitEnv;
+        in {
+          # Everything: what a plain `nix develop` lands in.
+          default = pkgs.mkShell ({
+              packages = taskPkgs ++ webPkgs ++ renderPkgs ++ flutterPkgs;
+              shellHook = shellHook + flutterShellHook;
+            }
+            // webEnv
+            // flutterEnv
+            // androidEnv);
+
+          # The web packages, without the Flutter and Android downloads.
+          no-flutter = pkgs.mkShell ({
+              packages = taskPkgs ++ webPkgs ++ renderPkgs;
+              inherit shellHook;
+            }
+            // webEnv);
+
+          # What the Flutter SDK's analysis and tests need: Node to build the
+          # editor page it bundles, and no Android.
+          flutter-check = pkgsFlutter.mkShell ({
+              packages = taskPkgs ++ webPkgs ++ flutterBasePkgs;
+              shellHook = flutterShellHook;
+            }
+            // flutterEnv);
+        };
 
         checks = {
           inherit web render;
