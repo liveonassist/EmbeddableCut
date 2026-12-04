@@ -40,6 +40,9 @@ function layeredSourceAliasPlugin(): Plugin {
 // `vp build --mode lib` builds the library hosts import (`mountEditor`, ...),
 // with the editor's stylesheet inside it.
 const libraryBuild = process.argv.includes('lib')
+// `vp build --mode native` builds the page a native shell (the Flutter SDK)
+// loads into its web view, on its own so the shell bundles nothing else.
+const nativeBuild = process.argv.includes('native')
 
 export default defineConfig({
   lint: {
@@ -127,14 +130,24 @@ export default defineConfig({
           fileName: 'embeddablecut',
         },
       }
-    : {
-        target: 'esnext',
-        outDir: 'dist/embed',
-        sourcemap: true,
-        rollupOptions: {
-          input: { embed: fileURLToPath(new URL('./embed.html', import.meta.url)) },
+    : nativeBuild
+      ? {
+          target: 'esnext',
+          outDir: 'dist/native',
+          // Bundled into apps: maps would double the download for nobody.
+          sourcemap: false,
+          rollupOptions: {
+            input: { native: fileURLToPath(new URL('./native.html', import.meta.url)) },
+          },
+        }
+      : {
+          target: 'esnext',
+          outDir: 'dist/embed',
+          sourcemap: true,
+          rollupOptions: {
+            input: { embed: fileURLToPath(new URL('./embed.html', import.meta.url)) },
+          },
         },
-      },
   server: {
     headers: {
       'Cross-Origin-Embedder-Policy': 'require-corp',

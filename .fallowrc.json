@@ -7,6 +7,8 @@
     "ui/src/main.ts",
     "ui/src/bootstrap.ts",
     "ui/src/embed/frame-entry.ts",
+    // The page native shells load.
+    "ui/src/native/native-entry.ts",
     // The engine's public schema surface, and the SDK over the engine.
     "engine/src/schema/index.ts",
     "sdk/src/index.ts",

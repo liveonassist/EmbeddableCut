@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>EmbeddableCut</title>
+    <style>
+      html,
+      body,
+      #preview {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        /* The shell's gestures are its own: no rubber-banding, no callouts. */
+        overscroll-behavior: none;
+        /* Nothing here scrolls: every touch is the gizmo's, as a mouse's is
+           on the web, rather than a pan the browser takes over. */
+        touch-action: none;
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="preview"></div>
+    <script type="module" src="/src/native/native-entry.ts"></script>
+  </body>
+</html>
