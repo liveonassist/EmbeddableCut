@@ -17,6 +17,11 @@ import {
 } from '@embeddablecut/engine/schema/index'
 import { editProject } from '@embeddablecut/engine/headless/edit'
 import { EffectsPipeline } from '@embeddablecut/engine/infrastructure/gpu-effects/effects-pipeline'
+import {
+  gpuReadbackActive,
+  setGpuReadbackPolicy,
+  type GpuReadbackPolicy,
+} from '@embeddablecut/engine/infrastructure/gpu-shared/gpu-readback'
 import { editOperationNames } from '@embeddablecut/engine/headless/edit-ops'
 import {
   createProjectForHeadless,
@@ -33,6 +38,13 @@ import { SDK_VERSION } from '../version'
 
 const log = createLogger('Headless')
 const extensions = new ExtensionHost()
+
+// Nothing here draws a GPU canvas without waiting for its read, so the renderer
+// may read back where a WebGPU canvas can't be drawn: headless Chrome, and
+// Chrome on NVIDIA under Linux. `?gpuReadback=always` forces it, for its tests.
+const READBACK_POLICIES: readonly GpuReadbackPolicy[] = ['never', 'fallback', 'always']
+const requestedReadback = new URLSearchParams(location.search).get('gpuReadback')
+setGpuReadbackPolicy(READBACK_POLICIES.find((policy) => policy === requestedReadback) ?? 'fallback')
 
 /**
  * Imports extension modules and installs what each exports by default: one
@@ -111,13 +123,15 @@ function describe() {
 
 /**
  * The WebGPU device effects and transitions render with, as the engine judges
- * it: none where its output can't reach a 2D canvas, which renders them black.
+ * it, and how its output reaches the frame: drawn from a WebGPU `canvas`, or
+ * read back through a buffer (`readback`).
  */
 async function gpu() {
   const device = await EffectsPipeline.requestCachedDevice()
   if (!device) return { available: false as const }
   const { vendor, architecture, description } = device.adapterInfo
-  return { available: true as const, vendor, architecture, description }
+  const output = gpuReadbackActive() ? ('readback' as const) : ('canvas' as const)
+  return { available: true as const, vendor, architecture, description, output }
 }
 
 interface EmbeddableCutHeadlessApi {

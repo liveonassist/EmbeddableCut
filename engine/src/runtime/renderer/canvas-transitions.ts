@@ -14,6 +14,7 @@ import '@/shared/timeline/transitions'
 import { transitionRegistry } from '@/shared/timeline/transitions/registry'
 import { createLogger } from '@/shared/logging/logger'
 import type { TransitionPipeline } from '@/infrastructure/gpu-transitions'
+import { drawGpuOutput } from '@/infrastructure/gpu-shared/gpu-readback'
 
 const log = createLogger('CanvasTransitions')
 
@@ -489,14 +490,14 @@ export function resolveTransitionRenderPath(
   return 'cut'
 }
 
-export function renderTransition(
+export async function renderTransition(
   ctx: OffscreenCanvasRenderingContext2D,
   activeTransition: ActiveTransition,
   leftCanvas: OffscreenCanvas,
   rightCanvas: OffscreenCanvas,
   canvas: TransitionCanvasSettings,
   gpuTransitionPipeline?: TransitionPipeline | null,
-): void {
+): Promise<void> {
   const { transition, progress } = activeTransition
   const presentation = transition.presentation
   const direction = transition.direction
@@ -514,21 +515,26 @@ export function renderTransition(
   const renderer = transitionRegistry.getRenderer(presentation)
 
   // GPU-accelerated path: use TransitionPipeline when available
-  if (renderer?.gpuTransitionId && gpuTransitionPipeline?.has(renderer.gpuTransitionId)) {
-    const result = gpuTransitionPipeline.render(
-      renderer.gpuTransitionId,
-      leftCanvas,
-      rightCanvas,
-      progress,
-      canvas.width,
-      canvas.height,
-      direction as string,
-      transition.properties,
+  // EmbeddableCut: with readback the draw waits for the read, holding the
+  // pipeline's single output canvas; without, it's drawn in the same step.
+  const gpuTransitionId = renderer?.gpuTransitionId
+  if (gpuTransitionId && gpuTransitionPipeline?.has(gpuTransitionId)) {
+    const drawn = await drawGpuOutput(
+      gpuTransitionPipeline,
+      () =>
+        gpuTransitionPipeline.render(
+          gpuTransitionId,
+          leftCanvas,
+          rightCanvas,
+          progress,
+          canvas.width,
+          canvas.height,
+          direction as string,
+          transition.properties,
+        ),
+      (result) => ctx.drawImage(result, 0, 0),
     )
-    if (result) {
-      ctx.drawImage(result, 0, 0)
-      return
-    }
+    if (drawn) return
   }
 
   if (renderer?.renderCanvas) {

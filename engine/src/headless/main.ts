@@ -505,7 +505,8 @@ function effectiveFileName(requested: string | undefined, settings: ClientExport
 
 /**
  * The renderer's own verdict: the effects pipeline's device, which it refuses
- * where GPU output can't reach a 2D canvas. Not memoised here: the pipeline
+ * where GPU output can reach a 2D canvas neither directly nor by readback, as
+ * the host allows it. Not memoised here: the pipeline
  * caches a good device, and a `false` from before the GPU process is up mustn't
  * stick.
  */
@@ -547,7 +548,7 @@ async function assertGpuForComposition(
     throw new Error(
       'This project uses GPU effects but WebGPU is unavailable in this environment, ' +
         'so effects cannot render. It needs Chrome with --enable-unsafe-webgpu and a ' +
-        'WebGPU canvas that a 2D canvas can draw, which headless Chrome lacks.',
+        'WebGPU adapter.',
     )
   }
   const warning: HeadlessRenderWarning = {

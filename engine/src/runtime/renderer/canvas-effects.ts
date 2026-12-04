@@ -12,6 +12,11 @@ import type { EffectsPipeline, GpuEffectInstance } from '@/infrastructure/gpu-ef
 import { applyMasks, type MaskCanvasSettings } from './canvas-masks'
 import type { CanvasPool } from './canvas-pool'
 import { resolveAnimatedColorEffects } from '@/runtime/renderer/deps/keyframes-contract'
+import {
+  drawGpuOutput,
+  gpuReadbackActive,
+  readGpuCanvas,
+} from '@/infrastructure/gpu-shared/gpu-readback'
 
 const log = createLogger('CanvasEffects')
 
@@ -67,7 +72,12 @@ export async function renderEffectsFromMaskedSource(
     if (gpuInstances.length > 0) {
       try {
         const result = gpuPipeline.applyEffectsToCanvas(effectSource, gpuInstances)
-        if (result) return { source: result, poolCanvases }
+        if (result) {
+          // EmbeddableCut: a read-back canvas holds its pixels once read.
+          const read = readGpuCanvas(result)
+          if (read) await read
+          return { source: result, poolCanvases }
+        }
       } catch (error) {
         log.warn('GPU effects zero-copy path failed, skipping', error)
       }
@@ -85,6 +95,8 @@ export async function renderEffectsFromMaskedSource(
     gpuPipeline,
   )
   poolCanvases.push(effectCanvas)
+  const read = deferredGpuCanvas && readGpuCanvas(deferredGpuCanvas)
+  if (read) await read
 
   return {
     source: deferredGpuCanvas ?? effectCanvas,
@@ -301,6 +313,26 @@ async function applyAllEffectsAsync(
   canvas: EffectCanvasSettings,
   gpuPipeline?: EffectsPipeline | null,
 ): Promise<OffscreenCanvas | null> {
+  // EmbeddableCut: outside a batch the result is drawn straight back, which
+  // with readback has to wait for the read.
+  if (gpuPipeline && !gpuPipeline.isBatching() && gpuReadbackActive()) {
+    ctx.drawImage(sourceCanvas, 0, 0)
+    const gpuInstances = getGpuEffectInstances(effects, frame / canvas.fps)
+    if (gpuInstances.length === 0) return null
+    try {
+      await drawGpuOutput(
+        gpuPipeline,
+        () => gpuPipeline.applyEffectsToCanvas(ctx.canvas as OffscreenCanvas, gpuInstances),
+        (result) => {
+          ctx.clearRect(0, 0, canvas.width, canvas.height)
+          ctx.drawImage(result, 0, 0)
+        },
+      )
+    } catch (error) {
+      log.warn('GPU effects readback failed, skipping', error)
+    }
+    return null
+  }
   // Both preview and export use the zero-copy canvas→GPU→canvas path.
   return applyAllEffects(ctx, sourceCanvas, effects, frame, canvas, gpuPipeline)
 }

@@ -7,6 +7,12 @@ import { drawFullscreenCanvasPass } from '@/infrastructure/gpu-shared/fullscreen
 import { FULLSCREEN_QUAD_WGSL } from '@/infrastructure/gpu-shared/fullscreen-quad'
 import { COMMON_WGSL } from './common'
 import { gpuCanvasReachesCanvas2d } from './canvas-readback'
+import {
+  configureGpuCanvas,
+  gpuReadbackPolicy,
+  gpuReadbackWorks,
+  setReadbackDevice,
+} from '@/infrastructure/gpu-shared/gpu-readback'
 import type {
   EffectDataTexturePayload,
   EffectDataTextureSpec,
@@ -321,10 +327,16 @@ export class EffectsPipeline {
         const adapter = await navigator.gpu.requestAdapter()
         if (!adapter) return null
         const device = await adapter.requestDevice()
-        if (!(await gpuCanvasReachesCanvas2d(device))) {
-          getLogger().warn('WebGPU output does not reach 2D canvases here; using Canvas2D')
-          device.destroy()
-          return null
+        // EmbeddableCut: where a WebGPU canvas drawn into a 2D one comes out
+        // blank, read the output back through a buffer if the host allows it.
+        const policy = gpuReadbackPolicy()
+        if (policy === 'always' || !(await gpuCanvasReachesCanvas2d(device))) {
+          if (policy === 'never' || !(await gpuReadbackWorks(device))) {
+            getLogger().warn('WebGPU output does not reach 2D canvases here; using Canvas2D')
+            device.destroy()
+            return null
+          }
+          setReadbackDevice(device)
         }
         EffectsPipeline._cachedDevice = device
         device.lost.then(() => {
@@ -901,10 +913,11 @@ export class EffectsPipeline {
 
   configureCanvas(canvas: HTMLCanvasElement | OffscreenCanvas): GPUCanvasContext | null {
     try {
-      const ctx = canvas.getContext('webgpu') as GPUCanvasContext | null
-      if (!ctx) return null
-      ctx.configure({ device: this.device, format: this.format, alphaMode: 'premultiplied' })
-      return ctx
+      return configureGpuCanvas(canvas, {
+        device: this.device,
+        format: this.format,
+        alphaMode: 'premultiplied',
+      })
     } catch {
       return null
     }

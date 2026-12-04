@@ -77,7 +77,7 @@ export async function renderTransitionToCanvas(
     trackMasks,
   )
   try {
-    renderTransition(
+    await renderTransition(
       ctx,
       activeTransition,
       participants.leftFinalCanvas,

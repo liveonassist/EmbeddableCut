@@ -2,6 +2,7 @@ import { createLogger } from '@/shared/logging/logger'
 import { TRANSITION_COMMON_WGSL } from './common'
 import type { GpuTransitionDefinition } from './types'
 import { GPU_TRANSITION_REGISTRY, getGpuTransition } from './registry'
+import { configureGpuCanvas } from '@/infrastructure/gpu-shared/gpu-readback'
 
 const log = createLogger('TransitionPipeline')
 
@@ -411,9 +412,12 @@ export class TransitionPipeline {
       this.outputCanvas.height !== height
     ) {
       this.outputCanvas = new OffscreenCanvas(width, height)
-      const ctx = this.outputCanvas.getContext('webgpu') as GPUCanvasContext | null
+      const ctx = configureGpuCanvas(this.outputCanvas, {
+        device: this.device,
+        format: this.format,
+        alphaMode: 'premultiplied',
+      })
       if (!ctx) return null
-      ctx.configure({ device: this.device, format: this.format, alphaMode: 'premultiplied' })
       this.outputCtx = ctx
     }
     if (!this.outputCtx) return null

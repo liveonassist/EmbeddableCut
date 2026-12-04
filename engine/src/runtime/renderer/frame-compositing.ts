@@ -4,6 +4,7 @@ import { getCompositeOperation } from '@/types/blend-mode-css'
 import { doesMaskAffectTrack } from '@/shared/utils/mask-scope'
 import { hasCornerPin, type FrameRenderTask } from '@/runtime/renderer/deps/composition-runtime-contract'
 import { DEFAULT_LAYER_PARAMS, type CompositeLayer } from '@/infrastructure/gpu-compositor'
+import { readGpuCanvas } from '@/infrastructure/gpu-shared/gpu-readback'
 import { applyMasks, type MaskCanvasSettings, type PreparedMask } from './canvas-masks'
 import type { ActiveTransition } from './canvas-transitions'
 import type { CanvasPool } from './canvas-pool'
@@ -557,6 +558,9 @@ export async function compositeFrameResults(deps: FrameCompositingDeps): Promise
 
       if (compositedToGpuCanvas) {
         await itemRenderContext.gpuPipeline?.waitForSubmittedWork()
+        // EmbeddableCut: a read-back canvas holds its pixels once read.
+        const read = readGpuCanvas(gpuCompositeOutput.canvas)
+        if (read) await read
         finalCompositeSource = gpuCompositeOutput.canvas
       } else {
         await drawCompositeFallbackLoop({
