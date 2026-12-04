@@ -191,6 +191,16 @@ const CASES = [
     expect: [[MIDDLE, mixOf([255, 0, 0], [0, 0, 255])]],
   },
   {
+    // The transition takes its clips premultiplied.
+    name: 'GPU transition from a half-transparent clip',
+    project: project({
+      items: [image('left', 'half-red', 'v1', 0), image('right', 'blue', 'v1', CUT)],
+      transitions: [fade('fade', 'v1', 'left', 'right')],
+    }),
+    frame: CUT,
+    expect: [[MIDDLE, mixOf([128, 0, 0], [0, 0, 255])]],
+  },
+  {
     name: 'GPU transition between clips with GPU effects',
     project: project({
       items: [
@@ -406,7 +416,9 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
 
     // The export loop batches GPU work across items and frames; its frames
     // reach the encoder as the frame grab's do.
-    const exported = CASES[3]
+    const exported = CASES.find(
+      (testCase) => testCase.name === 'GPU transition between clips with GPU effects',
+    )
     const file = path.join(tempDir, `${label.replace(/\W+/g, '-')}.webm`)
     fs.writeFileSync(file, await renderVideo(page, { project: exported.project, media }))
     const [[point, expected]] = exported.expect

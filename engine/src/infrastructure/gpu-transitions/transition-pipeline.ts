@@ -2,7 +2,7 @@ import { createLogger } from '@/shared/logging/logger'
 import { TRANSITION_COMMON_WGSL } from './common'
 import type { GpuTransitionDefinition } from './types'
 import { GPU_TRANSITION_REGISTRY, getGpuTransition } from './registry'
-import { configureGpuCanvas } from '@/infrastructure/gpu-shared/gpu-readback'
+import { configureGpuCanvas, copyImageToTexture } from '@/infrastructure/gpu-shared/gpu-readback'
 
 const log = createLogger('TransitionPipeline')
 
@@ -321,13 +321,15 @@ export class TransitionPipeline {
     this.ensureTextures(width, height)
     if (!this.leftTexture || !this.rightTexture) return false
 
-    this.device.queue.copyExternalImageToTexture(
-      { source: leftCanvas, flipY: false },
+    copyImageToTexture(
+      this.device,
+      leftCanvas,
       { texture: this.leftTexture, premultipliedAlpha: true },
       { width, height },
     )
-    this.device.queue.copyExternalImageToTexture(
-      { source: rightCanvas, flipY: false },
+    copyImageToTexture(
+      this.device,
+      rightCanvas,
       { texture: this.rightTexture, premultipliedAlpha: true },
       { width, height },
     )

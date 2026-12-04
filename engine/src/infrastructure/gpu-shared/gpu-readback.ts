@@ -41,6 +41,11 @@ export function setReadbackDevice(device: GPUDevice): void {
   })
 }
 
+/** Whether `device` reads back, and so uploads through `copyImageToTexture`'s bytes. */
+export function readsBack(device: GPUDevice): boolean {
+  return device === readbackDevice
+}
+
 /** Whether GPU canvases are read back, so a caller must await `readGpuCanvas` before drawing one. */
 export function gpuReadbackActive(): boolean {
   return readbackDevice !== null
@@ -144,6 +149,143 @@ export async function gpuReadbackWorks(device: GPUDevice): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/** What `copyImageToTexture` takes: `copyExternalImageToTexture`'s sources. */
+export type CopyableImage = GPUCopyExternalImageSource
+
+/**
+ * `device.queue.copyExternalImageToTexture`, except on a device that reads
+ * back. Copying a canvas or frame there needs an image the GPU process shares
+ * between 2D raster and WebGPU, which a GPU process with neither GL nor
+ * hardware Vulkan (a container on SwiftShader) can't create: the device is
+ * lost. So the pixels come up the way readback takes them down, as bytes, and
+ * a pass writes them into `texture` in its own format.
+ */
+export function copyImageToTexture(
+  device: GPUDevice,
+  source: CopyableImage,
+  destination: { texture: GPUTexture; premultipliedAlpha?: boolean },
+  size: { width: number; height: number },
+): void {
+  if (device !== readbackDevice) {
+    device.queue.copyExternalImageToTexture({ source, flipY: false }, destination, size)
+    return
+  }
+  uploaderFor(device).upload(source, destination, size)
+}
+
+const UPLOAD_SHADER = /* wgsl */ `
+override premultiply: bool = false;
+@group(0) @binding(0) var source: texture_2d<f32>;
+
+@vertex fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+  let corners = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(corners[index], 0.0, 1.0);
+}
+
+@fragment fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let color = textureLoad(source, vec2i(position.xy), 0);
+  if (premultiply) {
+    return vec4f(color.rgb * color.a, color.a);
+  }
+  return color;
+}
+`
+
+/** Uploads through a 2D canvas's bytes and a staging texture; one per device. */
+class CpuUploader {
+  private readonly canvas = new OffscreenCanvas(1, 1)
+  private readonly context = this.canvas.getContext('2d', { willReadFrequently: true })!
+  private staging: GPUTexture | null = null
+  private readonly pipelines = new Map<string, GPURenderPipeline>()
+
+  constructor(private readonly device: GPUDevice) {}
+
+  upload(
+    source: CopyableImage,
+    destination: { texture: GPUTexture; premultipliedAlpha?: boolean },
+    { width, height }: { width: number; height: number },
+  ): void {
+    if (width < 1 || height < 1) return
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width
+      this.canvas.height = height
+    } else {
+      this.context.clearRect(0, 0, width, height)
+    }
+    // copyExternalImageToTexture copies the source's top-left `size`, unscaled.
+    this.context.drawImage(source as CanvasImageSource, 0, 0)
+    const pixels = this.context.getImageData(0, 0, width, height).data
+
+    if (!this.staging || this.staging.width < width || this.staging.height < height) {
+      this.staging?.destroy()
+      this.staging = this.device.createTexture({
+        label: 'cpu-upload-staging',
+        size: [
+          Math.max(width, this.staging?.width ?? 0),
+          Math.max(height, this.staging?.height ?? 0),
+        ],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      })
+    }
+    this.device.queue.writeTexture(
+      { texture: this.staging },
+      pixels,
+      { bytesPerRow: width * 4, rowsPerImage: height },
+      [width, height],
+    )
+
+    const { texture, premultipliedAlpha = false } = destination
+    const pipeline = this.pipelineFor(texture.format, premultipliedAlpha)
+    const encoder = this.device.createCommandEncoder({ label: 'cpu-upload' })
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: texture.createView(), loadOp: 'load', storeOp: 'store' }],
+    })
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(
+      0,
+      this.device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: this.staging.createView() }],
+      }),
+    )
+    pass.setScissorRect(0, 0, Math.min(width, texture.width), Math.min(height, texture.height))
+    pass.draw(3)
+    pass.end()
+    this.device.queue.submit([encoder.finish()])
+  }
+
+  private pipelineFor(format: GPUTextureFormat, premultiply: boolean): GPURenderPipeline {
+    const key = `${format}:${premultiply}`
+    let pipeline = this.pipelines.get(key)
+    if (!pipeline) {
+      const module = this.device.createShaderModule({ label: 'cpu-upload', code: UPLOAD_SHADER })
+      pipeline = this.device.createRenderPipeline({
+        label: 'cpu-upload',
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vertexMain' },
+        fragment: {
+          module,
+          entryPoint: 'fragmentMain',
+          targets: [{ format }],
+          constants: { premultiply: premultiply ? 1 : 0 },
+        },
+        primitive: { topology: 'triangle-list' },
+      })
+      this.pipelines.set(key, pipeline)
+    }
+    return pipeline
+  }
+}
+
+const uploaders = new WeakMap<GPUDevice, CpuUploader>()
+
+function uploaderFor(device: GPUDevice): CpuUploader {
+  let uploader = uploaders.get(device)
+  if (!uploader) uploaders.set(device, (uploader = new CpuUploader(device)))
+  return uploader
 }
 
 const ROW_ALIGNMENT = 256

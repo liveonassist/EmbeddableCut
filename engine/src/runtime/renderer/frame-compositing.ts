@@ -4,7 +4,7 @@ import { getCompositeOperation } from '@/types/blend-mode-css'
 import { doesMaskAffectTrack } from '@/shared/utils/mask-scope'
 import { hasCornerPin, type FrameRenderTask } from '@/runtime/renderer/deps/composition-runtime-contract'
 import { DEFAULT_LAYER_PARAMS, type CompositeLayer } from '@/infrastructure/gpu-compositor'
-import { readGpuCanvas } from '@/infrastructure/gpu-shared/gpu-readback'
+import { copyImageToTexture, readGpuCanvas } from '@/infrastructure/gpu-shared/gpu-readback'
 import { applyMasks, type MaskCanvasSettings, type PreparedMask } from './canvas-masks'
 import type { ActiveTransition } from './canvas-transitions'
 import type { CanvasPool } from './canvas-pool'
@@ -143,11 +143,7 @@ function uploadCompositeLayerTexture(options: {
   if (!result.source) return null
   const acquired = texturePool!.acquire(w, h)
   layerTextures.push(acquired)
-  device.queue.copyExternalImageToTexture(
-    { source: result.source, flipY: false },
-    { texture: acquired },
-    { width: w, height: h },
-  )
+  copyImageToTexture(device, result.source, { texture: acquired }, { width: w, height: h })
   return acquired
 }
 

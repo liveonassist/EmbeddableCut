@@ -18,6 +18,8 @@
  * conversion.
  */
 
+import { copyImageToTexture, readsBack } from '@/infrastructure/gpu-shared/gpu-readback'
+
 type FrameSource = HTMLVideoElement | VideoFrame
 
 export type ExternalImageSource =
@@ -74,6 +76,12 @@ class ExternalImageUploader {
   constructor(private readonly device: GPUDevice) {}
 
   upload(source: ExternalImageSource, texture: GPUTexture, size: CopySize): void {
+    // A device that reads back has no image shared with the GPU process to
+    // copy or import through; it uploads bytes.
+    if (readsBack(this.device)) {
+      copyImageToTexture(this.device, source, { texture }, size)
+      return
+    }
     if (!isFrameSource(source) || this.acceptsFrames()) {
       this.device.queue.copyExternalImageToTexture({ source, flipY: false }, { texture }, size)
       return
@@ -84,6 +92,7 @@ class ExternalImageUploader {
 
   /** Whether this device imports frames as external textures, so a caller can prefer its own import paths. */
   canImportFrames(): boolean {
+    if (readsBack(this.device)) return false
     if (this.importable === null) this.importable = this.probeImport()
     return this.importable && this.importFailures < IMPORT_FAILURE_LIMIT
   }

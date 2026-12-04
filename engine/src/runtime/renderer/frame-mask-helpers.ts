@@ -4,6 +4,7 @@ import type { CanvasPool } from './canvas-pool'
 import type { CanvasSettings } from './canvas-item-renderer'
 import type { GpuPipelineManager } from './gpu-pipeline-manager'
 import { acquireScratchCanvas, releaseScratchCanvas } from './scratch-canvas-pool'
+import { copyImageToTexture } from '@/infrastructure/gpu-shared/gpu-readback'
 
 /** A single rendered render-task output: either a pooled canvas or a GPU texture,
  * plus the pool canvases that must be released afterward. */
@@ -42,13 +43,12 @@ export function renderMasksToGpuTexture(
   applyMasks(maskedCtx, maskSource, masks, maskSettings)
 
   const texture = gpu.texturePool.acquire(canvasSettings.width, canvasSettings.height)
-  gpu
-    .effects!.getDevice()
-    .queue.copyExternalImageToTexture(
-      { source: maskedCanvas, flipY: false },
-      { texture },
-      { width: canvasSettings.width, height: canvasSettings.height },
-    )
+  copyImageToTexture(
+    gpu.effects!.getDevice(),
+    maskedCanvas,
+    { texture },
+    { width: canvasSettings.width, height: canvasSettings.height },
+  )
   releaseScratchCanvas(maskSource)
   releaseScratchCanvas(maskedCanvas)
   return { texture, view: texture.createView() }

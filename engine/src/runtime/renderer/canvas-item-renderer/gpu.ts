@@ -96,6 +96,7 @@ import {
 } from './gpu-shape-support-policy'
 import type { GpuShapePathVertex, GpuShapeUnsupportedReason } from './gpu-shape-support-policy'
 import { getHeldFrameRate } from '@/shared/timeline/clip-frame-rate'
+import { copyImageToTexture } from '@/infrastructure/gpu-shared/gpu-readback'
 
 type GpuParticipantRenderOptions = { clear?: boolean; blend?: boolean }
 
@@ -1650,8 +1651,9 @@ function renderGpuBitmapMaskToTexture(
   }
   const cache = rctx.gpuBitmapMaskTextureCache
   if (!cache) {
-    device.queue.copyExternalImageToTexture(
-      { source: bitmapMask, flipY: false },
+    copyImageToTexture(
+      device,
+      bitmapMask,
       { texture: outputTexture },
       { width: bitmapMask.width, height: bitmapMask.height },
     )
@@ -1689,8 +1691,9 @@ function renderCachedGpuBitmapMaskToTexture(
       GPUTextureUsage.COPY_SRC |
       GPUTextureUsage.RENDER_ATTACHMENT,
   })
-  device.queue.copyExternalImageToTexture(
-    { source: bitmapMask, flipY: false },
+  copyImageToTexture(
+    device,
+    bitmapMask,
     { texture: cachedTexture },
     { width: bitmapMask.width, height: bitmapMask.height },
   )
