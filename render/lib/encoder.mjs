@@ -171,7 +171,14 @@ export function createVideoEncoder({ name, fps, bitrate, file }) {
       return failed
     },
     async write(frame) {
-      if (!child) start(frame)
+      if (!child) {
+        try {
+          start(frame)
+        } catch (error) {
+          failed = error
+          throw error
+        }
+      }
       if (child.exitCode !== null) throw await failure()
       frames++
       if (!child.stdin.write(frame.bytes)) {
