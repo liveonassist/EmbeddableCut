@@ -39,12 +39,12 @@ import { SDK_VERSION } from '../version'
 const log = createLogger('Headless')
 const extensions = new ExtensionHost()
 
-// Nothing here draws a GPU canvas without waiting for its read, so the renderer
-// may read back where a WebGPU canvas can't be drawn: headless Chrome, and
-// Chrome on NVIDIA under Linux. `?gpuReadback=always` forces it, for its tests.
+// The harness always reads GPU output back. Headless Chrome can't draw a WebGPU
+// canvas into a 2D one on any adapter, and finding that out by trying loses
+// WebGPU for the page in a container without a GPU. `?gpuReadback=` overrides it.
 const READBACK_POLICIES: readonly GpuReadbackPolicy[] = ['never', 'fallback', 'always']
 const requestedReadback = new URLSearchParams(location.search).get('gpuReadback')
-setGpuReadbackPolicy(READBACK_POLICIES.find((policy) => policy === requestedReadback) ?? 'fallback')
+setGpuReadbackPolicy(READBACK_POLICIES.find((policy) => policy === requestedReadback) ?? 'always')
 
 /**
  * Imports extension modules and installs what each exports by default: one
