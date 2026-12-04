@@ -15,11 +15,11 @@ Thanks for your interest in EmbeddableCut! This page covers how changes land. Fo
 
 - Architecture changes — anything that bends an invariant in [`engine/AGENTS.md`](engine/AGENTS.md) — need a discussion in the pull request description first.
 
-## Upstream
+## FreeCut
 
-EmbeddableCut is a fork that still merges from its upstream, [FreeCut](https://github.com/walterlow/freecut); [`docs/UPSTREAM.md`](docs/UPSTREAM.md) explains how. A fix to code both share can be offered upstream too, so it reaches both projects.
+EmbeddableCut is a full fork of [FreeCut](https://github.com/walterlow/freecut): nothing merges from it, and any file can change. A FreeCut fix or feature worth having is ported by hand; [`docs/UPSTREAM.md`](docs/UPSTREAM.md) explains how. A fix to code both projects share can be offered to FreeCut too.
 
-When you change a file that came from upstream, keep the change small and don't reformat it, so the next merge stays clean.
+Files that came from FreeCut aren't format-clean. Reformat one only in a commit of its own, so the commits that change behavior stay readable.
 
 ## Licensing
 

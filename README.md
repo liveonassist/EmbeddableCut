@@ -43,7 +43,7 @@ Everything the editor does, the SDK keeps. Projects and media stay local: editin
 
 **⚙️ Engine: TypeScript, no UI framework.** `engine/` holds the editor's state, editing actions, media handling, persistence, effects, transitions, renderer and clock. Hosts bundle it as source.
 
-**🖥️ Editor: Svelte 5.** `ui/` is the editor, ported from upstream's React UI file for file, mountable in any page, in a shadow root or an iframe. `web/` builds it with Vite+ into a static PWA.
+**🖥️ Editor: Svelte 5.** `ui/` is the editor, ported from FreeCut's React UI file for file, mountable in any page, in a shadow root or an iframe. `web/` builds it with Vite+ into a static PWA.
 
 **🎥 Render: headless Chrome.** `render/` drives the engine through Playwright for CLIs and an HTTP service, with a container image for clusters.
 
@@ -56,7 +56,7 @@ Everything the editor does, the SDK keeps. Projects and media stay local: editin
 - **The editor stays whole.** Nothing is removed or simplified to make it embeddable: an embedded editor has the full app's features, editing behavior and render fidelity, and a host trims it only where it chooses.
 - **The engine owns the work.** Editing, playback and rendering live below any UI framework, so a host can drive them with or without the editor on screen.
 - **One engine everywhere.** Preview, browser export and server rendering run the same code, so what an editor sees is what a server renders.
-- **Stay mergeable with upstream.** Every file keeps its path from upstream's tree, so upstream's fixes and features keep flowing in.
+- **A full fork.** EmbeddableCut started from FreeCut and goes its own way: nothing is held back to stay mergeable, and FreeCut's fixes are ported by hand when they're worth having.
 
 ## Getting Started
 
@@ -72,7 +72,7 @@ just            # every other command
 ## Documentation
 
 - [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md): build, run, and test from source.
-- [`docs/UPSTREAM.md`](docs/UPSTREAM.md): how upstream's changes are merged in.
+- [`docs/UPSTREAM.md`](docs/UPSTREAM.md): where FreeCut's files went, and how to port a FreeCut change.
 - [`docs/SCHEMAS.md`](docs/SCHEMAS.md): the versioned formats and their migration policy.
 - [`docs/MEDIA.md`](docs/MEDIA.md): local files and URL media, authentication, caching.
 - [`docs/RENDERING.md`](docs/RENDERING.md): preview, browser export and the render service; extensions on servers; scaling.

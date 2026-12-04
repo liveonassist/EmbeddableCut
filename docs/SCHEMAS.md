@@ -6,14 +6,14 @@ Every format EmbeddableCut persists or exchanges has one owner, an explicit vers
 
 | Format | Version | Owner | Where it lives |
 | --- | --- | --- | --- |
-| Project (`project.json`) | integer, `project.schemaVersion` | Upstream: `engine/src/shared/projects/migrations/` | the workspace, and inside every project document |
+| Project (`project.json`) | integer, `project.schemaVersion` | EmbeddableCut: `engine/src/shared/projects/migrations/` | the workspace, and inside every project document |
 | Project document | integer, `schemaVersion` | EmbeddableCut: `engine/src/schema/project-document.ts` | the SDK's load and save, the render API, other clients |
 | Asset record | integer, versioned with the document | EmbeddableCut: `engine/src/schema/asset.ts` | a project document's `assets` |
-| Edit operation | the render API's `apiVersion` | Upstream: `render/lib/contract.mjs` | the SDK's `apply`, `render/edit.mjs`, the bridge |
+| Edit operation | the render API's `apiVersion` | EmbeddableCut: `render/lib/contract.mjs` | the SDK's `apply`, `render/edit.mjs`, the bridge |
 | Bridge messages | `BRIDGE_VERSION` | EmbeddableCut: `sdk/src/bridge/protocol.ts` | iframe and WebView hosts ([`BRIDGE.md`](BRIDGE.md)) |
-| Workspace layout | `"2.0"` in `.embeddablecut-workspace.json` | Upstream: `engine/src/infrastructure/storage/workspace-fs/` | the workspace folder |
-| Bundle manifest (`.embeddablecut.zip`) | `"1.0"` | Upstream: `engine/src/features/project-bundle/` | project bundles |
-| JSON snapshot | `"1.0"` | Upstream: `engine/src/features/project-bundle/` | the editor's JSON export |
+| Workspace layout | `"2.0"` in `.embeddablecut-workspace.json` | EmbeddableCut: `engine/src/infrastructure/storage/workspace-fs/` | the workspace folder |
+| Bundle manifest (`.embeddablecut.zip`) | `"1.0"` | EmbeddableCut: `engine/src/features/project-bundle/` | project bundles |
+| JSON snapshot | `"1.0"` | EmbeddableCut: `engine/src/features/project-bundle/` | the editor's JSON export |
 
 `SCHEMA_VERSIONS` in `engine/src/schema/versions.ts` lists the current version of each data format in one place.
 
@@ -31,9 +31,9 @@ The project document is the portable format: a project, the asset record for eve
 }
 ```
 
-It carries two versions on purpose. The envelope's `schemaVersion` is EmbeddableCut's; `project.schemaVersion` is upstream's, which moves whenever upstream adds a migration. Keeping them apart means an upstream release never renumbers the envelope, and a change to the envelope never collides with upstream's numbering.
+It carries two versions on purpose. The envelope's `schemaVersion` counts changes to the envelope; `project.schemaVersion` counts changes to the project, the same number a workspace's `project.json` carries. Keeping them apart means a project migration never renumbers the envelope, and a change to the envelope never touches the project's numbering.
 
-The editor's workspace keeps upstream's layout, under EmbeddableCut's file names: `project.json` per project and `metadata.json` per media. A document is assembled from those, and taken apart into them.
+The editor's workspace keeps FreeCut's layout, under EmbeddableCut's file names: `project.json` per project and `metadata.json` per media. A document is assembled from those, and taken apart into them.
 
 JSON Schema for each portable format is generated from the zod schema the engine validates with and committed in [`schemas/`](../schemas), for clients that don't run TypeScript. A test fails when the committed copy drifts; `npx vp test run src/schema -u` in `engine/` regenerates it.
 
@@ -65,21 +65,15 @@ JSON Schema for each portable format is generated from the zod schema the engine
 
 Breaking changes are allowed when they make the format better; pre-1.0 they land without compatibility shims beyond the migration itself. What's never allowed is a change a reader can't detect, or data a migration throws away without saying so.
 
-### Upstream's project schema
+### The project schema
 
-Upstream owns the project schema and its version, so its migrations come in with upstream merges, and EmbeddableCut doesn't add its own project migrations. What EmbeddableCut needs to store goes in the document envelope or in asset records, which it owns, where it can.
+EmbeddableCut forked the project schema from FreeCut's at version 15, and its numbering continues from there. Unlike the formats EmbeddableCut started, it already has data in the wild, in workspaces at every version up to 15, so it changes with a bump and a migration from now on, pre-1.0 included. A project from a FreeCut release after the fork isn't supported: its version 16 and ours mean different things.
 
-EmbeddableCut forks the project schema where a feature can't live anywhere else. Its additions:
-
-- Are optional fields that older projects simply lack: nothing to migrate, and no bump to `project.schemaVersion`, whose numbering stays upstream's.
-- Are marked `EmbeddableCut:` in a comment beside the type and the zod field (`types/timeline.ts`, `features/project-bundle/schemas/project-schema.ts`), so a merge keeps them.
-- Are listed here:
+Fields EmbeddableCut added before the full fork, without a bump, which projects from before them simply lack:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `frameRate` on video items | number, `> 0` | The rate the clip's picture updates at, held on a grid from timeline frame 0 (`shared/timeline/clip-frame-rate.ts`). Unset, or at or above the timeline's fps, plays every frame. |
-
-An editor without a field reads a project that has it, since items pass unknown fields through, but plays it without the feature. Pre-1.0 that's accepted; from the first release a fork field takes a document version bump like any other change.
 
 ## Extensions and other clients
 

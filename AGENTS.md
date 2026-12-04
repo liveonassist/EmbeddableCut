@@ -24,9 +24,9 @@ Each project subdirectory owns an `AGENTS.md` describing its stack, commands, an
 
 ## Layout
 
-- `engine/` — `@embeddablecut/engine`: everything that runs without a UI framework. Its `src/` mirrors upstream's `src/`.
+- `engine/` — `@embeddablecut/engine`: everything that runs without a UI framework. Its `src/` began as FreeCut's `src/`.
 - `sdk/` — `@embeddablecut/sdk`: the public API over the engine, which hosts and the editor UI use alike.
-- `ui/` — `@embeddablecut/ui`: the editor in Svelte 5, mountable in any page, and the app around it. Its `src/` is upstream's React UI ported file for file, at upstream's paths.
+- `ui/` — `@embeddablecut/ui`: the editor in Svelte 5, mountable in any page, and the app around it. Its `src/` began as FreeCut's React UI, ported file for file.
 - `web/` — `@embeddablecut/web`: the editor app's build: the UI's app as a static PWA, plus the headless harness page.
 - `render/` — `@embeddablecut/render`: the headless renderer, driving the harness in Chrome.
 - `schemas/` — generated JSON Schema for the portable formats; [`docs/SCHEMAS.md`](docs/SCHEMAS.md) is the policy.
@@ -35,19 +35,18 @@ Each project subdirectory owns an `AGENTS.md` describing its stack, commands, an
 - `justfile`, `tasks/`, `scripts/tasks/` — the command interface: one `mod` per group, with anything longer than a few lines in a script.
 - `docs/` — contributor docs, linked from `README.md`.
 
-## Upstream
+## FreeCut
 
-- **FreeCut is upstream, and every path keeps its upstream twin.** A file at upstream's `src/<path>` lives at `engine/src/<path>`, or, if it is React UI, is ported to its twin under `ui/src/<path>`; never both. Merges follow the engine's renames, and an upstream change to a React file names the Svelte file to carry it to. Don't move a file within a tree without a reason that outweighs that.
-- Merge upstream with `just upstream merge`; [`docs/UPSTREAM.md`](docs/UPSTREAM.md) is the procedure. Never push to the `upstream` remote; its push URL is disabled.
-- Code that only EmbeddableCut has goes in new files where it can, so upstream's edits to theirs merge cleanly.
-- **The renderer is a fork, not a twin:** `engine/src/runtime/renderer/`, `engine/src/infrastructure/gpu-*/` and `render/`. Change and restructure them as performance and design ask, give nothing up to keep merges easy, and port upstream's renderer changes by hand when they're worth having ([`docs/UPSTREAM.md`](docs/UPSTREAM.md#the-renderer)). The rules above and below hold everywhere else.
-- Never reformat an upstream file wholesale: upstream isn't format-clean, and the noise would conflict with every merge. Format what you write, from inside its package (`cd engine && npx vp fmt src/...`): the repo root has no Vite config, and oxfmt there falls back to its defaults.
+- **EmbeddableCut is a full fork of FreeCut,** which nothing merges from any more. Change, move, rename and restructure any file as performance and design ask; give nothing up to stay close to FreeCut.
+- **Port a FreeCut change by hand** when it's worth having: `just upstream status` lists what FreeCut has done since the fork, and [`docs/UPSTREAM.md`](docs/UPSTREAM.md) is the procedure. Never push to the `upstream` remote; its push URL is disabled.
+- **A module path lives in one tree, never both.** `@/` resolves against `ui/src` first, then `engine/src`, so a file in `ui/src` shadows the engine file at the same path.
+- **Files from FreeCut aren't format-clean.** Format what you write, from inside its package (`cd engine && npx vp fmt src/...`): the repo root has no Vite config, and oxfmt there falls back to its defaults. Formatting a whole file is fine in a commit of its own, never mixed into a change.
 
 ## Domain
 
 - A _project_ holds media references and a root timeline; _compositions_ (pre-comps and sequences) nest timelines inside it. Items reference media by `mediaId`; `src` is a runtime URL and is never persisted for workspace media.
 - **Time is in frames** at the project's fps (`from`, `durationInFrames`, `sourceStart`). Seconds appear only at the edges: media probing, export settings, the render API.
-- **Persisted data is versioned and owned** ([`docs/SCHEMAS.md`](docs/SCHEMAS.md)): older versions migrate, newer ones are refused, unknown fields are errors. Upstream owns the project schema; EmbeddableCut owns the project document around it, and forks the schema with optional fields listed in `docs/SCHEMAS.md`.
+- **Persisted data is versioned and owned** ([`docs/SCHEMAS.md`](docs/SCHEMAS.md)): older versions migrate, newer ones are refused, unknown fields are errors. EmbeddableCut owns every format, the project schema it forked from FreeCut's included.
 - Undo is whole-timeline snapshots per editing context (`timeline-command-store.ts`), not inverse operations. Anything that edits the timeline goes through `execute(...)` in the timeline actions.
 - **Local-first.** Projects and media live in a workspace folder the user picks; nothing is uploaded unless a host wires it up.
 
@@ -64,9 +63,9 @@ The editor's design is the default and the bar. [`docs/DESIGN.md`](docs/DESIGN.m
 - The toolchain comes from the Nix flake — enter it with `nix develop` or `direnv`. Never a system `node`. Need a tool? Add it to `flake.nix`, in the group its shell composes from.
 - `just` is the entry point for common tasks: `just` lists every recipe, `just <group>` one group. A command people run more than once gets a recipe.
 - npm workspaces: one `package-lock.json` at the root. Install with `just web install` (`npm install` at the root); add a dependency to the package that imports it, exact-pinned, never `^` or `~`. A lockfile change also refreshes the flake's `npmDepsHash`: `just check npm-hash`.
-- `onnxruntime-web` (a dev build) and `@lucide/svelte` (0.479.0, its first release and the nearest to upstream's `lucide-react` 0.468.0, so the icons match) are pinned deliberately: never routine-bump either.
+- `onnxruntime-web` (a dev build) and `@lucide/svelte` (0.479.0, its first release and the nearest to FreeCut's `lucide-react` 0.468.0, so the icons match) are pinned deliberately: never routine-bump either.
 - Shell scripts pass `shfmt --indent 2` and `shellcheck`, justfiles `just --fmt`, the flake `alejandra` (`just check tasks`).
-- License is MIT, inherited from upstream. New source files start with an SPDX header (`// SPDX-License-Identifier: MIT`, or the file type's comment equivalent); upstream files stay as upstream has them.
+- License is MIT, inherited from FreeCut. New source files start with an SPDX header (`// SPDX-License-Identifier: MIT`, or the file type's comment equivalent); files from FreeCut needn't gain one.
 - Code from elsewhere goes in a commit of its own, keeps its notice, and names its source and license in the message.
 - Comments explain **why**, not what. Keep them minimal.
 - No back-compat shims for hypothetical changes. Pre-1.0, breaking changes land cleanly.
