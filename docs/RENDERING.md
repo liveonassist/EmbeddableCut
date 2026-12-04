@@ -19,13 +19,21 @@ just render video --workspace ~/Projects --project <id> --out out.mp4  # a proje
 just render frame --workspace ~/Projects --project <id> --at 2
 ```
 
-- **Inputs.** A bundle carries the document and its local media in one store-only ZIP, read in place: nothing is extracted. A document's URL assets are read from their URLs; its local assets come from `--workspace`.
+- **Inputs.** A bundle carries the document and its local media in one store-only ZIP, read in place: nothing is extracted. A document's URL assets are read from their URLs; its local assets come from `--workspace`. `--media-urls urls.json` (`{ "<asset id>": "<url>" }`, or `{ url, expiresAt }`) gives URL assets the URLs signed for this render, for a job that waited past its document's.
+- **Media is checked first.** Every URL asset gets a one-byte range request from the page before rendering; one that fails (expired, refused, gone) fails the job with `MEDIA_UNREACHABLE` rather than rendering it as black frames and silence.
 - **Output.** `--codec`, `--container`, `--resolution`, `--fps`, `--quality`, `--in`, `--out-sec`, `--duration` and `--audio-only` pick it. The page writes the file as it encodes, so it's never whole in memory, into `<out>.partial`, moved to `--out` (its extension following the container used) once whole. A failed render leaves no file.
 - **`--json`** prints JSON lines: `progress` (`phase`, `percent`), `info`, `warning`, then one `result` (`out`, `fileSize`, `durationSeconds`, `effectiveSettings`, `gpu`) or `error` (`code`, `message`).
-- **Exit codes:** `0` rendered, `1` the render failed, `2` bad arguments or input (`MISSING_MEDIA`, `SCHEMA_TOO_NEW`, `EXTENSION_MISSING`, ...), `3` no usable GPU, `4` Chrome crashed twice, `5` past `--timeout` (seconds, 1800 by default).
+- **Exit codes:** `0` rendered, `1` the render failed, `2` bad arguments or input (`MISSING_MEDIA`, `MEDIA_UNREACHABLE`, `SCHEMA_TOO_NEW`, `EXTENSION_MISSING`, ...), `3` no usable GPU, `4` Chrome crashed twice, `5` past `--timeout` (seconds, 1800 by default).
 - **Crashes.** When Chrome or its page crashes, or the page loses its GPU device, the CLI renders again in a fresh Chrome, once, and warns `CHROME_CRASHED`.
 - **`--gpu hardware`** fails with `3` (`GPU_UNAVAILABLE`) unless frames compose on a hardware GPU, so a node whose driver didn't reach the container fails fast instead of rendering several times slower.
 - `--strict` fails on any validation warning, `--allow-missing-media` renders missing media as gaps. `--extension a.js,b.js` installs extensions first. `nix build .#render` wraps each tool as `embeddablecut-<tool>`.
+
+### From the editor to a server
+
+A project the client can't render goes to the server as a file, so nothing holds a connection open while it renders:
+
+- **A bundle**: `await editor.toBundle()` is the document and every local file the timeline uses, in one ZIP (up to 4 GB). Upload it; the job is `--input project.zip`.
+- **A document over uploaded media**: upload what `editor.media.pending()` lists (`editor.media.read(id)` gives each file's bytes), point each asset at its upload with `editor.media.replaceWithUrl(id, { url, key })`, then send `editor.toDocument()`, a few kilobytes ([deferred uploads](MEDIA.md#deferred-uploads)). Media already uploaded isn't sent again, and the backend signs URLs for each job with `--media-urls`.
 
 ### Project documents
 

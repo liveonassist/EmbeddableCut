@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -255,6 +256,33 @@ async function centre(file, index) {
   return [...stdout.subarray(0, 3)]
 }
 
+/** A media host on another origin, as a bucket is: CORS, CORP and ranges. */
+async function startMediaHost(files) {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    res.setHeader('Access-Control-Allow-Headers', 'Range')
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges')
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin')
+    res.setHeader('Accept-Ranges', 'bytes')
+    if (req.method === 'OPTIONS') return res.writeHead(204).end()
+    const file = files[req.url.slice(1)]
+    if (!file) return res.writeHead(404).end()
+    const size = fs.statSync(file).size
+    const match = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '')
+    const start = match ? Number(match[1]) : 0
+    const end = match && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1
+    res.writeHead(match ? 206 : 200, {
+      'Content-Type': 'video/mp4',
+      'Content-Length': end - start + 1,
+      ...(match ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
+    })
+    if (req.method === 'HEAD') return res.end()
+    fs.createReadStream(file, { start, end }).pipe(res)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { base: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }
+}
+
 const resultOf = (run) => run.events.find((event) => event.type === 'result')
 const errorOf = (run) => run.events.find((event) => event.type === 'error')
 const leftovers = (dir) => fs.readdirSync(dir).filter((name) => name.endsWith('.partial'))
@@ -289,6 +317,42 @@ async function main() {
   assert.equal(fromDocument.code, 0, fromDocument.stderr)
   assert.equal(await frames(out('document.mp4')), CUT * 2)
   console.log('PASS  a document renders with media from the workspace')
+
+  // URL assets whose signed URLs expired in the queue: the job brings fresh ones.
+  const host = await startMediaHost({ 'red.mp4': red, 'blue.mp4': blue })
+  try {
+    const expired = { type: 'url', url: 'http://127.0.0.1:9/expired.mp4', expiresAt: 1 }
+    const urlDocument = path.join(root, 'urls.json')
+    fs.writeFileSync(urlDocument, JSON.stringify(document(expired)))
+    const stale = await runCli(['--input', urlDocument, '--out', out('stale.mp4')])
+    assert.equal(stale.code, 2)
+    assert.equal(errorOf(stale).code, 'MEDIA_UNREACHABLE')
+    assert.ok(!fs.existsSync(out('stale.mp4')))
+    const mediaUrls = path.join(root, 'media-urls.json')
+    fs.writeFileSync(
+      mediaUrls,
+      JSON.stringify({ red: `${host.base}/red.mp4`, blue: { url: `${host.base}/blue.mp4` } }),
+    )
+    const fromUrls = await runCli([
+      ...['--input', urlDocument, '--media-urls', mediaUrls],
+      ...['--out', out('urls.mp4')],
+    ])
+    assert.equal(fromUrls.code, 0, fromUrls.stderr)
+    const [r, , b] = await centre(out('urls.mp4'), CUT + 5)
+    assert.ok(b > 200 && r < 60, `frame ${CUT + 5} is blue: ${[r, b]}`)
+    fs.writeFileSync(mediaUrls, JSON.stringify({ green: `${host.base}/red.mp4` }))
+    const unknown = await runCli([
+      ...['--input', urlDocument, '--media-urls', mediaUrls],
+      ...['--out', out('unknown.mp4')],
+    ])
+    assert.equal(unknown.code, 2)
+    assert.equal(errorOf(unknown).code, 'MEDIA_URLS_INVALID')
+  } finally {
+    host.close()
+  }
+  console.log(
+    'PASS  unreachable URL media exits 2; --media-urls renders from URLs signed for the job',
+  )
 
   const partialBundle = path.join(root, 'partial.zip')
   writeBundle(partialBundle, document({ type: 'memory' }), { red })

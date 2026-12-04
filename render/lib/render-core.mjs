@@ -283,6 +283,44 @@ export class MissingMediaError extends Error {
   }
 }
 
+class MediaUnreachableError extends Error {
+  constructor(failures) {
+    super(
+      `URL media the page can't read: ${failures.map((f) => `${f.mediaId} (${f.reason})`).join(', ')}`,
+    )
+    this.name = 'MediaUnreachableError'
+    this.code = 'MEDIA_UNREACHABLE'
+    this.failures = failures
+  }
+}
+
+/**
+ * Reads the first byte of each URL asset from the page, where the render
+ * reads them, as the render would: a URL that expired, is refused or is gone
+ * otherwise renders as black frames and silence, with nothing to say so.
+ */
+async function findUnreachableMedia(page, media) {
+  const remote = media
+    .filter((entry) => entry.metadata?.storageType === 'url')
+    .map((entry) => ({ mediaId: entry.mediaId, url: entry.metadata.remote?.url ?? entry.url }))
+  if (remote.length === 0) return []
+  return page.evaluate(
+    (entries) =>
+      Promise.all(
+        entries.map(async ({ mediaId, url }) => {
+          try {
+            const response = await fetch(url, { headers: { Range: 'bytes=0-0' } })
+            await response.body?.cancel()
+            return response.ok ? null : { mediaId, reason: `HTTP ${response.status}` }
+          } catch (error) {
+            return { mediaId, reason: String(error?.message ?? error) }
+          }
+        }),
+      ).then((results) => results.filter(Boolean)),
+    remote,
+  )
+}
+
 class GpuRequiredError extends HttpError {
   constructor() {
     super(
@@ -347,7 +385,16 @@ export async function renderJob(
     if (!allowMissingMedia) throw new MissingMediaError(job.missing)
   }
   assertGpuForJob(job, await probeGpu(page))
+  const unreachable = await findUnreachableMedia(page, job.media)
+  if (unreachable.length > 0 && !allowMissingMedia) throw new MediaUnreachableError(unreachable)
   const preparationWarnings = []
+  if (unreachable.length > 0) {
+    preparationWarnings.push({
+      code: 'MEDIA_UNREACHABLE',
+      message: new MediaUnreachableError(unreachable).message,
+      details: { media: unreachable },
+    })
+  }
   if (job.missing.length > 0)
     preparationWarnings.push({
       code: 'MISSING_MEDIA',

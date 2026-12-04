@@ -40,6 +40,7 @@ const EXIT = Object.freeze({
 
 const OPTIONS = new Set([
   'input',
+  'media-urls',
   'workspace',
   'project',
   'out',
@@ -73,6 +74,8 @@ const HELP = `Usage:
 Input:
   --input <file>          A project bundle (editor.toBundle()) or document (editor.toDocument())
   --workspace <dir>       An editor workspace folder: its projects, and a document's local media
+  --media-urls <file>     JSON of asset id -> URL (or { url, expiresAt }): fresh URLs for the
+                          input's URL assets, as signed for this render
 
 Output:
   --out <file>            The file; its extension follows the container the render used
@@ -99,6 +102,7 @@ Exit codes:
 /** Arguments that aren't the render job's own. */
 const DRIVER_OPTIONS = [
   'input',
+  'media-urls',
   'workspace',
   'gpu',
   'timeout',
@@ -143,6 +147,40 @@ async function readInput(file) {
     return { document: JSON.parse(await fs.promises.readFile(file, 'utf8')), media: new Map() }
   } catch {
     throw new RenderCliError(EXIT.invalid, 'INPUT_INVALID', `${file} is neither a bundle nor JSON`)
+  }
+}
+
+/**
+ * Points the input's URL assets at the URLs a host signed for this render:
+ * the page reads a URL asset from its record, and has no resolver to renew
+ * one that expired while the job waited.
+ */
+async function applyMediaUrls(document, file) {
+  let urls
+  try {
+    urls = JSON.parse(await fs.promises.readFile(file, 'utf8'))
+  } catch {
+    throw new RenderCliError(EXIT.invalid, 'MEDIA_URLS_INVALID', `${file} isn't a JSON object`)
+  }
+  if (!urls || typeof urls !== 'object' || Array.isArray(urls)) {
+    throw new RenderCliError(EXIT.invalid, 'MEDIA_URLS_INVALID', `${file} isn't a JSON object`)
+  }
+  const assets = new Map((document.assets ?? []).map((asset) => [asset.id, asset]))
+  for (const [id, value] of Object.entries(urls)) {
+    const asset = assets.get(id)
+    if (asset?.source?.type !== 'url') {
+      throw new RenderCliError(
+        EXIT.invalid,
+        'MEDIA_URLS_INVALID',
+        `No URL asset ${id} in the input`,
+      )
+    }
+    const { url, expiresAt } = typeof value === 'string' ? { url: value } : (value ?? {})
+    if (typeof url !== 'string' || !URL.canParse(url)) {
+      throw new RenderCliError(EXIT.invalid, 'MEDIA_URLS_INVALID', `Asset ${id} needs a URL`)
+    }
+    const { expiresAt: _stale, ...source } = asset.source
+    asset.source = { ...source, url, ...(expiresAt === undefined ? {} : { expiresAt }) }
   }
 }
 
@@ -304,6 +342,8 @@ function classify(error) {
   }
   if (error instanceof BundleError)
     return new RenderCliError(EXIT.invalid, error.code, error.message)
+  if (error?.code === 'MEDIA_UNREACHABLE')
+    return new RenderCliError(EXIT.invalid, error.code, error.message)
   if (error?.code === 'MISSING_MEDIA')
     return new RenderCliError(EXIT.invalid, error.code, error.message)
   if (error?.code === 'GPU_REQUIRED')
@@ -366,7 +406,11 @@ async function main(argv) {
     throw new RenderCliError(EXIT.invalid, 'USAGE', '--timeout is seconds, above 0')
 
   const reporter = createReporter(Boolean(args.json))
+  if (args['media-urls'] && !args.input) {
+    throw new RenderCliError(EXIT.invalid, 'USAGE', '--media-urls needs --input')
+  }
   const input = args.input ? await readInput(args.input) : null
+  if (args['media-urls']) await applyMediaUrls(input.document, args['media-urls'])
   const jobOptions = Object.fromEntries(
     Object.entries(args).filter(([key]) => !DRIVER_OPTIONS.includes(key)),
   )
