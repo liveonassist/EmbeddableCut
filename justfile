@@ -20,6 +20,9 @@ mod engine "tasks/engine.just"
 # The SDK: headless editing, rendering and extensions over the engine.
 mod sdk "tasks/sdk.just"
 
+# The Flutter SDK: a native editor UI over the engine, for Flutter apps.
+mod flutter "tasks/flutter.just"
+
 # Headless rendering: CLIs, the HTTP service and its container.
 mod render "tasks/render.just"
 

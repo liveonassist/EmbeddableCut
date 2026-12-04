@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: MIT
+name: embeddablecut
+description: "EmbeddableCut's video editor for Flutter apps: a native, adaptive editor UI over the EmbeddableCut engine."
+version: 0.1.0
+publish_to: 'none'
+repository: https://github.com/embeddablecut/embeddablecut
+
+environment:
+  sdk: ^3.13.0
+  flutter: ^3.47.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Reactivity: the SDK's whole state model; see AGENTS.md "Reactivity".
+  # Pinned together: mismatched versions throw at runtime.
+  signals: ^7.1.0
+  signals_flutter: ^7.1.0
+
+  # Each editor's services, in a container of its own (never the host's).
+  get_it: ^9.3.0
+
+  # The engine runs in the platform's web view; see AGENTS.md "The engine".
+  # Flutter's own, with each platform's for what the facade lacks (media
+  # without a gesture, inline playback, hybrid composition).
+  webview_flutter: ^4.14.1
+  webview_flutter_android: ^4.14.1
+  webview_flutter_wkwebview: ^3.27.2
+  # Windows has no webview_flutter: WebView2, drawn into a texture.
+  webview_windows: ^0.4.0
+
+  # Media in and out through the loopback server.
+  mime: ^2.1.0
+  path: ^1.9.1
+  path_provider: ^2.1.6
+  file_picker: ^13.4.1
+
+  # Where an export goes when the host doesn't take it (`EditorActions.deliver`):
+  # the share sheet on phones and tablets, a save dialog on desktops.
+  share_plus: ^13.3.1
+  file_selector: ^1.1.0
+
+  # The loopback server's port, kept so the page's origin, and the engine's
+  # caches stored under it, survive a relaunch.
+  shared_preferences: ^2.5.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  # Android only: keeps a web view renderer the system kills from ending the
+  # app (android/, EmbeddableCutPlugin).
+  plugin:
+    platforms:
+      android:
+        package: dev.embeddablecut
+        pluginClass: EmbeddableCutPlugin
+  assets:
+    - assets/editor/
+    - assets/editor/assets/
+    - assets/i18n/
+    # The bundled fonts' and icons' licenses, for the app's license page.
+    - assets/fonts/OFL.txt
+    - assets/icons/LICENSE-lucide.txt
+  fonts:
+    - family: IBM Plex Sans
+      fonts:
+        - asset: assets/fonts/IBMPlexSans-Variable.ttf
+    - family: IBM Plex Mono
+      fonts:
+        - asset: assets/fonts/IBMPlexMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/IBMPlexMono-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/IBMPlexMono-SemiBold.ttf
+          weight: 600
+    - family: Lucide
+      fonts:
+        - asset: assets/icons/lucide.ttf
