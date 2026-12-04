@@ -88,20 +88,40 @@ function buildVideoSettings({ codecInput, codecOption, container, quality, width
   }
 }
 
+/**
+ * Video is 4:2:0, which has no odd sizes: x264 refuses them, and the browser's
+ * H.264 encoder falls back to VP9. An odd side grows by one, as the editor's
+ * export rounds it (`validateSettings`).
+ */
+function evenFrameSize({ width, height }) {
+  const even = { width: width + (width % 2), height: height + (height % 2) }
+  if (even.width === width && even.height === height) return { size: even, warnings: [] }
+  const message = `${width}x${height} has an odd side, which 4:2:0 video can't encode; rendering ${even.width}x${even.height}`
+  return { size: even, warnings: [{ code: 'RESOLUTION_ADJUSTED', message }] }
+}
+
 function buildSettings(project, opts) {
   const meta = project.metadata ?? {}
   const fps = opts.fps ? Number(opts.fps) : (meta.fps ?? 30)
-  const { width, height } = resolveFrameSize(meta, opts.resolution)
-  assertRenderableFormat(fps, width, height)
-  const common = { quality: opts.quality ?? 'high', width, height, fps }
-  return opts.audioOnly
-    ? buildAudioOnlySettings({ container: opts.container, ...common })
-    : buildVideoSettings({
-        codecInput: (opts.codec ?? 'h264').toLowerCase(),
-        codecOption: opts.codec,
-        container: opts.container,
-        ...common,
-      })
+  const requested = resolveFrameSize(meta, opts.resolution)
+  assertRenderableFormat(fps, requested.width, requested.height)
+  if (opts.audioOnly) {
+    const common = { quality: opts.quality ?? 'high', ...requested, fps }
+    return {
+      settings: buildAudioOnlySettings({ container: opts.container, ...common }),
+      warnings: [],
+    }
+  }
+  const { size, warnings } = evenFrameSize(requested)
+  const settings = buildVideoSettings({
+    codecInput: (opts.codec ?? 'h264').toLowerCase(),
+    codecOption: opts.codec,
+    container: opts.container,
+    quality: opts.quality ?? 'high',
+    ...size,
+    fps,
+  })
+  return { settings, warnings }
 }
 
 /** Compute the render range (frames) from a job's in/out-sec/duration (seconds). */
@@ -244,7 +264,7 @@ export function loadJobProject(workspace, jobArgs) {
 export function prepareJob(workspace, jobArgs, mediaUrlOf, extraMedia = []) {
   jobArgs = validate(renderRequestSchema, normalizeRenderInput(jobArgs))
   const { project, projectJsonPath } = loadJobProject(workspace, jobArgs)
-  const settings = buildSettings(project, jobArgs)
+  const { settings, warnings } = buildSettings(project, jobArgs)
   const { hasRange, inPoint, outPoint } = computeRange(jobArgs, settings.fps)
 
   const range = hasRange
@@ -274,6 +294,7 @@ export function prepareJob(workspace, jobArgs, mediaUrlOf, extraMedia = []) {
     mediaTotal,
     outPath,
     strict: jobArgs.strict === true,
+    warnings,
   }
 }
 
@@ -468,7 +489,7 @@ export async function renderJob(
   assertGpuForJob(job, await probeGpu(page))
   const unreachable = await findUnreachableMedia(page, job.media)
   if (unreachable.length > 0 && !allowMissingMedia) throw new MediaUnreachableError(unreachable)
-  const preparationWarnings = []
+  const preparationWarnings = [...(job.warnings ?? [])]
   if (unreachable.length > 0) {
     preparationWarnings.push({
       code: 'MEDIA_UNREACHABLE',
