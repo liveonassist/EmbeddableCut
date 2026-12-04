@@ -813,6 +813,10 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
 
   let videoRenderingStarted = false
   let audioError: unknown
+  // With a frame sink the output is only audio and subtitles, and a mix can
+  // come out empty: clips whose files have no audio still count as audio.
+  // Matroska without a track is a broken file, so then none is written.
+  let outputHoldsMedia = packetAudio !== null || transcriptSubtitleSource !== null
   const reportAudioProgress = createAudioProgressReporter({
     onProgress,
     totalFrames,
@@ -841,6 +845,7 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
               signal,
               onProgress: (frames) => reportAudioProgress(frames / 48_000, 'processing'),
             })
+            if (encodedFrames > 0) outputHoldsMedia = true
             getLog().info('Audio chunks fed to encoder', {
               duration: encodedFrames / 48_000,
               samples: encodedFrames,
@@ -971,8 +976,9 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
       message: 'Finalizing video...',
     })
 
-    // Finalize output
-    await output?.finalize()
+    // Finalize output. Cancelled, its buffered chunks are never written.
+    if (videoSink && !outputHoldsMedia) await output?.cancel()
+    else await output?.finalize()
 
     const completed = await outputTarget.complete()
     const { blob } = completed
