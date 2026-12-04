@@ -217,6 +217,10 @@ export interface ItemRenderContext {
   // GPU mask combiner for intersecting layer masks.
   gpuMaskCombinePipeline?: MaskCombinePipeline | null
 
+  // Uploads of decoded frames and still images that skip 2D canvases; set
+  // when the renderer composes whole frames on the GPU.
+  gpuMediaUploads?: import('../gpu-media-uploads').GpuMediaUploads | null
+
   // Cached text glyph/layout textures for GPU transition participants.
   gpuTextTextureCache?: Map<string, GpuTextTextureCacheEntry>
 
@@ -321,7 +325,9 @@ export type ResolvedGpuMediaParticipantSource =
   | {
       kind: 'media'
       item: ImageItem | VideoItem
-      source: RenderImageSource | VideoFrame
+      /** Pixels the media pipeline uploads, unless `texture` already holds them. */
+      source?: RenderImageSource | VideoFrame
+      texture?: GPUTexture
       sourceWidth: number
       sourceHeight: number
       close?: () => void

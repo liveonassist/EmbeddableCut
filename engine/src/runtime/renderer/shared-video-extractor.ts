@@ -3,6 +3,7 @@ import { createLogger } from '@/shared/logging/logger'
 import { DEFAULT_PROJECT_HEIGHT, DEFAULT_PROJECT_WIDTH } from '@/shared/projects/defaults'
 import {
   VideoFrameExtractor,
+  type CaptureFrameOptions,
   type CaptureFrameResult,
   type DrawFrameCaptureResult,
   type VideoDrawContinuationCheck,
@@ -35,6 +36,7 @@ export interface VideoFrameSource {
   captureFrame(
     timestamp: number,
     shouldContinue?: VideoDrawContinuationCheck,
+    options?: CaptureFrameOptions,
   ): Promise<CaptureFrameResult>
   getLastFailureKind(): VideoFrameFailureKind
   getDimensions(): { width: number; height: number }
@@ -237,8 +239,9 @@ class SharedItemVideoSource implements VideoFrameSource {
   captureFrame(
     timestamp: number,
     shouldContinue?: VideoDrawContinuationCheck,
+    options?: CaptureFrameOptions,
   ): Promise<CaptureFrameResult> {
-    return this.pool.captureItemFrame(this.itemId, this.src, timestamp, shouldContinue)
+    return this.pool.captureItemFrame(this.itemId, this.src, timestamp, shouldContinue, options)
   }
 
   getLastFailureKind(): VideoFrameFailureKind {
@@ -456,6 +459,7 @@ export class SharedVideoExtractorPool {
     src: string,
     timestamp: number,
     shouldContinue?: VideoDrawContinuationCheck,
+    options?: CaptureFrameOptions,
   ): Promise<CaptureFrameResult> {
     if (shouldContinue && !shouldContinue()) {
       return { success: false, frame: null, sourceTime: null }
@@ -470,7 +474,9 @@ export class SharedVideoExtractorPool {
       const lane = await this.getInitializedLaneForItem(state, itemId, timestamp)
       if (!lane) return { success: false, frame: null, sourceTime: null }
       const prev = lane.drawLock ?? Promise.resolve()
-      const result = prev.then(() => lane.extractor.captureFrame(timestamp, shouldContinue))
+      const result = prev.then(() =>
+        lane.extractor.captureFrame(timestamp, shouldContinue, options),
+      )
       lane.drawLock = result.then(
         () => undefined,
         () => undefined,

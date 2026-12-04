@@ -34,6 +34,8 @@ interface MediabunnySink {
 interface MediabunnySample {
   timestamp: number
   duration?: number
+  /** Clockwise turn the frame takes for display; `draw` applies it. */
+  rotation?: 0 | 90 | 180 | 270
   draw?: (
     context: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
     x: number,
@@ -70,6 +72,17 @@ export interface CaptureFrameResult {
   success: boolean
   frame: ImageBitmap | VideoFrame | null
   sourceTime: number | null
+  /** For a raw capture: how far clockwise the frame turns for display. */
+  rotation?: 0 | 90 | 180 | 270
+}
+
+export interface CaptureFrameOptions {
+  /**
+   * The decoded frame itself, unturned, with its rotation beside it, instead
+   * of a bitmap drawn upright: a GPU path converts and turns it itself, which
+   * spares a draw onto a 2D canvas.
+   */
+  raw?: boolean
 }
 
 /**
@@ -298,6 +311,7 @@ export class VideoFrameExtractor {
   async captureFrame(
     timestamp: number,
     shouldContinue?: VideoDrawContinuationCheck,
+    options: CaptureFrameOptions = {},
   ): Promise<CaptureFrameResult> {
     const duration = this.duration
     const clampedTime =
@@ -315,6 +329,15 @@ export class VideoFrameExtractor {
         return { success: false, frame: null, sourceTime: null }
       }
 
+      if (options.raw) {
+        const frame = this.cloneCurrentVideoFrame()
+        return {
+          success: frame !== null,
+          frame,
+          sourceTime: this.currentSample.timestamp,
+          rotation: this.currentSample.rotation ?? 0,
+        }
+      }
       return {
         success: true,
         frame: await this.captureCurrentOrientedFrame(),

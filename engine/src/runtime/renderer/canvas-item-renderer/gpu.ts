@@ -69,7 +69,7 @@ import {
   type ActiveSubCompMask,
 } from './composition'
 import { resolveVideoParticipantSourceTime } from './video'
-import { importsPlainVideo } from './imported-video'
+import { rendersPlainMediaOnGpu } from './imported-video'
 import {
   resolveSubCompLayerCapabilityGap,
   resolveSubCompLayerCompositeFlags,
@@ -185,27 +185,29 @@ function renderGpuSourceParticipantToTexture(
 ): boolean {
   const { media, participant } = prepared
   if (media.kind !== 'media') return false
+  const pipeline = rctx.gpuMediaPipeline
+  if (!pipeline) return false
 
-  return (
-    rctx.gpuMediaPipeline?.renderSourceToTexture(media.source, outputTexture, {
-      sourceWidth: media.sourceWidth,
-      sourceHeight: media.sourceHeight,
-      outputWidth: rctx.canvasSettings.width,
-      outputHeight: rctx.canvasSettings.height,
-      sourceRect: prepared.sourceRect,
-      destRect: prepared.destRect,
-      transformRect: prepared.transformRect,
-      featherPixels: prepared.featherPixels,
-      cornerRadius: prepared.cornerRadius,
-      cornerPin: prepared.cornerPin,
-      opacity: participant.transform.opacity,
-      rotationRad: prepared.rotationRad,
-      flipX: prepared.flipX,
-      flipY: prepared.flipY,
-      clear: options?.clear,
-      blend: options?.blend,
-    }) ?? false
-  )
+  const params: GpuMediaRenderParams = {
+    sourceWidth: media.sourceWidth,
+    sourceHeight: media.sourceHeight,
+    outputWidth: rctx.canvasSettings.width,
+    outputHeight: rctx.canvasSettings.height,
+    sourceRect: prepared.sourceRect,
+    destRect: prepared.destRect,
+    transformRect: prepared.transformRect,
+    featherPixels: prepared.featherPixels,
+    cornerRadius: prepared.cornerRadius,
+    cornerPin: prepared.cornerPin,
+    opacity: participant.transform.opacity,
+    rotationRad: prepared.rotationRad,
+    flipX: prepared.flipX,
+    flipY: prepared.flipY,
+    clear: options?.clear,
+    blend: options?.blend,
+  }
+  if (media.texture) return pipeline.renderTextureToTexture(media.texture, outputTexture, params)
+  return media.source ? pipeline.renderSourceToTexture(media.source, outputTexture, params) : false
 }
 
 function renderPreparedGpuParticipantToTexture(
@@ -275,8 +277,8 @@ export async function renderItemGpuEffectsToTexture(
   if (item.type !== 'video' && item.type !== 'image') return false
 
   const enabledEffects = effects.filter((effect) => effect.enabled)
-  // EmbeddableCut: plain video takes this path too where a 2D canvas would read it back (Firefox).
-  if (enabledEffects.length === 0 && !importsPlainVideo(item, rctx)) return false
+  // EmbeddableCut: plain media takes this path too; see rendersPlainMediaOnGpu.
+  if (enabledEffects.length === 0 && !rendersPlainMediaOnGpu(item, rctx)) return false
   if (enabledEffects.some((effect) => effect.effect.type !== 'gpu-effect')) return false
   if (
     item.type === 'video' &&
@@ -353,10 +355,7 @@ function resolvePreviewGpuEffectFallback(params: {
   return useHeldFrame ? params.heldFrame!.canvas : null
 }
 
-type PreviewGpuEffectFastPathRecorder = (
-  reason: string,
-  details?: Record<string, unknown>,
-) => void
+type PreviewGpuEffectFastPathRecorder = (reason: string, details?: Record<string, unknown>) => void
 
 /**
  * `true` when this call may take the DOM-video fast path: a preview frame of a
@@ -564,13 +563,7 @@ export function renderPreviewVideoGpuEffectsToCanvas(
 
   const frameCache = getPreviewGpuEffectFrameCache(rctx)
   const heldFrame = getFreshPreviewGpuEffectFrame(rctx, item.id, frame)
-  const videoFrame = resolvePreviewGpuEffectVideoFrame(
-    item,
-    frame,
-    rctx,
-    heldFrame,
-    recordFastPath,
-  )
+  const videoFrame = resolvePreviewGpuEffectVideoFrame(item, frame, rctx, heldFrame, recordFastPath)
   if (!videoFrame.draws) return videoFrame.canvas
   const { video, sourceTime } = videoFrame
 
@@ -838,6 +831,20 @@ function resolveGpuImageParticipantSource(
   const loadedImage = rctx.imageElements.get(item.id)
   if (!loadedImage) return null
 
+  const cached = rctx.gpuMediaUploads?.imageTexture(
+    loadedImage.source,
+    loadedImage.width,
+    loadedImage.height,
+  )
+  if (cached) {
+    return {
+      kind: 'media',
+      item,
+      texture: cached.texture,
+      sourceWidth: cached.width,
+      sourceHeight: cached.height,
+    }
+  }
   return {
     kind: 'media',
     item,
@@ -868,7 +875,40 @@ async function resolveGpuVideoParticipantSource(
     return null
   }
 
+  const uploaded = await resolveGpuUploadedVideoSource(extractor, sourceTime, item, rctx)
+  if (uploaded) return uploaded
   return resolveGpuCapturedVideoSource(await extractor.captureFrame(sourceTime), item)
+}
+
+/** The decoded frame itself, converted on the GPU, where the renderer uploads frames that way. */
+async function resolveGpuUploadedVideoSource(
+  extractor: NonNullable<ReturnType<ItemRenderContext['videoExtractors']['get']>>,
+  sourceTime: number,
+  item: VideoItem,
+  rctx: ItemRenderContext,
+): Promise<ResolvedGpuMediaParticipantSource | null> {
+  const uploads = rctx.gpuMediaUploads
+  if (!uploads || typeof VideoFrame === 'undefined') return null
+  const captured = await extractor.captureFrame(sourceTime, undefined, { raw: true })
+  const frame = captured.frame
+  if (!captured.success || !(frame instanceof VideoFrame)) {
+    frame?.close()
+    return null
+  }
+  try {
+    const uploaded = await uploads.uploadFrame(frame, captured.rotation ?? 0)
+    if (!uploaded) return null
+    return {
+      kind: 'media',
+      item,
+      texture: uploaded.texture,
+      sourceWidth: uploaded.width,
+      sourceHeight: uploaded.height,
+      close: uploaded.release,
+    }
+  } finally {
+    frame.close()
+  }
 }
 
 function resolveGpuDomVideoParticipantSource(
