@@ -121,6 +121,63 @@ describe('editProject', () => {
     expect(item.trackId).not.toBe('t_v')
   })
 
+  it('addText keeps its frame and layers over what plays then, as the editor does', async () => {
+    const footage = {
+      id: 'footage',
+      type: 'video',
+      trackId: 't_v',
+      from: 0,
+      durationInFrames: 100,
+      mediaId: 'm-vid',
+      sourceStart: 0,
+      sourceEnd: 120,
+      sourceDuration: 120,
+      sourceFps: 30,
+      speed: 1,
+      label: 'footage',
+    }
+    const result = await editProject({
+      project: baseProject({ items: [footage] as never }),
+      media: [{ mediaId: 'm-vid', metadata: videoMedia }],
+      ops: [
+        { op: 'addText', text: 'Title', from: 15, durationInFrames: 60 },
+        { op: 'addText', text: 'Next caption', from: 75, durationInFrames: 60 },
+        { op: 'addText', text: 'Over the title', from: 30, durationInFrames: 10 },
+      ] as EditOp[],
+    })
+    const tracks = result.project.timeline!.tracks
+    const order = (trackId: string) => tracks.find((t) => t.id === trackId)!.order
+    const [title, next, over] = result.results.map(
+      (r) => r.detail as { id: string; trackId: string; from: number },
+    )
+    expect([title!.from, next!.from, over!.from]).toEqual([15, 75, 30])
+    expect(order(title!.trackId)).toBeLessThan(order('t_v'))
+    expect(next!.trackId).toBe(title!.trackId)
+    expect(order(over!.trackId)).toBeLessThan(order(title!.trackId))
+    for (const placed of [title, next, over]) {
+      expect(result.project.timeline!.items.find((i) => i.id === placed!.id)).toMatchObject({
+        trackId: placed!.trackId,
+        from: placed!.from,
+      })
+    }
+  })
+
+  it('addText on a named track refuses a span that is taken rather than move', async () => {
+    const ops = (from: number) =>
+      [
+        { op: 'addText', text: 'a', from: 0, durationInFrames: 50, trackId: 't_v' },
+        { op: 'addText', text: 'b', from, trackId: 't_v' },
+      ] as EditOp[]
+    await expect(editProject({ project: baseProject(), ops: ops(49) })).rejects.toThrow(
+      /track "t_v" already has an item between frames 49 and 139/,
+    )
+    const result = await editProject({ project: baseProject(), ops: ops(50) })
+    expect(result.project.timeline!.items.map((i) => [i.trackId, i.from])).toEqual([
+      ['t_v', 0],
+      ['t_v', 50],
+    ])
+  })
+
   it('split produces left/right ids and both halves land in the project', async () => {
     const result = await editProject({
       project: baseProject(),
@@ -255,6 +312,11 @@ describe('editProject', () => {
       media: [{ mediaId: 'm-vid', metadata: videoMedia }],
     })
     const placed = result.project.timeline!.items.map((i) => [i.type, i.from])
+    // Each clip reports where it landed, moved or not.
+    const reported = result.results.flatMap(
+      (r) => (r.detail as { created?: { type: string; from: number }[] }).created ?? [],
+    )
+    expect(reported.map((c) => [c.type, c.from])).toEqual(placed)
     expect(placed).toEqual([
       ['video', 10],
       ['audio', 10],

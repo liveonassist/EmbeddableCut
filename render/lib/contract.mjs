@@ -363,7 +363,7 @@ const EDIT_OPERATION_DESCRIPTIONS = Object.fromEntries(
 
 function samplesDescription(name) {
   const descriptions = {
-    addText: 'Add a text item',
+    addText: 'Add a text item at its frame, above what plays then (or on trackId, if free there)',
     addItem: 'Add a complete timeline item',
     updateItem: 'Update an existing item',
     moveItem: 'Move an existing item',

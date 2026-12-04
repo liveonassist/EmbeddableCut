@@ -20,6 +20,8 @@
 //
 // Ops (JSON): each is { "op": "<name>", ... }
 //   addText      { text, from, durationInFrames, trackId?, color?, fontSize?, fontWeight?, textAlign?, verticalAlign? }
+//                at exactly `from`: on the top video track if that's free, else a new one above;
+//                a named trackId that's taken there is an error
 //   addItem      { item: <full TimelineItem> }
 //   updateItem   { id, updates: <partial TimelineItem> }
 //   moveItem     { id, from, trackId? }

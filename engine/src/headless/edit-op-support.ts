@@ -100,22 +100,6 @@ export function requireTrack(id: string, field = 'trackId'): TimelineTrack {
   return track
 }
 
-/** Resolve a usable trackId: the requested one if it exists, else the first non-group video track. */
-function resolveTrackId(preferred: unknown, kind: 'video' | 'audio' = 'video'): string {
-  const all = tracks()
-  const requested = asString(preferred)
-  if (requested) {
-    const track = requireTrack(requested)
-    if ((track.kind ?? 'video') !== kind)
-      throw new Error(`trackId: track "${requested}" is not ${kind}`)
-    return requested
-  }
-  const match = all.find((t) => !t.isGroup && (t.kind ?? 'video') === kind)
-  const fallback = match ?? all.find((t) => !t.isGroup)
-  if (!fallback) throw new Error('No track available to place item on (add a track first)')
-  return fallback.id
-}
-
 export function newId(): string {
   return crypto.randomUUID()
 }
@@ -209,11 +193,11 @@ export function clipRangeFor(op: EditOp, media: MediaMetadata, projectFps: numbe
   }
 }
 
-export function buildTextItem(op: EditOp): TextItem {
+/** A text item from addText's fields; placeText picks its track. */
+export function buildTextItem(op: EditOp): Omit<TextItem, 'trackId'> {
   return {
     id: asString(op.id) ?? newId(),
     type: 'text',
-    trackId: resolveTrackId(op.trackId, 'video'),
     from: asNumber(op.from, 0)!,
     durationInFrames: asNumber(op.durationInFrames, 90)!,
     label: asString(op.label) ?? 'Text',

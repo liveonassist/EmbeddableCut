@@ -14,7 +14,6 @@ import type { AnimatableProperty, EasingType } from '@/types/keyframe'
 import type { VisualEffect } from '@/types/effects'
 import type { TransformProperties } from '@/types/transform'
 
-import { useItemsStore } from '@/features/timeline/stores/items-store'
 import { useTransitionsStore } from '@/features/timeline/stores/transitions-store'
 import { useTimelineSettingsStore } from '@/features/timeline/stores/timeline-settings-store'
 import { useMediaLibraryStore } from '@/features/media-library/stores/media-library-store'
@@ -60,11 +59,18 @@ import {
   tracks,
 } from './edit-op-support'
 import { isVideoMimeType } from '@/shared/utils/media-mime'
+import { placeText } from './text-placement'
+
+/** EmbeddableCut: where an added item landed; addItem moves one whose place is taken. */
+function placed(id: string): { id: string; trackId: string; from: number } {
+  const { trackId, from } = requireItem(id)
+  return { id, trackId, from }
+}
 
 function applyAddText(op: EditOp): unknown {
   const item = buildTextItem(op)
-  addItem(item)
-  return { id: item.id }
+  const trackId = placeText(item, asString(op.trackId))
+  return { id: item.id, trackId, from: item.from }
 }
 
 function applyAddItem(op: EditOp): unknown {
@@ -73,7 +79,7 @@ function applyAddItem(op: EditOp): unknown {
   const withId: TimelineItem = { ...item, id: item.id || newId() }
   requireTrack(withId.trackId, 'item.trackId')
   addItem(withId)
-  return { id: withId.id }
+  return placed(withId.id)
 }
 
 function applyUpdateItem(op: EditOp): unknown {
@@ -221,7 +227,7 @@ function applyAddTrack(op: EditOp): unknown {
 }
 
 /** One entry of addClip's `created` detail. */
-type CreatedClip = { id: string; type: string }
+type CreatedClip = { id: string; type: string; trackId: string; from: number }
 
 /** Everything an addClip placement needs, resolved once by applyAddClip. */
 interface ClipPlacement {
@@ -247,7 +253,7 @@ function placeImageClip(op: EditOp, { mediaId, media, from }: ClipPlacement): Cr
     ...(media.height ? { sourceHeight: media.height } : {}),
   }
   addItem(item)
-  return [{ id: item.id, type: 'image' }]
+  return [{ ...placed(item.id), type: 'image' }]
 }
 
 /** Place an `audio/` clip on an audio track. */
@@ -268,7 +274,7 @@ function placeAudioClip(
     ...range.source,
   }
   addItem(item)
-  return [{ id: item.id, type: 'audio' }]
+  return [{ ...placed(item.id), type: 'audio' }]
 }
 
 /** Place a `video/` clip plus the linked audio companion the app creates on import. */
@@ -295,12 +301,12 @@ function placeVideoClip(
     ...range.source,
   }
   addItem(video)
-  const created: CreatedClip[] = [{ id: video.id, type: 'video' }]
+  const created: CreatedClip[] = [{ ...placed(video.id), type: 'video' }]
   // Linked audio companion (as the app creates on import) so audio renders.
   if (!media.audioCodec || op.audio === false) return created
   // EmbeddableCut: with the video, which was moved past whatever was in its way; another clip's
   // audio at the same time is left where it is, on its own track.
-  const placedFrom = useItemsStore.getState().itemById[video.id]?.from ?? from
+  const placedFrom = created[0]!.from
   const audio: AudioItem = {
     id: newId(),
     type: 'audio',
@@ -315,7 +321,7 @@ function placeVideoClip(
     ...range.source,
   }
   addItem(audio)
-  created.push({ id: audio.id, type: 'audio' })
+  created.push({ ...placed(audio.id), type: 'audio' })
   return created
 }
 

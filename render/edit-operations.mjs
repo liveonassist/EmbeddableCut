@@ -173,7 +173,7 @@ const cases = [
       op: 'addText',
       id: 'new-text',
       text: 'added',
-      from: 10,
+      from: 90,
       durationInFrames: 20,
       trackId: 'video-1',
     },

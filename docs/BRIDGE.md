@@ -23,7 +23,7 @@ Every message carries `"protocol": "embeddablecut.bridge"` and `"version": 1`.
   "params": { "operations": [{ "op": "addText", "text": "Hello" }] } }
 
 // editor → host: its response, matched by id
-{ "protocol": "embeddablecut.bridge", "version": 1, "id": 7, "ok": true, "result": [{ "op": "addText", "detail": { "id": "…" } }] }
+{ "protocol": "embeddablecut.bridge", "version": 1, "id": 7, "ok": true, "result": [{ "op": "addText", "detail": { "id": "…", "trackId": "…", "from": 0 } }] }
 { "protocol": "embeddablecut.bridge", "version": 1, "id": 8, "ok": false,
   "error": { "code": "SCHEMA_TOO_NEW", "message": "…", "details": [] } }
 
