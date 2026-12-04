@@ -7,10 +7,10 @@
 // The media is real decoded video in the formats and color spaces the GPU
 // path converts itself (H.264 and VP9, BT.709 and full-range BT.601, rotated
 // for display) and one it hands back to the browser (10-bit VP9). Frames are
-// compared on luma PSNR rather than exact pixels: the paths resample
-// differently, and a GPU frame carries the export's 4:2:0 chroma. Where the
-// right pixels follow from the math (rotation, a background, a frame's own
-// color, which also proves its range and matrix tags) they're checked exactly.
+// compared on luma PSNR rather than exact pixels, as the paths resample
+// differently. Where the right pixels follow from the math (rotation, a
+// background, an exported frame's own color, which also proves its range and
+// matrix tags) they're checked exactly.
 //
 // Runs on the machine's adapter and on SwiftShader, forcing GPU frames there
 // (`composeOn: 'gpu'`), so a host without a GPU tests the path too.
@@ -199,20 +199,22 @@ async function writeSources(dir) {
     await execFileAsync('ffmpeg', ['-v', 'error', '-y', ...args, '-t', String(SECONDS), file])
     files[name] = file
   }
-  // Mark the quadrants for a 90° clockwise display turn, as a phone does.
+  // Mark the quadrants for a 90° clockwise display turn, as a phone does:
+  // `-display_rotation` from ffmpeg 6, the `rotate` tag before it.
   const turned = path.join(dir, 'quadrants-turned.mp4')
-  await execFileAsync('ffmpeg', [
-    '-v',
-    'error',
-    '-y',
-    '-display_rotation',
-    '-90',
-    '-i',
-    files.quadrants,
-    '-c',
-    'copy',
-    turned,
-  ])
+  const copy = ['-i', files.quadrants, '-c', 'copy', turned]
+  await execFileAsync('ffmpeg', ['-v', 'error', '-y', '-display_rotation', '-90', ...copy]).catch(
+    () =>
+      execFileAsync('ffmpeg', [
+        '-v',
+        'error',
+        '-y',
+        ...copy.slice(0, -1),
+        '-metadata:s:v:0',
+        'rotate=90',
+        turned,
+      ]),
+  )
   files.quadrants = turned
   // A logo with soft alpha, for the image path.
   const logo = path.join(dir, 'logo.png')
@@ -337,31 +339,31 @@ const cut = (item, from, durationInFrames, sourceStart = from) => ({
 const PARITY = [
   {
     name: 'H.264 BT.709',
-    minPsnr: 50,
+    minPsnr: 46,
     project: project({ items: [video('clip', 'bars', 'v1')] }),
     frame: 12,
   },
   {
     name: 'H.264 full-range BT.601',
-    minPsnr: 46,
+    minPsnr: 56,
     project: project({ items: [video('clip', 'bars-601-full', 'v1')] }),
     frame: 12,
   },
   {
     name: 'VP9',
-    minPsnr: 46,
+    minPsnr: 48,
     project: project({ items: [video('clip', 'bars-vp9', 'v1')] }),
     frame: 12,
   },
   {
     name: '10-bit VP9 (the browser converts it)',
-    minPsnr: 43,
+    minPsnr: 50,
     project: project({ items: [video('clip', 'bars-10bit', 'v1')] }),
     frame: 12,
   },
   {
     name: 'video turned for display',
-    minPsnr: 55,
+    minPsnr: 49,
     project: project({ items: [video('clip', 'quadrants', 'v1')] }),
     frame: 5,
   },
@@ -381,7 +383,7 @@ const PARITY = [
   },
   {
     name: 'crop, flip and rounded corners',
-    minPsnr: 40,
+    minPsnr: 44,
     project: project({
       items: [
         video('clip', 'bars', 'v1', {
@@ -394,7 +396,7 @@ const PARITY = [
   },
   {
     name: 'image with alpha over video',
-    minPsnr: 49,
+    minPsnr: 47,
     project: project({
       tracks: [track('v2', 0), track('v1', 1)],
       items: [
@@ -409,7 +411,7 @@ const PARITY = [
   },
   {
     name: 'title over video',
-    minPsnr: 46,
+    minPsnr: 52,
     project: project({
       tracks: [track('t1', 0), track('v1', 1)],
       items: [video('base', 'mandelbrot', 'v1'), text('title', 't1')],
@@ -418,7 +420,7 @@ const PARITY = [
   },
   {
     name: 'shape mask over video',
-    minPsnr: 52,
+    minPsnr: 50,
     project: project({
       tracks: [track('m1', 0), track('v1', 1)],
       items: [
@@ -436,7 +438,7 @@ const PARITY = [
   },
   {
     name: 'fade between videos',
-    minPsnr: 50,
+    minPsnr: 52,
     project: project({
       items: [
         cut(video('left', 'bars', 'v1'), 0, 30),
@@ -448,7 +450,7 @@ const PARITY = [
   },
   {
     name: 'wipe between videos',
-    minPsnr: 50,
+    minPsnr: 49,
     project: project({
       items: [
         cut(video('left', 'bars', 'v1'), 0, 30),
@@ -460,7 +462,7 @@ const PARITY = [
   },
   {
     name: 'GPU effects on video',
-    minPsnr: 44,
+    minPsnr: 47,
     project: project({
       items: [
         video('clip', 'bars', 'v1', {

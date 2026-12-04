@@ -113,6 +113,15 @@ fn chromaMain(@builtin(global_invocation_id) id: vec3u) {
   planes[params.uOffset + cy * params.chromaStride + id.x] = uWord;
   planes[params.vOffset + cy * params.chromaStride + id.x] = vWord;
 }
+
+// Opaque RGBA, one pixel per word, for a frame grab.
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn rgbaMain(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= params.outputSize.x || id.y >= params.outputSize.y) { return; }
+  let rgb = colorAt(id.x, id.y);
+  planes[id.y * params.outputSize.x + id.x] =
+    byte(rgb.r) | (byte(rgb.g) << 8u) | (byte(rgb.b) << 16u) | (255u << 24u);
+}
 `
 
 interface PlaneGeometry {
@@ -169,6 +178,7 @@ export class GpuFrameOutput {
   private readonly params: GPUBuffer
   private readonly lumaPipeline: GPUComputePipeline
   private readonly chromaPipeline: GPUComputePipeline
+  private readonly rgbaPipeline: GPUComputePipeline
   private readonly sampler: GPUSampler
   private readonly free: GPUBuffer[] = []
   private blank: GPUTexture | null = null
@@ -231,7 +241,50 @@ export class GpuFrameOutput {
       layout,
       compute: { module, entryPoint: 'chromaMain' },
     })
+    this.rgbaPipeline = device.createComputePipeline({
+      label: 'gpu-frame-output-rgba',
+      layout,
+      compute: { module, entryPoint: 'rgbaMain' },
+    })
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+  }
+
+  /**
+   * The composite over the background as opaque RGBA, for a frame grab. A
+   * grab doesn't go through `readFrame`'s I420: drawing a VideoFrame built
+   * from it isn't reliable everywhere (Chrome without a GPU reads its BT.709
+   * tag as BT.601), where an encoder takes it as it is.
+   */
+  async readImageData(composite: GPUTexture | null): Promise<ImageData> {
+    const { outputWidth: width, outputHeight: height } = this.options
+    const size = width * height * 4
+    const pixels = this.device.createBuffer({
+      label: 'gpu-frame-output-rgba',
+      size,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    })
+    const staging = this.device.createBuffer({
+      label: 'gpu-frame-output-rgba-staging',
+      size,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    })
+    try {
+      const encoder = this.device.createCommandEncoder({ label: 'gpu-frame-output-rgba' })
+      const pass = encoder.beginComputePass()
+      pass.setPipeline(this.rgbaPipeline)
+      pass.setBindGroup(0, this.bindGroup(composite ?? this.blankTexture(), pixels))
+      pass.dispatchWorkgroups(Math.ceil(width / WORKGROUP), Math.ceil(height / WORKGROUP))
+      pass.end()
+      encoder.copyBufferToBuffer(pixels, 0, staging, 0, size)
+      this.device.queue.submit([encoder.finish()])
+      await staging.mapAsync(GPUMapMode.READ)
+      const data = new Uint8ClampedArray(staging.getMappedRange().slice(0))
+      staging.unmap()
+      return new ImageData(data, width, height)
+    } finally {
+      pixels.destroy()
+      staging.destroy()
+    }
   }
 
   /**
@@ -291,15 +344,7 @@ export class GpuFrameOutput {
 
   private submitConversion(composite: GPUTexture, staging: GPUBuffer): void {
     const { options, geometry } = this
-    const bindGroup = this.device.createBindGroup({
-      layout: this.lumaPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.params } },
-        { binding: 1, resource: composite.createView() },
-        { binding: 2, resource: this.sampler },
-        { binding: 3, resource: { buffer: this.planes } },
-      ],
-    })
+    const bindGroup = this.bindGroup(composite, this.planes)
     const encoder = this.device.createCommandEncoder({ label: 'gpu-frame-output' })
     const pass = encoder.beginComputePass()
     pass.setBindGroup(0, bindGroup)
@@ -316,6 +361,18 @@ export class GpuFrameOutput {
     pass.end()
     encoder.copyBufferToBuffer(this.planes, 0, staging, 0, geometry.byteLength)
     this.device.queue.submit([encoder.finish()])
+  }
+
+  private bindGroup(composite: GPUTexture, output: GPUBuffer): GPUBindGroup {
+    return this.device.createBindGroup({
+      layout: this.lumaPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.params } },
+        { binding: 1, resource: composite.createView() },
+        { binding: 2, resource: this.sampler },
+        { binding: 3, resource: { buffer: output } },
+      ],
+    })
   }
 
   private blankTexture(): GPUTexture {

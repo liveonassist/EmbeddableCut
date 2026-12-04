@@ -1028,8 +1028,7 @@ export async function renderSingleFrame(options: SingleFrameOptions): Promise<Bl
     await renderer.preload()
     const gpuDevice = await renderer.startGpuFrames(composeOn)
     if (gpuDevice) {
-      // Through the export's own last stage, so the frame carries its 4:2:0
-      // chroma and color conversion too.
+      // Through the export's own last stage, background and all.
       const output = new GpuFrameOutput(gpuDevice, {
         sourceWidth: compositionWidth,
         sourceHeight: compositionHeight,
@@ -1039,9 +1038,7 @@ export async function renderSingleFrame(options: SingleFrameOptions): Promise<Bl
       })
       try {
         const composite = await renderer.renderGpuFrame(frame)
-        const videoFrame = await output.readFrame(composite, { timestamp: 0, duration: 0 })
-        renderCtx.drawImage(videoFrame, 0, 0)
-        videoFrame.close()
+        renderCtx.putImageData(await output.readImageData(composite), 0, 0)
       } finally {
         output.destroy()
       }

@@ -809,7 +809,7 @@ export interface HeadlessFrameInput {
   liveCompositions?: boolean
   /**
    * EmbeddableCut: where the frame is composed, as an export's `composeOn`.
-   * `auto` by default, as an export, so the grab shows what an export encodes.
+   * `auto` by default, as an export, so the grab shows what an export composes.
    */
   composeOn?: ComposeOn
   deliver?: RenderDelivery
