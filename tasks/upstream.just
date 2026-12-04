@@ -9,17 +9,7 @@ default:
 fetch:
     scripts/tasks/upstream.sh fetch
 
-# Show upstream commits not merged yet, and the files they touch that no longer exist here.
+# Show FreeCut's commits after `since` (the fork point by default), and where the files they touch live here.
 [working-directory('..')]
-status ref="upstream/main":
-    scripts/tasks/upstream.sh status {{ ref }}
-
-# Merge upstream, then file engine code it left under src/ into engine/ and list UI to port.
-[working-directory('..')]
-merge ref="upstream/main":
-    scripts/tasks/upstream.sh merge {{ ref }}
-
-# File engine code under src/ (left by a merge) into engine/src; list UI files to port into ui/src.
-[working-directory('..')]
-place:
-    node scripts/tasks/place-upstream-files.mjs
+status since="":
+    scripts/tasks/upstream.sh status {{ since }}

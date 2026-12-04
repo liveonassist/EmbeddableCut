@@ -26,5 +26,5 @@ mod render "tasks/render.just"
 # The gates CI runs, whole or scoped.
 mod check "tasks/check.just"
 
-# Keeping up with FreeCut upstream.
+# FreeCut, the project EmbeddableCut forked: what it has done since, to port by hand.
 mod upstream "tasks/upstream.just"

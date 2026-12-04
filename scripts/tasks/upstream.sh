@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 #
-# Keeps EmbeddableCut level with FreeCut. See docs/UPSTREAM.md.
+# EmbeddableCut is a full fork of FreeCut, which nothing merges from; this
+# shows what FreeCut has done since, to port by hand. See docs/UPSTREAM.md.
 set -euo pipefail
 
 UPSTREAM_URL=https://github.com/walterlow/freecut.git
@@ -20,17 +21,28 @@ fetch)
   git fetch upstream main
   ;;
 status)
-  ref="${2:-upstream/main}"
-  echo "Upstream commits not merged into $(git rev-parse --abbrev-ref HEAD):"
-  git log --oneline --no-merges "HEAD..$ref" | head -50
+  # The fork point stays the merge base for good, since nothing merges after it.
+  since="${2:-$(git merge-base HEAD upstream/main)}"
+  git rev-parse --verify --quiet "$since^{commit}" >/dev/null || {
+    echo "not a commit: $since" >&2
+    exit 2
+  }
+  echo "FreeCut commits after $(git rev-parse --short "$since"):"
+  git log --oneline --no-merges "$since..upstream/main" | head -50
   echo
-  echo "UI files they change, to port into ui/src, and files with no counterpart here:"
-  base="$(git merge-base HEAD "$ref")"
-  git diff --name-only "$base" "$ref" -- src | while read -r path; do
+  echo "The files they change, with their Svelte twin or nothing where the path no longer exists here:"
+  git diff --name-only "$since" upstream/main | while read -r path; do
     rel="${path#src/}"
+    if [ "$rel" = "$path" ]; then
+      echo "  $path"
+      continue
+    fi
+    if [ -e "engine/src/$rel" ]; then
+      echo "  $path -> engine/src/$rel"
+      continue
+    fi
     stem="${rel%.ts}"
     stem="${stem%.tsx}"
-    [ -e "engine/src/$rel" ] && continue
     twin=""
     for candidate in "$stem.svelte" "$stem.svelte.ts" "$stem.ts" "$stem"; do
       if [ -e "ui/src/$candidate" ]; then
@@ -41,25 +53,8 @@ status)
     echo "  $path${twin:+ -> $twin}"
   done
   ;;
-merge)
-  ref="${2:-upstream/main}"
-  ensure_remote
-  # Rename detection follows FreeCut's src/ into engine/src; a high limit
-  # keeps it from giving up on a release-sized diff. FreeCut's React UI was
-  # ported to ui/src and removed, so a change to it is a modify/delete
-  # conflict that leaves upstream's file under src/.
-  git -c merge.renameLimit=20000 merge --no-ff --no-edit "$ref" || {
-    echo
-    echo "Resolve the conflicts. A \"file location\" conflict is a file upstream added in a"
-    echo "directory that moved here: git has put it in engine/ or ui/; \`git add\` it there."
-    echo "A modify/delete conflict is a React file the Svelte UI replaced: \`git add\` it"
-    echo "under src/. Then run: just upstream place, port what it lists, and just check all."
-    exit 1
-  }
-  node scripts/tasks/place-upstream-files.mjs
-  ;;
 *)
-  echo "usage: upstream.sh fetch | status [ref] | merge [ref]" >&2
+  echo "usage: upstream.sh fetch | status [since]" >&2
   exit 2
   ;;
 esac
