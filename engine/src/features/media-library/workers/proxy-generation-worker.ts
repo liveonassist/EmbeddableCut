@@ -282,6 +282,10 @@ async function generateProxy(request: ProxyGenerateRequest): Promise<void> {
           // Scrub proxy is video-only for faster generation and smaller files.
           discard: true,
         },
+        // Keep the source's timestamps: by default a conversion starts at the
+        // first frame, so a proxy of a source whose picture starts late played
+        // that much ahead of the source it stands in for.
+        trim: { start: 0 },
       })
       return {
         get isValid() {
