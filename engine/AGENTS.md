@@ -77,6 +77,8 @@ Don't break these without an architecture discussion in the PR description.
 
 ### Rendering
 
+- **Source time counts from `getMediaTimeOrigin(input)`** (`infrastructure/browser/media-time-origin.ts`): an MPEG-TS file's first frame, the file's zero for every other container. Every mediabunny reader adds it before asking for a time and takes it off what the file answers, and media duration and keyframe indexes are stored in source time. A new reader that skips it plays MPEG-TS late by however far its clock started, 1.4 s from ffmpeg and up to hours from a broadcast.
+- **Decoded audio goes where its timestamps put it** (`placeAudioSample`, `PlacedStereoBinWriter` in `shared/utils/audio-sample-placement.ts`), never joined end to end: a late start or a hole is silence, and AAC's priming before zero is trimmed.
 - `createCompositionRenderer()` takes a plain `CompositionInputProps` snapshot, so the same engine serves preview overlays, export, thumbnails and the headless harness. Sub-compositions and media still come from `useCompositionsStore` and the media library, which is why a worker export with compositions falls back to the main thread (`WORKER_REQUIRES_MAIN_THREAD:composition`).
 - GPU effect and transition pipelines compile every registry entry at init (`effects-pipeline.ts`, `transition-pipeline.ts`).
 - **GPU output reaches the frame by readback where a WebGPU canvas can't be drawn.** `EffectsPipeline.requestCachedDevice` checks `gpuCanvasReachesCanvas2d`; where that fails (headless Chrome on every adapter, Chrome on NVIDIA under Linux) and the host's `setGpuReadbackPolicy` allows it, the device reads back (`infrastructure/gpu-shared/gpu-readback.ts`), else it's refused and transitions fall back to Canvas2D. A failed check isn't cached.
