@@ -1,237 +1,237 @@
 {
   "unusedExports": [
     {
-      "path": "src/features/editor/deps/preview-contract.ts",
+      "path": "ui/src/features/editor/deps/preview-contract.ts",
       "exportName": "ColorVideoPreview",
       "reason": "deps-contract: consumed through the editor preview adapter and lazy component selection; Fallow does not trace this re-export path reliably."
     },
     {
-      "path": "src/features/editor/deps/preview-contract.ts",
+      "path": "ui/src/features/editor/deps/preview-contract.ts",
       "exportName": "usePowerWindowEditorStore",
       "reason": "deps-contract: preview editor state is shared with effect panels through feature boundary adapters."
     },
     {
-      "path": "src/features/editor/deps/preview-contract.ts",
+      "path": "ui/src/features/editor/deps/preview-contract.ts",
       "exportName": "useSpatialEffectEditorStore",
       "reason": "deps-contract: preview editor state is shared with effect panels through feature boundary adapters."
     },
     {
-      "path": "src/features/editor/deps/composition-runtime-contract.ts",
+      "path": "engine/src/features/editor/deps/composition-runtime-contract.ts",
       "exportName": "deletePreviewAudioConform",
       "reason": "Re-exported deps contract API used through a dynamic composition-runtime import in the editor settings dialog."
     },
     {
-      "path": "src/features/export/deps/timeline-compositions-contract.ts",
+      "path": "engine/src/features/export/deps/timeline-compositions-contract.ts",
       "exportName": "getActiveCompositionId",
       "reason": "deps-contract: cross-feature adapter surface mandated by the boundary rules; check:deps-wrapper-health --fail-on-unused passes it."
     },
     {
-      "path": "src/features/preview/deps/media-library-contract.ts",
+      "path": "engine/src/features/preview/deps/media-library-contract.ts",
       "exportName": "resolveProxyUrl",
       "reason": "Re-exported through preview media resolution helpers for preview component callers."
     },
     {
-      "path": "src/features/project-bundle/services/json-export-service.ts",
+      "path": "engine/src/features/project-bundle/services/json-export-service.ts",
       "exportName": "downloadSnapshotJson",
       "reason": "Dynamically imported by the project debug panel."
     },
     {
-      "path": "src/features/timeline/utils/collision-utils.ts",
+      "path": "engine/src/features/timeline/utils/collision-utils.ts",
       "exportName": "detectOverlappingItems",
       "reason": "Dynamically imported by the project debug utilities."
     },
     {
-      "path": "src/infrastructure/storage/workspace-fs/ai-outputs/index.ts",
+      "path": "engine/src/infrastructure/storage/workspace-fs/ai-outputs/index.ts",
       "exportName": "AI_OUTPUT_SCHEMA_VERSION",
       "reason": "Intentional AI-output workspace API surface covered by storage tests."
     },
     {
-      "path": "src/infrastructure/storage/workspace-fs/ai-outputs/index.ts",
+      "path": "engine/src/infrastructure/storage/workspace-fs/ai-outputs/index.ts",
       "exportName": "listAiOutputs",
       "reason": "Intentional AI-output workspace API surface covered by storage tests."
     },
     {
-      "path": "src/infrastructure/storage/workspace-fs/exports.ts",
+      "path": "engine/src/infrastructure/storage/workspace-fs/exports.ts",
       "exportName": "saveExportFile",
       "reason": "Storage implementation exported through the indexed storage API and dynamic render queue path."
     },
     {
-      "path": "src/shared/logging/preview-trace.ts",
+      "path": "engine/src/shared/logging/preview-trace.ts",
       "exportName": "getPreviewTraceEvents",
       "reason": "Called by project debug utilities through the preview-trace namespace."
     },
     {
-      "path": "src/shared/timeline/io-range/index.ts",
+      "path": "ui/src/shared/timeline/io-range/index.ts",
       "exportName": "computeIoGripWidth",
       "reason": "barrel-surface: feature barrel defines the public API; current consumers import the underlying module directly."
     },
     {
-      "path": "src/shared/timeline/io-range/index.ts",
+      "path": "ui/src/shared/timeline/io-range/index.ts",
       "exportName": "IO_HANDLE_COLOR",
       "reason": "barrel-surface: feature barrel defines the public API; current consumers import the underlying module directly."
     },
     {
-      "path": "src/shared/timeline/io-range/index.ts",
+      "path": "ui/src/shared/timeline/io-range/index.ts",
       "exportName": "IO_HANDLE_WIDTH",
       "reason": "barrel-surface: feature barrel defines the public API; current consumers import the underlying module directly."
     },
     {
-      "path": "src/features/editor/components/audio-meter-utils.ts",
+      "path": "ui/src/features/editor/components/audio-meter-utils.ts",
       "exportName": "getLiveOverrideVersion",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     },
     {
-      "path": "src/features/editor/components/audio-mixer-view/fader.ts",
+      "path": "ui/src/features/editor/components/audio-mixer-view/fader.ts",
       "exportName": "FADER_DB_MIN",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     },
     {
-      "path": "src/features/editor/components/audio-mixer-view/fader.ts",
+      "path": "ui/src/features/editor/components/audio-mixer-view/fader.ts",
       "exportName": "FADER_DB_MAX",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     },
     {
-      "path": "src/features/editor/components/compose-workspace/motion-layer-row-model.ts",
+      "path": "ui/src/features/editor/components/compose-workspace/motion-layer-row-model.ts",
       "exportName": "buildMotionGroupRowModel",
       "reason": "svelte-port: used in Svelte markup ({#await}, {@const}) that fallow does not read."
     },
     {
-      "path": "src/features/editor/components/editor/index.ts",
+      "path": "ui/src/features/editor/components/editor/index.ts",
       "exportName": "LoadedEditor",
       "reason": "svelte-port: the barrel of a component folder, exporting it under the name the React file did."
     },
     {
-      "path": "src/features/editor/components/properties-sidebar/clip-panel/subtitle-section/index.ts",
+      "path": "ui/src/features/editor/components/properties-sidebar/clip-panel/subtitle-section/index.ts",
       "exportName": "SubtitleSection",
       "reason": "svelte-port: the barrel of a component folder, exporting it under the name the React file did."
     },
     {
-      "path": "src/features/editor/deps/effects-contract.ts",
+      "path": "ui/src/features/editor/deps/effects-contract.ts",
       "exportName": "ColorGradeSection",
       "reason": "deps-contract: part of the seam FreeCut's React consumers used; the Svelte UI reaches it through another adapter."
     },
     {
-      "path": "src/features/editor/deps/projects-contract.ts",
+      "path": "engine/src/features/editor/deps/projects-contract.ts",
       "exportName": "createProjectUpgradeBackup",
       "reason": "deps-contract: part of the seam FreeCut's React consumers used; the Svelte UI reaches it through another adapter."
     },
     {
-      "path": "src/features/editor/deps/projects-contract.ts",
+      "path": "engine/src/features/editor/deps/projects-contract.ts",
       "exportName": "formatProjectUpgradeBackupName",
       "reason": "deps-contract: part of the seam FreeCut's React consumers used; the Svelte UI reaches it through another adapter."
     },
     {
-      "path": "src/features/editor/deps/timeline-store-contract.ts",
+      "path": "engine/src/features/editor/deps/timeline-store-contract.ts",
       "exportName": "loadTimeline",
       "reason": "deps-contract: part of the seam FreeCut's React consumers used; the Svelte UI reaches it through another adapter."
     },
     {
-      "path": "src/features/editor/deps/timeline-store-contract.ts",
+      "path": "engine/src/features/editor/deps/timeline-store-contract.ts",
       "exportName": "saveTimeline",
       "reason": "deps-contract: part of the seam FreeCut's React consumers used; the Svelte UI reaches it through another adapter."
     },
     {
-      "path": "src/features/effects/components/panels/gpu-wheels-panel-shared.ts",
+      "path": "ui/src/features/effects/components/panels/gpu-wheels-panel-shared.ts",
       "exportName": "DOCK_RING_GAP",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     },
     {
-      "path": "src/features/export/components/exports-dialog/index.ts",
+      "path": "ui/src/features/export/components/exports-dialog/index.ts",
       "exportName": "ExportsDialog",
       "reason": "svelte-port: the barrel of a component folder, exporting it under the name the React file did."
     },
     {
-      "path": "src/features/export/deps/media-library-contract.ts",
+      "path": "engine/src/features/export/deps/media-library-contract.ts",
       "exportName": "useMediaMetadataById",
       "reason": "deps-contract: part of the seam FreeCut's React consumers used; the Svelte UI reaches it through another adapter."
     },
     {
-      "path": "src/features/export/deps/media-library-contract.ts",
+      "path": "engine/src/features/export/deps/media-library-contract.ts",
       "exportName": "useBrokenMediaIds",
       "reason": "deps-contract: part of the seam FreeCut's React consumers used; the Svelte UI reaches it through another adapter."
     },
     {
-      "path": "src/features/preview/components/video-preview/index.ts",
+      "path": "ui/src/features/preview/components/video-preview/index.ts",
       "exportName": "ColorVideoPreview",
       "reason": "svelte-port: the barrel of a component folder, exporting it under the name the React file did."
     },
     {
-      "path": "src/features/timeline/components/clip-filmstrip/index.test-state.svelte.ts",
+      "path": "ui/src/features/timeline/components/clip-filmstrip/index.test-state.svelte.ts",
       "exportName": "useFilmstripMock",
       "reason": "svelte-port: test state read by vi.mock factories, which fallow does not trace."
     },
     {
-      "path": "src/features/timeline/components/clip-filmstrip/index.test-state.svelte.ts",
+      "path": "ui/src/features/timeline/components/clip-filmstrip/index.test-state.svelte.ts",
       "exportName": "useMediaBlobUrlMock",
       "reason": "svelte-port: test state read by vi.mock factories, which fallow does not trace."
     },
     {
-      "path": "src/features/timeline/components/timeline-drop-ghost-previews.ts",
+      "path": "ui/src/features/timeline/components/timeline-drop-ghost-previews.ts",
       "exportName": "TimelineDropGhostPreviews",
       "reason": "svelte-port: the type of the component's bind:this handle, which fallow does not trace."
     },
     {
-      "path": "src/features/timeline/components/timeline-item/clip-content/lazy-visuals.ts",
+      "path": "ui/src/features/timeline/components/timeline-item/clip-content/lazy-visuals.ts",
       "exportName": "loadClipFilmstrip",
       "reason": "svelte-port: used in Svelte markup ({#await}, {@const}) that fallow does not read."
     },
     {
-      "path": "src/features/timeline/components/timeline-item/clip-content/lazy-visuals.ts",
+      "path": "ui/src/features/timeline/components/timeline-item/clip-content/lazy-visuals.ts",
       "exportName": "loadImageFilmstrip",
       "reason": "svelte-port: used in Svelte markup ({#await}, {@const}) that fallow does not read."
     },
     {
-      "path": "src/features/timeline/components/timeline-item/clip-content/lazy-visuals.ts",
+      "path": "ui/src/features/timeline/components/timeline-item/clip-content/lazy-visuals.ts",
       "exportName": "loadClipWaveform",
       "reason": "svelte-port: used in Svelte markup ({#await}, {@const}) that fallow does not read."
     },
     {
-      "path": "src/features/timeline/components/timeline-item/clip-content/lazy-visuals.ts",
+      "path": "ui/src/features/timeline/components/timeline-item/clip-content/lazy-visuals.ts",
       "exportName": "loadCompoundClipWaveform",
       "reason": "svelte-port: used in Svelte markup ({#await}, {@const}) that fallow does not read."
     },
     {
-      "path": "src/features/timeline/components/timeline-item/clip-content/types.ts",
+      "path": "ui/src/features/timeline/components/timeline-item/clip-content/types.ts",
       "exportName": "MEDIA_LABEL_ROW_HORIZONTAL_PADDING_PX",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     },
     {
-      "path": "src/features/timeline/components/timeline-item/clip-content/types.ts",
+      "path": "ui/src/features/timeline/components/timeline-item/clip-content/types.ts",
       "exportName": "MEDIA_SYNC_OFFSET_BADGE_HORIZONTAL_PADDING_PX",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     },
     {
-      "path": "src/features/timeline/components/timeline-item/clip-content/types.ts",
+      "path": "ui/src/features/timeline/components/timeline-item/clip-content/types.ts",
       "exportName": "MEDIA_SYNC_OFFSET_CHARACTER_WIDTH_PX",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     },
     {
-      "path": "src/lib/router/index.ts",
+      "path": "ui/src/lib/router/index.ts",
       "exportName": "buildHref",
       "reason": "svelte-port: the barrel of a component folder, exporting it under the name the React file did."
     },
     {
-      "path": "src/lib/router/index.ts",
+      "path": "ui/src/lib/router/index.ts",
       "exportName": "interpolatePath",
       "reason": "svelte-port: the barrel of a component folder, exporting it under the name the React file did."
     },
     {
-      "path": "src/runtime/composition-runtime/components/mock-state.svelte.ts",
+      "path": "ui/src/runtime/composition-runtime/components/mock-state.svelte.ts",
       "exportName": "mockState",
       "reason": "svelte-port: test state read by vi.mock factories, which fallow does not trace."
     },
     {
-      "path": "src/runtime/player/video/VideoSourcePoolContext.ts",
+      "path": "ui/src/runtime/player/video/VideoSourcePoolContext.ts",
       "exportName": "setVideoSourcePool",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     },
     {
-      "path": "src/shared/logging/perf-marks.ts",
+      "path": "engine/src/shared/logging/perf-marks.ts",
       "exportName": "perfMarkRender",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     },
     {
-      "path": "src/shared/state/audio-skim-meter.ts",
+      "path": "engine/src/shared/state/audio-skim-meter.ts",
       "exportName": "getAudioSkimMeterVersion",
       "reason": "svelte-port: exported as FreeCut has it; only its React UI imported it."
     }

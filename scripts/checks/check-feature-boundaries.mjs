@@ -3,32 +3,27 @@
 import fs from 'node:fs';
 import process from 'node:process';
 import {
-  FEATURES_DIR,
-  collectFeatureFiles,
+  collectSourceFiles,
   collectSpecifiers,
-  relativeToRoot,
+  displayPath,
+  moduleId,
   resolveRelativeSpecifier,
   stripQueryAndHash,
-} from './feature-boundary-context.mjs';
+} from './source-tree.mjs';
 
 function getFeatureNameFromFeatureFile(absolutePath) {
-  const relative = relativeToRoot(absolutePath);
+  const relative = moduleId(absolutePath);
   const match = relative.match(/^src\/features\/([^/]+)\//);
   return match?.[1] ?? null;
 }
 
 function isFeatureDepsFile(absolutePath) {
-  const relative = relativeToRoot(absolutePath);
+  const relative = moduleId(absolutePath);
   return /^src\/features\/[^/]+\/deps\//.test(relative);
 }
 
 function checkFeatureBoundaries() {
-  if (!fs.existsSync(FEATURES_DIR)) {
-    console.error('Cannot find src/features directory.');
-    process.exit(1);
-  }
-
-  const files = collectFeatureFiles();
+  const files = collectSourceFiles('features');
   const violations = [];
 
   for (const file of files) {
@@ -51,7 +46,7 @@ function checkFeatureBoundaries() {
         if (targetFeature && targetFeature !== fromFeature) {
           violations.push({
             type: 'alias',
-            file: relativeToRoot(file),
+            file: displayPath(file),
             specifier,
             target: `src/features/${targetFeature}`,
           });
@@ -64,7 +59,7 @@ function checkFeatureBoundaries() {
       const resolvedPath = resolveRelativeSpecifier(file, normalizedSpecifier);
       if (!resolvedPath) continue;
 
-      const normalizedResolved = relativeToRoot(resolvedPath);
+      const normalizedResolved = moduleId(resolvedPath);
       const targetMatch = normalizedResolved.match(/^src\/features\/([^/]+)\//);
       if (!targetMatch) continue;
 
@@ -72,9 +67,9 @@ function checkFeatureBoundaries() {
       if (targetFeature !== fromFeature) {
         violations.push({
           type: 'relative',
-          file: relativeToRoot(file),
+          file: displayPath(file),
           specifier,
-          target: normalizedResolved,
+          target: displayPath(resolvedPath),
         });
       }
     }

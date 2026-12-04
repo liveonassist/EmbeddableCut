@@ -28,18 +28,15 @@
  */
 
 import fs from 'node:fs';
-import path from 'node:path';
 import process from 'node:process';
 import {
   collectSourceFiles,
   collectSpecifiers,
-  normalizePath,
+  displayPath,
+  moduleId,
   resolveRelativeSpecifier,
   stripQueryAndHash,
-} from './feature-import-utils.mjs';
-
-const ROOT_DIR = process.cwd();
-const SRC_DIR = path.join(ROOT_DIR, 'src');
+} from './source-tree.mjs';
 
 /**
  * Entry points that compose features by design, and are therefore allowed to
@@ -81,10 +78,6 @@ const FORBIDDEN_DOWNWARD_IMPORTS = {
 /** The only runtime files allowed to import from src/features. */
 const RUNTIME_CONTRACT_PATTERN = /^src\/runtime\/.*\/deps\/[^/]*-contract\.ts$/;
 
-function relativeToRoot(absolutePath) {
-  return normalizePath(path.relative(ROOT_DIR, absolutePath));
-}
-
 function getLayer(relativePath) {
   return relativePath.match(/^src\/([^/]+)\//)?.[1] ?? null;
 }
@@ -110,15 +103,15 @@ function resolveTargetLayer(fromFile, rawSpecifier) {
   const resolvedPath = resolveRelativeSpecifier(fromFile, specifier);
   if (!resolvedPath) return null;
 
-  return getLayer(relativeToRoot(resolvedPath));
+  return getLayer(moduleId(resolvedPath));
 }
 
 function createViolation(rule, file, specifier, message) {
-  return { rule, file: relativeToRoot(file), specifier, message };
+  return { rule, file: displayPath(file), specifier, message };
 }
 
 function checkFile(file, violations) {
-  const relativePath = relativeToRoot(file);
+  const relativePath = moduleId(file);
   const layer = getLayer(relativePath);
   const compositionRoot = isCompositionRoot(relativePath);
   const forbiddenUpward = compositionRoot ? [] : (FORBIDDEN_DOWNWARD_IMPORTS[layer] ?? []);
@@ -185,12 +178,7 @@ function checkFile(file, violations) {
 }
 
 function main() {
-  if (!fs.existsSync(SRC_DIR)) {
-    console.error('Cannot find src directory.');
-    process.exit(1);
-  }
-
-  const files = collectSourceFiles(SRC_DIR);
+  const files = collectSourceFiles();
   const violations = [];
 
   for (const file of files) {

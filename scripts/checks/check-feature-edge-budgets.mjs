@@ -6,7 +6,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 const ROOT_DIR = process.cwd();
-const REPORT_SCRIPT = path.join(ROOT_DIR, 'scripts', 'report-feature-edges.mjs');
+const REPORT_SCRIPT = path.join(import.meta.dirname, 'report-feature-edges.mjs');
 
 const EDGE_BUDGETS = [
   // Re-baselined for the editor's intentionally split timeline adapter surface:

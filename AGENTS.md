@@ -30,7 +30,7 @@ Each project subdirectory owns an `AGENTS.md` describing its stack, commands, an
 - `web/` — `@embeddablecut/web`: the editor app's build: the UI's app as a static PWA, plus the headless harness page.
 - `render/` — `@embeddablecut/render`: the headless renderer, driving the harness in Chrome.
 - `schemas/` — generated JSON Schema for the portable formats; [`docs/SCHEMAS.md`](docs/SCHEMAS.md) is the policy.
-- `scripts/checks/` — the architecture ratchets, run over both trees by `overlay.mjs`.
+- `scripts/checks/` — the architecture ratchets, run over both source trees as one module space (`source-tree.mjs`).
 - `flake.nix` — the dev shell, packages, and checks.
 - `justfile`, `tasks/`, `scripts/tasks/` — the command interface: one `mod` per group, with anything longer than a few lines in a script.
 - `docs/` — contributor docs, linked from `README.md`.

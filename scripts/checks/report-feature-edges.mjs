@@ -3,22 +3,22 @@
 import fs from 'node:fs';
 import process from 'node:process';
 import {
-  FEATURES_DIR,
-  collectFeatureFiles,
+  collectSourceFiles,
   collectSpecifiers,
-  relativeToRoot,
+  displayPath,
+  moduleId,
   resolveRelativeSpecifier,
   stripQueryAndHash,
-} from './feature-boundary-context.mjs';
+} from './source-tree.mjs';
 
 function getFeatureNameFromFeatureFile(absolutePath) {
-  const relative = relativeToRoot(absolutePath);
+  const relative = moduleId(absolutePath);
   const match = relative.match(/^src\/features\/([^/]+)\//);
   return match?.[1] ?? null;
 }
 
 function isFeatureDepsFile(absolutePath) {
-  const relative = relativeToRoot(absolutePath);
+  const relative = moduleId(absolutePath);
   return /^src\/features\/[^/]+\/deps\//.test(relative);
 }
 
@@ -30,7 +30,7 @@ function isFeatureDepsFile(absolutePath) {
  * deps/ directory like any other adapter.
  */
 function isTestOnlySeam(absolutePath) {
-  const relative = relativeToRoot(absolutePath);
+  const relative = moduleId(absolutePath);
   return /-test-helpers(-contract)?\.ts$/.test(relative);
 }
 
@@ -51,7 +51,7 @@ function resolveTargetFeature(fromFile, rawSpecifier) {
   const resolvedPath = resolveRelativeSpecifier(fromFile, normalizedSpecifier);
   if (!resolvedPath) return null;
 
-  const normalizedResolved = relativeToRoot(resolvedPath);
+  const normalizedResolved = moduleId(resolvedPath);
   const targetMatch = normalizedResolved.match(/^src\/features\/([^/]+)\//);
   return targetMatch?.[1] ?? null;
 }
@@ -101,12 +101,7 @@ function printTable(title, rows) {
 }
 
 function reportFeatureEdges() {
-  if (!fs.existsSync(FEATURES_DIR)) {
-    console.error('Cannot find src/features directory.');
-    process.exit(1);
-  }
-
-  const files = collectFeatureFiles();
+  const files = collectSourceFiles('features');
   const directEdges = new Map();
   const adapterEdges = new Map();
 
@@ -118,7 +113,7 @@ function reportFeatureEdges() {
     const source = fs.readFileSync(file, 'utf8');
     const specifiers = collectSpecifiers(source);
     const isDepsFile = isFeatureDepsFile(file);
-    const filePath = relativeToRoot(file);
+    const filePath = displayPath(file);
 
     for (const specifier of specifiers) {
       const toFeature = resolveTargetFeature(file, specifier);

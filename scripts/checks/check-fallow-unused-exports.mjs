@@ -6,7 +6,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 const ROOT_DIR = process.cwd();
-const ALLOWLIST_PATH = path.join(ROOT_DIR, 'scripts', 'fallow-unused-exports.allowlist.json');
+const ALLOWLIST_PATH = path.join(import.meta.dirname, 'fallow-unused-exports.allowlist.json');
 const FALLOW_PACKAGE = 'fallow@2.89.0';
 
 function normalizePath(filePath) {
@@ -124,7 +124,7 @@ function main() {
   }
 
   if (newFindings.length > 0 || staleEntries.length > 0) {
-    console.error('\nUpdate scripts/fallow-unused-exports.allowlist.json after reviewing the changed export surface.');
+    console.error('\nUpdate scripts/checks/fallow-unused-exports.allowlist.json after reviewing the changed export surface.');
     process.exit(1);
   }
 }

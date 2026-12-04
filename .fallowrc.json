@@ -1,26 +1,30 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "entry": [
-    "src/index.{ts,tsx,js,jsx}",
-    "src/main.{ts,tsx,js,jsx}",
-    "src/test/setup.ts",
-    // EmbeddableCut's public engine surface, and the SDK over it (assembled
-    // beside FreeCut's tree by scripts/checks/overlay.mjs).
-    "src/schema/index.ts",
+    // The editor app's entry (index.html loads it as @embeddablecut/ui/app),
+    // the page iframes load, and the UI's package surface.
+    "ui/src/index.ts",
+    "ui/src/main.ts",
+    "ui/src/bootstrap.ts",
+    "ui/src/embed/frame-entry.ts",
+    // The engine's public schema surface, and the SDK over the engine.
+    "engine/src/schema/index.ts",
     "sdk/src/index.ts",
     "sdk/src/harness/harness.ts",
-    // The app's entry (index.html loads it as @embeddablecut/ui/app) and the
-    // editor page iframes load.
-    "src/bootstrap.ts",
-    "src/embed/frame-entry.ts",
-    "headless/probe.mjs",
-    "headless/smoke.mjs",
-    "headless/media-smoke.mjs"
+    // Tests and their setup, so what only a test uses counts as used.
+    "engine/src/test/setup.ts",
+    "ui/src/test/setup.ts",
+    "{engine,ui,sdk}/src/**/*.test.ts",
+    // The render CLIs and suites, and the repo's own scripts.
+    "render/*.mjs",
+    "scripts/**/*.mjs",
+    "{engine,ui}/scripts/*.mjs",
+    "ui/svelte.config.js"
   ],
   "ignorePatterns": [
     // Static reachability cannot see URL-loaded assets such as /sw.js
     // and /moss-tts/moss_tts.worker.js.
-    "public/**"
+    "web/public/**"
   ],
   "duplicates": {
     // Hide pair-only clones; focus on widespread copy-paste
@@ -45,95 +49,78 @@
       "**/*.test.ts",
       "**/*.test.tsx",
       "**/*.test.mjs",
-      "scripts/check-fallow-*.mjs",
-      "scripts/headless-coverage.mjs",
-      "headless/test.mjs",
-      "src/runtime/composition-runtime/components/item-content.tsx",
-      "src/features/preview/components/video-preview.tsx",
-      "src/features/preview/components/color-scopes-view.tsx",
-      "src/features/preview/hooks/use-preview-renderer-controller.ts",
-      "src/features/preview/hooks/use-preview-render-pump-controller.ts",
-      "src/features/preview/hooks/use-throttled-frame.ts",
-      "src/features/preview/utils/render-pump-preseek.ts",
-      "src/features/editor/utils/color-grade-thumbnail-treatment.ts",
-      "src/features/editor/hooks/use-color-playhead-auto-select.ts",
-      "src/features/effects/components/panels/gpu-wheels-panel.tsx",
-      "src/features/effects/components/panels/gpu-curves-panel.tsx",
-      "src/features/timeline/components/timeline.tsx",
-      "src/features/timeline/services/reverse-conform-service.ts"
+      "engine/src/features/preview/utils/render-pump-preseek.ts",
+      "ui/src/features/editor/utils/color-grade-thumbnail-treatment.ts",
+      "engine/src/features/timeline/services/reverse-conform-service.ts"
     ]
   },
   "usedClassMembers": ["addEventListener", "removeEventListener"],
   "rules": {},
   "ignoreExports": [
     {
-      "file": "src/features/timeline/constants.ts",
+      "file": "engine/src/features/timeline/constants.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/shared/timeline/defaults.ts",
+      "file": "engine/src/shared/timeline/defaults.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/runtime/renderer/client-renderer.ts",
+      "file": "engine/src/runtime/renderer/client-renderer.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/types/export.ts",
+      "file": "engine/src/types/export.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/features/timeline/stores/new-track-zone-preview-store.ts",
+      "file": "engine/src/features/timeline/stores/new-track-zone-preview-store.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/features/timeline/utils/new-track-zone-media.ts",
+      "file": "engine/src/features/timeline/utils/new-track-zone-media.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/features/timeline/deps/media-library-resolver.ts",
+      "file": "engine/src/features/timeline/deps/media-library-resolver.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/features/timeline/utils/generated-layer-items.ts",
+      "file": "engine/src/features/timeline/utils/generated-layer-items.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/features/keyframes/utils/animated-crop-resolver.ts",
+      "file": "engine/src/features/keyframes/utils/animated-crop-resolver.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/shared/utils/media-crop.ts",
+      "file": "engine/src/shared/utils/media-crop.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/features/media-library/deps/timeline-actions.ts",
+      "file": "engine/src/features/media-library/deps/timeline-stores.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/features/media-library/deps/timeline-stores.ts",
+      "file": "engine/src/features/preview/deps/timeline-source-edit.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/features/preview/deps/timeline-source-edit.ts",
+      "file": "engine/src/features/preview/deps/timeline-utils.ts",
       "exports": ["*"]
     },
     {
-      "file": "src/features/preview/deps/timeline-utils.ts",
-      "exports": ["*"]
-    },
-    {
-      "file": "src/features/editor/deps/timeline-cache.ts",
+      "file": "engine/src/features/editor/deps/timeline-cache.ts",
       "exports": ["*"]
     },
     {
       // Consumed via a dynamic import('@/infrastructure/storage') in the render
       // queue runner, which static reachability cannot follow.
-      "file": "src/infrastructure/storage/index.ts",
+      "file": "engine/src/infrastructure/storage/index.ts",
       "exports": ["saveExportFile"]
     },
     {
-      "file": "src/features/editor/deps/timeline-store.ts",
+      "file": "engine/src/features/editor/deps/timeline-store.ts",
       "exports": ["*"]
     }
   ]

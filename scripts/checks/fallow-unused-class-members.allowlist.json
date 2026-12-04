@@ -1,7 +1,7 @@
 {
   "unusedClassMembers": [
     {
-      "path": "src/runtime/renderer/canvas-pool.ts",
+      "path": "engine/src/runtime/renderer/canvas-pool.ts",
       "reason": "Audited as a live typed-call surface after the unused-class-members cleanup pass.",
       "members": [
         {
@@ -12,7 +12,7 @@
       ]
     },
     {
-      "path": "src/runtime/renderer/canvas-video-extractor.ts",
+      "path": "engine/src/runtime/renderer/canvas-video-extractor.ts",
       "reason": "Audited as a live extractor API reached through shared wrappers and preview/export renderers.",
       "members": [
         {
@@ -58,7 +58,7 @@
       ]
     },
     {
-      "path": "src/runtime/renderer/shared-video-extractor.ts",
+      "path": "engine/src/runtime/renderer/shared-video-extractor.ts",
       "reason": "SharedVideoExtractorPool is consumed through the client renderer's pool abstraction; dispose releases every extractor lane during renderer teardown.",
       "members": [
         {
@@ -69,7 +69,7 @@
       ]
     },
     {
-      "path": "src/runtime/renderer/gpu-media-uploads.ts",
+      "path": "engine/src/runtime/renderer/gpu-media-uploads.ts",
       "reason": "EmbeddableCut: reached through ItemRenderContext.gpuMediaUploads, an optional field the analysis doesn't follow.",
       "members": [
         {
@@ -90,7 +90,7 @@
       ]
     },
     {
-      "path": "src/features/media-library/transcription/browser-transcriber.ts",
+      "path": "engine/src/features/media-library/transcription/browser-transcriber.ts",
       "reason": "Audited as a live transcription service API reached through adapter instances.",
       "members": [
         {
@@ -106,7 +106,7 @@
       ]
     },
     {
-      "path": "src/features/preview/utils/scrubbing-cache.ts",
+      "path": "engine/src/features/preview/utils/scrubbing-cache.ts",
       "reason": "Audited as a live preview cache API reached through render-pump and export cache integration.",
       "members": [
         {
@@ -117,7 +117,7 @@
       ]
     },
     {
-      "path": "src/infrastructure/audio/time-stretch.ts",
+      "path": "engine/src/infrastructure/audio/time-stretch.ts",
       "reason": "Audited as retained SoundTouch-compatible audio algorithm API surface.",
       "members": [
         {
@@ -164,7 +164,7 @@
       ]
     },
     {
-      "path": "src/infrastructure/gpu-compositor/compositor-pipeline.ts",
+      "path": "engine/src/infrastructure/gpu-compositor/compositor-pipeline.ts",
       "reason": "Audited as a live GPU compositor API reached through typed render contexts.",
       "members": [
         {
@@ -180,7 +180,7 @@
       ]
     },
     {
-      "path": "src/infrastructure/gpu-effects/effects-pipeline.ts",
+      "path": "engine/src/infrastructure/gpu-effects/effects-pipeline.ts",
       "reason": "Audited as a live GPU effects API reached through export and preview typed contexts.",
       "members": [
         {
@@ -221,7 +221,7 @@
       ]
     },
     {
-      "path": "src/infrastructure/gpu-masks/mask-texture-manager.ts",
+      "path": "engine/src/infrastructure/gpu-masks/mask-texture-manager.ts",
       "reason": "Audited as a live compositor fallback-mask API.",
       "members": [
         {
@@ -232,7 +232,7 @@
       ]
     },
     {
-      "path": "src/infrastructure/gpu-scopes/scope-renderer.ts",
+      "path": "engine/src/infrastructure/gpu-scopes/scope-renderer.ts",
       "reason": "Audited as a live color-scopes renderer API reached through refs and GPU setup helpers.",
       "members": [
         {
@@ -273,7 +273,7 @@
       ]
     },
     {
-      "path": "src/infrastructure/gpu-transitions/transition-pipeline.ts",
+      "path": "engine/src/infrastructure/gpu-transitions/transition-pipeline.ts",
       "reason": "Audited as a live GPU transition API reached through typed item render contexts.",
       "members": [
         {
@@ -289,7 +289,7 @@
       ]
     },
     {
-      "path": "src/infrastructure/lottie/lottie-frame-provider.ts",
+      "path": "engine/src/infrastructure/lottie/lottie-frame-provider.ts",
       "reason": "Live provider surface: LottieRenderer is constructed by preview/source-composition and the composition-runtime player; renderFrame is called through the LottieExportProvider-typed field in canvas-item-renderer.",
       "members": [
         {
@@ -305,7 +305,7 @@
       ]
     },
     {
-      "path": "src/runtime/player/clock/Clock.ts",
+      "path": "engine/src/runtime/player/clock/Clock.ts",
       "reason": "Audited as retained player clock API used through hooks, external clock injection, and public controls.",
       "members": [
         {
@@ -419,7 +419,7 @@
       ]
     },
     {
-      "path": "src/runtime/player/player-emitter.ts",
+      "path": "engine/src/runtime/player/player-emitter.ts",
       "reason": "Audited as retained player event surface and dispatch API.",
       "members": [
         {
@@ -480,7 +480,7 @@
       ]
     },
     {
-      "path": "src/runtime/player/video/VideoSourcePool.ts",
+      "path": "engine/src/runtime/player/video/VideoSourcePool.ts",
       "reason": "Audited as a live video source pool API reached through preview/export integrations.",
       "members": [
         {
@@ -589,18 +589,7 @@
       ]
     },
     {
-      "path": "sdk/src/extensions.ts",
-      "reason": "Public SDK API: hosts call it; nothing inside the repository has to.",
-      "members": [
-        {
-          "parentName": "ExtensionHost",
-          "memberName": "subscribe",
-          "kind": "class_method"
-        }
-      ]
-    },
-    {
-      "path": "src/components/ui/select/context.ts",
+      "path": "ui/src/components/ui/select/context.ts",
       "reason": "svelte-port: the Select primitive's context, read by its parts in Svelte markup that fallow does not read.",
       "members": [
         {
@@ -626,7 +615,7 @@
       ]
     },
     {
-      "path": "src/extensions/registry.svelte.ts",
+      "path": "ui/src/extensions/registry.svelte.ts",
       "reason": "The UI contributions API, read by the editor regions in Svelte markup and $derived expressions that fallow does not read.",
       "members": [
         {
@@ -657,7 +646,7 @@
       ]
     },
     {
-      "path": "src/lib/router/router.svelte.ts",
+      "path": "ui/src/lib/router/router.svelte.ts",
       "reason": "svelte-port: TanStack Router's router API; used by its tests.",
       "members": [
         {

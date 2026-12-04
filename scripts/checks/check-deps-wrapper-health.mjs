@@ -6,14 +6,12 @@ import process from 'node:process';
 import {
   collectSourceFiles,
   collectSpecifiers,
-  normalizePath,
+  displayPath,
+  moduleId,
   resolveImportTarget,
   resolveRelativeSpecifier,
-} from './feature-import-utils.mjs';
+} from './source-tree.mjs';
 
-const ROOT_DIR = process.cwd();
-const SRC_DIR = path.join(ROOT_DIR, 'src');
-const FEATURES_DIR = path.join(SRC_DIR, 'features');
 const CONTRACT_FILE_REGEX = /-contract\.(ts|tsx)$/;
 const WRAPPER_EXPORT_REGEX = /^export\s+\*\s+from\s+["'](\.\/[^"']+-contract(?:\.[a-z]+)?)["'];?$/;
 
@@ -39,8 +37,7 @@ function detectWrapperContractSpecifier(source) {
 }
 
 function getDepsFileMeta(absolutePath) {
-  const relative = normalizePath(path.relative(ROOT_DIR, absolutePath));
-  const match = relative.match(/^src\/features\/([^/]+)\/deps\/(.+)$/);
+  const match = moduleId(absolutePath).match(/^src\/features\/([^/]+)\/deps\/(.+)$/);
   if (!match) return null;
 
   const ownerFeature = match[1];
@@ -48,20 +45,15 @@ function getDepsFileMeta(absolutePath) {
   const isContractFile = CONTRACT_FILE_REGEX.test(path.basename(depsFilePath));
   return {
     ownerFeature,
-    relativePath: relative,
+    relativePath: displayPath(absolutePath),
     isContractFile,
     absolutePath,
   };
 }
 
 function main() {
-  if (!fs.existsSync(FEATURES_DIR)) {
-    console.error('Cannot find src/features directory.');
-    process.exit(1);
-  }
-
-  const allSourceFiles = collectSourceFiles(SRC_DIR);
-  const depsFiles = collectSourceFiles(FEATURES_DIR)
+  const allSourceFiles = collectSourceFiles();
+  const depsFiles = collectSourceFiles('features')
     .map(getDepsFileMeta)
     .filter(Boolean);
 
@@ -70,7 +62,7 @@ function main() {
     const source = fs.readFileSync(file, 'utf8');
     const specifiers = collectSpecifiers(source);
     for (const specifier of specifiers) {
-      const target = resolveImportTarget(ROOT_DIR, file, specifier);
+      const target = resolveImportTarget(file, specifier);
       if (!target) continue;
 
       if (!importersByTarget.has(target)) {
@@ -92,13 +84,13 @@ function main() {
     const importerSet = importersByTarget.get(file.absolutePath) ?? new Set();
     const importers = [...importerSet]
       .filter((importer) => importer !== file.absolutePath)
-      .map((importer) => normalizePath(path.relative(ROOT_DIR, importer)))
+      .map(displayPath)
       .sort();
 
     wrappers.push({
       file: file.relativePath,
       contract: contractPath
-        ? normalizePath(path.relative(ROOT_DIR, contractPath))
+        ? displayPath(contractPath)
         : null,
       importers,
       importerCount: importers.length,

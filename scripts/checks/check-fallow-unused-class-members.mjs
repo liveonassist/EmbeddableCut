@@ -6,7 +6,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 const ROOT_DIR = process.cwd();
-const ALLOWLIST_PATH = path.join(ROOT_DIR, 'scripts', 'fallow-unused-class-members.allowlist.json');
+const ALLOWLIST_PATH = path.join(import.meta.dirname, 'fallow-unused-class-members.allowlist.json');
 const FALLOW_PACKAGE = 'fallow@2.89.0';
 
 function normalizePath(filePath) {
@@ -246,7 +246,7 @@ function main() {
 
   if (newFindings.length > 0 || staleEntries.length > 0 || changedCounts.length > 0) {
     console.error(
-      '\nUpdate scripts/fallow-unused-class-members.allowlist.json after reviewing the changed class-member surface.'
+      '\nUpdate scripts/checks/fallow-unused-class-members.allowlist.json after reviewing the changed class-member surface.'
     );
     process.exit(1);
   }

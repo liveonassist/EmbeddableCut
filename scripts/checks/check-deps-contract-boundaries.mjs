@@ -4,20 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {
-  FEATURES_DIR,
-  ROOT_DIR,
-  collectFeatureFiles,
+  collectSourceFiles,
   collectSpecifiers,
-  normalizePath,
-  relativeToRoot,
+  displayPath,
+  moduleId,
   resolveRelativeSpecifier,
   stripQueryAndHash,
-} from './feature-boundary-context.mjs';
+} from './source-tree.mjs';
 const CONTRACT_FILE_REGEX = /-contract\.(ts|tsx)$/;
 
 function getDepsFileMeta(absolutePath) {
-  const relative = relativeToRoot(absolutePath);
-  const match = relative.match(/^src\/features\/([^/]+)\/deps\/(.+)$/);
+  const match = moduleId(absolutePath).match(/^src\/features\/([^/]+)\/deps\/(.+)$/);
   if (!match) return null;
 
   const ownerFeature = match[1];
@@ -27,7 +24,7 @@ function getDepsFileMeta(absolutePath) {
 
   return {
     ownerFeature,
-    relativePath: relative,
+    relativePath: displayPath(absolutePath),
     depsDir,
     isContractFile,
   };
@@ -50,18 +47,13 @@ function resolveTargetFeature(fromFile, rawSpecifier) {
   const resolvedPath = resolveRelativeSpecifier(fromFile, normalizedSpecifier);
   if (!resolvedPath) return null;
 
-  const normalizedResolved = normalizePath(path.relative(ROOT_DIR, resolvedPath));
+  const normalizedResolved = moduleId(resolvedPath);
   const targetMatch = normalizedResolved.match(/^src\/features\/([^/]+)\//);
   return targetMatch?.[1] ?? null;
 }
 
 function checkDepsContractBoundaries() {
-  if (!fs.existsSync(FEATURES_DIR)) {
-    console.error('Cannot find src/features directory.');
-    process.exit(1);
-  }
-
-  const files = collectFeatureFiles();
+  const files = collectSourceFiles('features');
   const depsFiles = files
     .map((absolutePath) => {
       const meta = getDepsFileMeta(absolutePath);
