@@ -175,7 +175,9 @@ function documentOf(items, assets, { projectSchema = 15 } = {}) {
 
 /**
  * Runs the CLI with `--json`. `killAt` kills the CLI's Chrome renderers once
- * progress passes that percent, `kills` times, as a crash would.
+ * progress passes that percent, `kills` times, as a crash would: once per
+ * attempt, the next only after the CLI reports the crash, since progress the
+ * dying attempt already printed would otherwise spend a kill on it too.
  */
 function runCli(args, { env = {}, killAt, kills = 0 } = {}) {
   return new Promise((resolve) => {
@@ -187,6 +189,7 @@ function runCli(args, { env = {}, killAt, kills = 0 } = {}) {
     let stdout = ''
     let stderr = ''
     let killed = 0
+    let armed = true
     child.stdout.on('data', (chunk) => {
       stdout += chunk
       const lines = stdout.split('\n')
@@ -194,8 +197,12 @@ function runCli(args, { env = {}, killAt, kills = 0 } = {}) {
       for (const line of lines) {
         const event = { ...JSON.parse(line), at: performance.now() - startedAt }
         events.push(event)
+        if (event.code === 'CHROME_CRASHED') armed = true
         if (event.type === 'progress' && killAt !== undefined && event.percent >= killAt) {
-          if (killed < kills && killRenderers(child.pid)) killed++
+          if (armed && killed < kills && killRenderers(child.pid)) {
+            killed++
+            armed = false
+          }
         }
       }
     })
