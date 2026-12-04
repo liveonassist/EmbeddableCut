@@ -18,6 +18,7 @@ import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import { writeDecodedPreviewAudioToRoot } from '@/infrastructure/storage/workspace-fs/decoded-preview-audio'
 import { createLogger } from '@/shared/logging/logger'
 import { ensureAc3DecoderRegistered, isAc3AudioCodec } from '@/shared/utils/ac3-decoder'
+import { PlacedStereoBinWriter } from '@/shared/utils/audio-sample-placement'
 import {
   buildDownsampledStereo,
   downmixToStereo,
@@ -123,72 +124,54 @@ async function decode(
 
     const sink = new mb.AudioSampleSink(audioTrack)
 
-    let sampleRate = 48000
-    let binLeftChunks: Float32Array[] = []
-    let binRightChunks: Float32Array[] = []
-    let binAccumFrames = 0
-    let binIndex = 0
-
     // Persist the bin (when we own the workspace handle) BEFORE transferring its
     // buffers to the main thread — transfer neuters the ArrayBuffers, so the
     // write must read them first.
-    const flushBin = async () => {
-      const bin = produceDecodedBin(
-        binIndex,
-        binLeftChunks,
-        binRightChunks,
-        binAccumFrames,
-        sampleRate,
-        storageSampleRate,
-      )
-      binIndex++
-      binLeftChunks = []
-      binRightChunks = []
-      binAccumFrames = 0
+    const bins = new PlacedStereoBinWriter(
+      await getMediaTimeOrigin(input),
+      binDurationSec,
+      async ({ binIndex, leftChunks, rightChunks, frames, sampleRate }) => {
+        const bin = produceDecodedBin(
+          binIndex,
+          leftChunks,
+          rightChunks,
+          frames,
+          sampleRate,
+          storageSampleRate,
+        )
+        if (workspaceRoot) {
+          await persistBinToWorkspace(workspaceRoot, mediaId, bin)
+        }
 
-      if (workspaceRoot) {
-        await persistBinToWorkspace(workspaceRoot, mediaId, bin)
-      }
-
-      const response: AudioDecodeBinResponse = {
-        type: 'bin',
-        requestId,
-        binIndex: bin.binIndex,
-        frames: bin.frames,
-        sampleRate: bin.sampleRate,
-        left: bin.left.buffer as ArrayBuffer,
-        right: bin.right.buffer as ArrayBuffer,
-      }
-      self.postMessage(response, { transfer: [response.left, response.right] })
-    }
+        const response: AudioDecodeBinResponse = {
+          type: 'bin',
+          requestId,
+          binIndex: bin.binIndex,
+          frames: bin.frames,
+          sampleRate: bin.sampleRate,
+          left: bin.left.buffer as ArrayBuffer,
+          right: bin.right.buffer as ArrayBuffer,
+        }
+        self.postMessage(response, { transfer: [response.left, response.right] })
+      },
+    )
 
     for await (const sample of sink.samples() as AsyncIterable<DecodeSampleData>) {
       try {
-        if (sample.sampleRate && sample.sampleRate > 0) {
-          sampleRate = sample.sampleRate
-        }
-
         const chunk = extractStereoChunk(sample)
         if (!chunk) {
           continue
         }
-
-        binLeftChunks.push(chunk.left)
-        binRightChunks.push(chunk.right)
-        binAccumFrames += chunk.frameCount
-
-        const binFramesAtSource = binDurationSec * sampleRate
-        if (binAccumFrames >= binFramesAtSource) {
-          await flushBin()
-        }
+        await bins.add(
+          chunk,
+          Number.isFinite(sample.timestamp) ? Number(sample.timestamp) : null,
+          sample.sampleRate && sample.sampleRate > 0 ? sample.sampleRate : 48000,
+        )
       } finally {
         sample.close()
       }
     }
-
-    if (binAccumFrames > 0) {
-      await flushBin()
-    }
+    const binIndex = await bins.finish()
 
     const complete: AudioDecodeCompleteResponse = {
       type: 'complete',

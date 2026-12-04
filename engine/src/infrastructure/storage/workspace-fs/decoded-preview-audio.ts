@@ -2,10 +2,10 @@
  * Decoded preview audio (for non-browser codecs like AC-3/EC-3) backed by
  * the workspace folder.
  *
- *   media/{mediaId}/cache/decoded-audio/meta.json            ← DecodedPreviewAudioMeta
- *   media/{mediaId}/cache/decoded-audio/bin-{N}.meta.json    ← DecodedPreviewAudioBin minus {left,right}
- *   media/{mediaId}/cache/decoded-audio/left-{N}.bin         ← Int16 PCM binary (left channel)
- *   media/{mediaId}/cache/decoded-audio/right-{N}.bin        ← Int16 PCM binary (right channel)
+ *   media/{mediaId}/cache/decoded-audio-v2/meta.json            ← DecodedPreviewAudioMeta
+ *   media/{mediaId}/cache/decoded-audio-v2/bin-{N}.meta.json    ← DecodedPreviewAudioBin minus {left,right}
+ *   media/{mediaId}/cache/decoded-audio-v2/left-{N}.bin         ← Int16 PCM binary (left channel)
+ *   media/{mediaId}/cache/decoded-audio-v2/right-{N}.bin        ← Int16 PCM binary (right channel)
  *
  * Preserves the legacy API exactly: `get/saveDecodedPreviewAudio(id)`
  * where id is either `mediaId` (meta) or `${mediaId}:bin:${binIndex}` (bin).
@@ -20,7 +20,7 @@ import { createLogger } from '@/shared/logging/logger'
 
 import { requireWorkspaceRoot } from './root'
 import { readArrayBuffer, readJson, removeEntry, writeBlob, writeJsonAtomic } from './fs-primitives'
-import { decodedAudioBinPath, decodedAudioDir } from './paths'
+import { decodedAudioBinPath, decodedAudioDir, legacyDecodedAudioPaths } from './paths'
 
 const logger = createLogger('WorkspaceFS:DecodedAudio')
 
@@ -102,6 +102,10 @@ export async function writeDecodedPreviewAudioToRoot(
   try {
     if (data.kind === 'meta') {
       await writeJsonAtomic(root, decodedAudioMetaPath(data.mediaId), data)
+      // The decode is complete, so what it replaces can go.
+      for (const legacy of legacyDecodedAudioPaths(data.mediaId)) {
+        await removeEntry(root, legacy, { recursive: true }).catch(() => {})
+      }
       return
     }
     if (data.kind === 'bin') {

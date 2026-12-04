@@ -10,6 +10,7 @@ import {
 } from '@/infrastructure/browser/mediabunny-input-source'
 import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import { ensureAc3DecoderRegistered, isAc3AudioCodec } from '@/shared/utils/ac3-decoder'
+import { placeAudioSample } from '@/shared/utils/audio-sample-placement'
 import type { DecodedAudio } from './types'
 
 const log = createLogger('CanvasAudio/decode')
@@ -44,9 +45,6 @@ interface AudioDecodeAccumulator {
   /** Silence owed before the next sample, held until the channel count is known. */
   pendingSilenceFrames: number
 }
-
-/** A gap between samples smaller than this is timestamp rounding, not silence. */
-const GAP_TOLERANCE_FRAMES = 2
 
 function createAudioChannelBackfill(totalFrames: number): Float32Array[] {
   if (totalFrames === 0) return []
@@ -128,21 +126,15 @@ export async function decodeAudioRangeFromSink(
 
   for await (const sample of sink.samples(startTime, endTime)) {
     try {
-      // EmbeddableCut: each sample goes where its timestamp puts it. The first
-      // starts at the codec frame holding startTime, up to a frame early (1,024
-      // samples in AAC); kept, it shifted every windowed export window late, a
-      // click at each edge. A track that starts later than startTime (MPEG-TS,
-      // an edited MP4) or has a hole in it is owed silence there; without it
-      // the sound ran ahead of the picture by the gap.
+      // Each sample goes where its timestamp puts it. The first starts at the
+      // codec frame holding startTime, up to a frame early (1,024 samples in
+      // AAC); kept, it shifted every windowed export window late, a click at
+      // each edge.
       const at = Math.round((sample.timestamp - startTime) * sample.sampleRate)
       const written = state.totalFrames + state.pendingSilenceFrames
-      const first = written === 0
-      if (at - written > (first ? 0 : GAP_TOLERANCE_FRAMES)) {
-        state.pendingSilenceFrames += at - written
-      }
-      const overlap = written - at
-      const skip = first || overlap > GAP_TOLERANCE_FRAMES ? Math.max(0, overlap) : 0
-      appendDecodedAudioSample(state, sample, itemId, skip)
+      const { silenceFrames, skipFrames } = placeAudioSample(at, written, written === 0)
+      state.pendingSilenceFrames += silenceFrames
+      appendDecodedAudioSample(state, sample, itemId, skipFrames)
     } finally {
       sample.close()
     }

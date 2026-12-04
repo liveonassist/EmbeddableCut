@@ -28,8 +28,8 @@ normal tools. AI coding agents can read them directly without a browser.
 |           |-- filmstrip/     <- timeline frame thumbnails (0.jpg, 1.jpg, ...)
 |           |-- waveform/      <- audio peaks (binned binary + multi-res.bin)
 |           |-- gif-frames/    <- pre-extracted GIF frames
-|           |-- decoded-audio/ <- chunked PCM for preview playback
-|           |-- preview-audio.wav  <- conformed WAV for non-browser codecs
+|           |-- decoded-audio-v2/   <- chunked PCM for preview playback
+|           |-- preview-audio-v2.wav <- conformed WAV for non-browser codecs
 |           `-- ai/            <- transcripts, captions, scene cuts, ...
 `-- content/
     |-- <hash[0:2]>/<hash>/    <- content-addressable source dedup (reserved)

@@ -34,6 +34,7 @@ import {
 } from '@/infrastructure/storage'
 import { getWorkspaceRoot } from '@/infrastructure/storage/workspace-fs/root'
 import { ensureAc3DecoderRegistered, isAc3AudioCodec } from '@/shared/utils/ac3-decoder'
+import { PlacedStereoBinWriter } from '@/shared/utils/audio-sample-placement'
 import { createManagedWorker, type ManagedWorker } from '@/shared/utils/managed-worker'
 import type { DecodedPreviewAudioMeta, DecodedPreviewAudioBin } from '@/types/storage'
 import {
@@ -1271,14 +1272,16 @@ async function decodeFullAudio(
 
       const sink = new mb.AudioSampleSink(audioTrack)
 
-      let sampleRate = 48000
-
-      // Per-bin accumulation for progressive persistence
-      let binLeftChunks: Float32Array[] = []
-      let binRightChunks: Float32Array[] = []
-      let binAccumFrames = 0
-      let binIndex = 0
       const binFlushPromises: Array<Promise<DecodedAudioBinData>> = []
+      const bins = new PlacedStereoBinWriter(
+        await getMediaTimeOrigin(input),
+        BIN_DURATION_SEC,
+        ({ binIndex, leftChunks, rightChunks, frames, sampleRate }) => {
+          binFlushPromises.push(
+            persistBin(mediaId, binIndex, leftChunks, rightChunks, frames, sampleRate),
+          )
+        },
+      )
 
       for await (const sample of sink.samples()) {
         try {
@@ -1287,45 +1290,16 @@ async function decodeFullAudio(
           if (!chunk) {
             continue
           }
-          if (sampleData.sampleRate && sampleData.sampleRate > 0) {
-            sampleRate = sampleData.sampleRate
-          }
-
-          // Accumulate for current bin
-          binLeftChunks.push(chunk.left)
-          binRightChunks.push(chunk.right)
-          binAccumFrames += chunk.frameCount
-
-          // Flush bin when it reaches the target duration
-          const binFramesAtSource = BIN_DURATION_SEC * sampleRate
-          if (binAccumFrames >= binFramesAtSource) {
-            binFlushPromises.push(
-              persistBin(
-                mediaId,
-                binIndex,
-                binLeftChunks,
-                binRightChunks,
-                binAccumFrames,
-                sampleRate,
-              ),
-            )
-            binIndex++
-            binLeftChunks = []
-            binRightChunks = []
-            binAccumFrames = 0
-          }
+          await bins.add(
+            chunk,
+            Number.isFinite(sampleData.timestamp) ? Number(sampleData.timestamp) : null,
+            sampleData.sampleRate && sampleData.sampleRate > 0 ? sampleData.sampleRate : 48000,
+          )
         } finally {
           sample.close()
         }
       }
-
-      // Flush final partial bin
-      if (binAccumFrames > 0) {
-        binFlushPromises.push(
-          persistBin(mediaId, binIndex, binLeftChunks, binRightChunks, binAccumFrames, sampleRate),
-        )
-        binIndex++
-      }
+      const binIndex = await bins.finish()
 
       // Wait for all bins and assemble playback buffer from downsampled bins.
       const totalBins = binIndex

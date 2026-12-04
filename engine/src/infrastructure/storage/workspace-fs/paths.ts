@@ -27,8 +27,8 @@
  * │           ├── filmstrip/{meta.json,N.jpg}
  * │           ├── waveform/{meta.json,bin-N.bin,multi-res.bin}
  * │           ├── gif-frames/{meta.json,frame-N.png}
- * │           ├── decoded-audio/{meta.json,left-N.bin,right-N.bin}
- * │           ├── preview-audio.wav
+ * │           ├── decoded-audio-v2/{meta.json,left-N.bin,right-N.bin}
+ * │           ├── preview-audio-v2.wav
  * │           └── ai/
  * │               ├── transcript.json
  * │               ├── captions.json
@@ -95,11 +95,20 @@ const MEDIA_CACHE_DIR = 'cache'
 const CACHE_WAVEFORM_DIR = 'waveform'
 const CACHE_FILMSTRIP_DIR = 'filmstrip'
 const CACHE_GIF_FRAMES_DIR = 'gif-frames'
-const CACHE_DECODED_AUDIO_DIR = 'decoded-audio'
+/**
+ * v2 lays decoded samples out by timestamp from the source's time origin, in
+ * bins of exactly their nominal length. v1 joined them end to end: its sound
+ * ran early or late by however far a track's first sample sat from zero, and
+ * bins read from the middle drifted. Its files are removed by the first v2
+ * decode of the media.
+ */
+const CACHE_DECODED_AUDIO_DIR = 'decoded-audio-v2'
+const LEGACY_CACHE_DECODED_AUDIO_DIR = 'decoded-audio'
 const CACHE_AI_DIR = 'ai'
 /** Single file per media under cache/. Non-browser audio codecs are decoded
  *  once to WAV and reused for preview playback. */
-const CACHE_PREVIEW_AUDIO_FILENAME = 'preview-audio.wav'
+const CACHE_PREVIEW_AUDIO_FILENAME = 'preview-audio-v2.wav'
+const LEGACY_CACHE_PREVIEW_AUDIO_FILENAME = 'preview-audio.wav'
 /** Single file per media under cache/waveform/. Header-indexed multi-res
  *  binary format for timeline waveform rendering. */
 const CACHE_WAVEFORM_MULTI_RES_FILENAME = 'multi-res.bin'
@@ -281,6 +290,19 @@ export function filmstripMetaPath(mediaId: string): string[] {
  *  audio for non-browser-native codecs. One WAV per media. */
 export function previewAudioPath(mediaId: string): string[] {
   return [...mediaCacheDir(mediaId), CACHE_PREVIEW_AUDIO_FILENAME]
+}
+
+/** The conformed WAV from before v2 (`CACHE_DECODED_AUDIO_DIR`). */
+export function legacyPreviewAudioPath(mediaId: string): string[] {
+  return [...mediaCacheDir(mediaId), LEGACY_CACHE_PREVIEW_AUDIO_FILENAME]
+}
+
+/** The decoded preview audio caches from before v2 (`CACHE_DECODED_AUDIO_DIR`). */
+export function legacyDecodedAudioPaths(mediaId: string): string[][] {
+  return [
+    [...mediaCacheDir(mediaId), LEGACY_CACHE_DECODED_AUDIO_DIR],
+    legacyPreviewAudioPath(mediaId),
+  ]
 }
 
 function reverseConformDir(mediaId: string): string[] {

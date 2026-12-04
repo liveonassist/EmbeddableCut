@@ -31,7 +31,7 @@ import {
   WORKSPACE_SCHEMA_VERSION,
   filmstripDir,
   mediaDir,
-  previewAudioPath,
+  legacyPreviewAudioPath,
   projectThumbnailPath,
   proxiesRoot,
   waveformMultiResPath,
@@ -265,7 +265,9 @@ async function migratePreviewAudio(
               file.name,
             ])
             if (!blob) return
-            await writeBlob(root, previewAudioPath(mediaId), blob)
+            // Under the v1 name: its samples are laid out the old way, so the
+            // next decode of the media replaces it.
+            await writeBlob(root, legacyPreviewAudioPath(mediaId), blob)
             await removeEntry(root, [LEGACY_PREVIEW_AUDIO_DIR, shard1.name, shard2.name, file.name])
           })
           migrated++
