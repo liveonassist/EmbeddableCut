@@ -23,6 +23,7 @@ import {
   type GpuReadbackPolicy,
 } from '@embeddablecut/engine/infrastructure/gpu-shared/gpu-readback'
 import { isSoftwareAdapter } from '@embeddablecut/engine/infrastructure/gpu-shared/software-adapter'
+import { probeDecodability } from '@embeddablecut/engine/runtime/renderer/media-decodability'
 import { editOperationNames } from '@embeddablecut/engine/headless/edit-ops'
 import {
   createProjectForHeadless,
@@ -248,6 +249,7 @@ interface EmbeddableCutHeadlessApi {
   editProject: typeof editProject
   normalizeProject: typeof normalizeProjectForHeadless
   probeMedia: typeof probeMedia
+  probeDecodability: typeof probeDecodability
   createProject: typeof createProjectForHeadless
   installExtensions: typeof installExtensions
   readDocument: typeof readDocument
@@ -271,6 +273,7 @@ window.embeddablecut = {
   editProject,
   normalizeProject: normalizeProjectForHeadless,
   probeMedia,
+  probeDecodability,
   createProject: createProjectForHeadless,
   installExtensions,
   readDocument,

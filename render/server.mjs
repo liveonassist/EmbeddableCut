@@ -116,6 +116,8 @@ export async function createHarnessServer({
   const outputs = new Map()
   /** Open frame streams by token: the page sends each video frame's pixels for the driver to encode. */
   const frameStreams = new Map()
+  /** Files the driver made for the page to read, such as media converted for it, by token. */
+  const files = new Map()
 
   const server = http.createServer(async (req, res) => {
     // Cross-origin isolation for the harness page (matches the Vite dev server).
@@ -181,6 +183,14 @@ export async function createHarnessServer({
         return
       }
 
+      const fileMatch = pathname.match(/^\/files\/([0-9a-f-]{36})$/)
+      if (fileMatch) {
+        const file = files.get(fileMatch[1])
+        if (!file) throw new HttpError(404, 'NOT_FOUND', 'file not found')
+        await serveFile(req, res, file.path, { contentType: file.contentType, allowRange: true })
+        return
+      }
+
       const extensionMatch = pathname.match(/^\/extensions\/(\d+)\/[^/]+$/)
       if (extensionMatch) {
         const filePath = extensionFiles[Number(extensionMatch[1])]
@@ -197,7 +207,10 @@ export async function createHarnessServer({
       if (rel === '/') rel = '/headless.html'
       rel = rel.replace(/^[/\\]+/, '')
       const filePath = resolveContained(resolvedDist, rel)
-      await serveFile(req, res, filePath, { contentType: contentType(filePath), allowRange: false })
+      await serveFile(req, res, filePath, {
+        contentType: contentType(filePath),
+        allowRange: false,
+      })
     } catch (error) {
       sendHttpError(res, error)
     }
@@ -222,6 +235,15 @@ export async function createHarnessServer({
       const token = crypto.randomUUID()
       frameStreams.set(token, createFrameQueue(consume))
       return { url: `${base}/frames/${token}`, close: () => frameStreams.delete(token) }
+    },
+    /**
+     * Serves a file the driver made, with ranges, at a URL of its own: one
+     * the page has read nothing from, so its media cache holds none of it.
+     */
+    serveFile: (filePath, contentType = 'application/octet-stream') => {
+      const token = crypto.randomUUID()
+      files.set(token, { path: filePath, contentType })
+      return `${base}/files/${token}`
     },
     /** A file the page's render writes into, through the returned URL; `close` stops taking writes. */
     createOutput: async (filePath) => {

@@ -15,6 +15,7 @@ import { createMediaServer } from '../media-server.mjs'
 import { createHarnessServer } from '../server.mjs'
 import { normalizeRenderInput, renderRequestSchema, validate } from './contract.mjs'
 import { createVideoEncoder, muxVideo, removeFiles } from './encoder.mjs'
+import { conformMedia } from './conform.mjs'
 import { HttpError } from './http-security.mjs'
 import { probeGpu } from './page-session.mjs'
 import { HARNESS_DIST } from './paths.mjs'
@@ -203,6 +204,7 @@ export async function startHarness({
     extensionUrls: server.extensionUrls,
     createOutput: server.createOutput,
     createFrames: server.createFrames,
+    serveFile: server.serveFile,
     closeServers: () => server.close(),
   }
 }
@@ -345,6 +347,84 @@ async function findUnreachableMedia(page, media) {
   )
 }
 
+/** Where the page reads an entry's media from. */
+const pageUrlOf = (entry) =>
+  entry.metadata?.storageType === 'url' ? (entry.metadata.remote?.url ?? entry.url) : entry.url
+
+/** What converting a source does with a track the page reads as `track`. */
+const conformTrack = (track) => (track === null ? 'none' : track.decodable ? 'copy' : 'encode')
+
+/**
+ * Replaces each video or audio source the page can't decode (`probeDecodability`)
+ * with one ffmpeg converts for it (`conformMedia`), written in `dir` and served
+ * by `serveFile`. `cache` keeps conversions across a crashed attempt's retry.
+ * A source the page can't read at all is converted whole, and one whose
+ * picture it can't find (an asset with a size) gets one.
+ *
+ * @returns {Promise<{ media: object[], converted: string[] }>} The job's media, and the ids converted.
+ * @throws {Error} with `code` `MEDIA_UNDECODABLE` when ffmpeg can't convert one.
+ */
+async function conformUndecodableMedia(page, media, { serveFile, dir, cache }) {
+  const timed = media.filter((entry) => /^(video|audio)\//.test(entry.metadata?.mimeType ?? ''))
+  if (timed.length === 0) return { media, converted: [] }
+  const verdicts = await page.evaluate(
+    (entries) => window.embeddablecut.probeDecodability(entries),
+    timed.map((entry) => ({ mediaId: entry.mediaId, url: pageUrlOf(entry) })),
+  )
+  const plans = new Map()
+  for (const verdict of verdicts) {
+    const metadata = timed.find((entry) => entry.mediaId === verdict.mediaId).metadata
+    // The page lists only tracks it knows: MPEG-2 video in MPEG-TS isn't one.
+    const pictureUnseen = verdict.video === null && metadata.width > 0
+    const plan = verdict.error
+      ? { video: 'encode', audio: 'encode' }
+      : {
+          video: pictureUnseen ? 'encode' : conformTrack(verdict.video),
+          audio: conformTrack(verdict.audio),
+        }
+    if (plan.video === 'encode' || plan.audio === 'encode') plans.set(verdict.mediaId, plan)
+  }
+  if (plans.size === 0) return { media, converted: [] }
+  fs.mkdirSync(dir, { recursive: true })
+  const replaced = []
+  for (const entry of media) {
+    const plan = plans.get(entry.mediaId)
+    if (!plan) {
+      replaced.push(entry)
+      continue
+    }
+    const input = pageUrlOf(entry)
+    const key = `${entry.mediaId}\n${input}`
+    if (!cache.has(key)) {
+      const out = path.join(dir, `${cache.size}.mp4`)
+      const converting = conformMedia({ input, out, ...plan }).then(() => out)
+      converting.catch(() => cache.delete(key))
+      cache.set(key, converting)
+    }
+    let file
+    try {
+      file = await cache.get(key)
+    } catch (error) {
+      throw Object.assign(new Error(`Media ${entry.mediaId} can't be decoded: ${error.message}`), {
+        code: 'MEDIA_UNDECODABLE',
+      })
+    }
+    const { remote: _remote, ...metadata } = entry.metadata
+    replaced.push({
+      mediaId: entry.mediaId,
+      url: serveFile(file, 'video/mp4'),
+      metadata: {
+        ...metadata,
+        storageType: 'memory',
+        mimeType: 'video/mp4',
+        ...(plan.video === 'encode' ? { codec: 'avc1.640033' } : {}),
+        ...(plan.audio === 'encode' ? { audioCodec: 'aac' } : {}),
+      },
+    })
+  }
+  return { media: replaced, converted: [...plans.keys()] }
+}
+
 class GpuRequiredError extends HttpError {
   constructor() {
     super(
@@ -392,6 +472,8 @@ export const partialFilesOf = (out) => ({
   rest: `${out}.partial`,
   video: `${out}.video.partial`,
   muxed: `${out}.muxed.partial`,
+  /** A directory: media converted for the page (`conformUndecodableMedia`). */
+  media: `${out}.media.partial`,
 })
 
 /**
@@ -479,6 +561,7 @@ export async function renderJob(
     createOutput,
     createFrames,
     videoEncoder = null,
+    conform = null,
     downloadTimeoutMs = 30 * 60_000,
   } = {},
 ) {
@@ -490,6 +573,24 @@ export async function renderJob(
   const unreachable = await findUnreachableMedia(page, job.media)
   if (unreachable.length > 0 && !allowMissingMedia) throw new MediaUnreachableError(unreachable)
   const preparationWarnings = [...(job.warnings ?? [])]
+  if (conform) {
+    const unreachableIds = new Set(unreachable.map((failure) => failure.mediaId))
+    const reachable = job.media.filter((entry) => !unreachableIds.has(entry.mediaId))
+    const { media, converted } = await conformUndecodableMedia(page, reachable, conform)
+    if (converted.length > 0) {
+      job = {
+        ...job,
+        media: [...media, ...job.media.filter((entry) => unreachableIds.has(entry.mediaId))],
+        // A lone converted clip would otherwise be copied as converted, not encoded as asked.
+        settings: { ...job.settings, smartCopy: false },
+      }
+      preparationWarnings.push({
+        code: 'MEDIA_CONVERTED',
+        message: `Converted ${converted.length} source(s) this browser can't decode: ${converted.join(', ')}`,
+        details: { mediaIds: converted },
+      })
+    }
+  }
   if (unreachable.length > 0) {
     preparationWarnings.push({
       code: 'MEDIA_UNREACHABLE',

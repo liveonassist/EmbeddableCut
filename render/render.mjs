@@ -261,7 +261,16 @@ function assertGpuPolicy(policy, gpu) {
  * One attempt: a fresh Chrome renders the job. Rejects with ChromeCrashedError
  * when Chrome or the page dies under it, which the caller may retry.
  */
-async function renderOnce({ args, jobArgs, input, harness, reporter, onBrowser, videoEncoderFor }) {
+async function renderOnce({
+  args,
+  jobArgs,
+  input,
+  harness,
+  reporter,
+  onBrowser,
+  videoEncoderFor,
+  conformCache,
+}) {
   const browser = await chromium.launch({
     ...chromeLaunchTarget(),
     headless: !args.head,
@@ -331,6 +340,11 @@ async function renderOnce({ args, jobArgs, input, harness, reporter, onBrowser, 
       createOutput: harness.createOutput,
       createFrames: harness.createFrames,
       videoEncoder,
+      conform: {
+        serveFile: harness.serveFile,
+        dir: partialFilesOf(jobArgs.out).media,
+        cache: conformCache,
+      },
       onWarn: () => {},
     })
     return { summary, gpu }
@@ -361,7 +375,7 @@ function classify(error) {
     return new RenderCliError(EXIT.invalid, error.code, error.message)
   if (error?.code === 'MEDIA_UNREACHABLE')
     return new RenderCliError(EXIT.invalid, error.code, error.message)
-  if (error?.code === 'MISSING_MEDIA')
+  if (error?.code === 'MISSING_MEDIA' || error?.code === 'MEDIA_UNDECODABLE')
     return new RenderCliError(EXIT.invalid, error.code, error.message)
   if (error?.code === 'GPU_REQUIRED' || error?.code === 'ENCODER_UNAVAILABLE')
     return new RenderCliError(EXIT.noGpu, error.code, error.message)
@@ -471,6 +485,8 @@ async function main(argv) {
     settings.mode === 'video' ? encoderFor(settings.codec) : null
   let browser
   let timedOut = false
+  // Media converted for the page, kept for a retry after a crash.
+  const conformCache = new Map()
   // The deadline stops the render by closing its Chrome; a render that finished first stands.
   const timer = setTimeout(() => {
     timedOut = true
@@ -490,6 +506,7 @@ async function main(argv) {
           harness,
           reporter,
           videoEncoderFor,
+          conformCache,
           onBrowser: (launched) => {
             browser = launched
             if (timedOut) void launched.close().catch(() => {})
@@ -519,12 +536,15 @@ async function main(argv) {
     // A render cut short leaves no Chrome behind, and no half-written file.
     await browser?.close().catch(() => {})
     await Promise.all(
-      Object.values(partialFilesOf(out)).map((file) => fs.promises.rm(file, { force: true })),
+      Object.values(partialFilesOf(out)).map((file) =>
+        fs.promises.rm(file, { force: true, recursive: true }),
+      ),
     )
     throw error
   } finally {
     clearTimeout(timer)
     await harness.closeServers()
+    await fs.promises.rm(partialFilesOf(out).media, { force: true, recursive: true })
   }
 }
 
