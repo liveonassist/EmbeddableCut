@@ -28,12 +28,24 @@ import type { LottieItem, TimelineItem, TimelineTrack } from '@/types/timeline'
 import { createLogger } from '@/shared/logging/logger'
 import { recordPreviewCompositionRender } from '@/shared/logging/preview-scrub-performance'
 import { isItemFullyOccluding, type FrameOcclusionContext } from './frame-occlusion'
-import { renderMasksToGpuTexture as renderMasksToGpuTexturePure, applyTrackScopedMasks as applyTrackScopedMasksPure, type RenderedTaskResult } from './frame-mask-helpers'
-import { renderTransitionFallbackCanvas as renderTransitionFallbackCanvasPure, renderItemWithEffects as renderItemWithEffectsPure, type FrameItemRenderDeps } from './frame-render-tasks'
-import { compositeFrameResults } from './frame-compositing'
+import {
+  renderMasksToGpuTexture as renderMasksToGpuTexturePure,
+  applyTrackScopedMasks as applyTrackScopedMasksPure,
+  type RenderedTaskResult,
+} from './frame-mask-helpers'
+import {
+  renderTransitionFallbackCanvas as renderTransitionFallbackCanvasPure,
+  renderItemWithEffects as renderItemWithEffectsPure,
+  type FrameItemRenderDeps,
+} from './frame-render-tasks'
+import { compositeFrameResults, compositeFrameResultsToTexture } from './frame-compositing'
+import { GpuLayerCache } from './gpu-layer-cache'
 import { getCompositeOperation } from '@/types/blend-mode-css'
 import { doesMaskAffectTrack } from '@/shared/utils/mask-scope'
-import { hasCornerPin, resolveFrameRenderScene } from '@/runtime/renderer/deps/composition-runtime-contract'
+import {
+  hasCornerPin,
+  resolveFrameRenderScene,
+} from '@/runtime/renderer/deps/composition-runtime-contract'
 import { renderTransitionToGpuTexture } from './canvas-item-renderer'
 import { resolveFrameRenderOptimization } from './render-path-optimizer'
 import { shouldRenderResolvedItemAtFrame } from './render-engine-predicates'
@@ -137,23 +149,41 @@ export interface FrameRenderDeps {
   activePreviewFallbackUsed: boolean
   cacheRenderedFrame: (frame: number) => void
   detectFrameGpuEffects: (frame: number) => boolean
-  discardFrameResults: (results: Array<RenderedTaskResult | null>, contentCanvas: OffscreenCanvas) => void
-  ensureFrameGpuPipelines: (hasAnyGpuEffects: boolean, hasActiveTransitions: boolean) => Promise<void>
+  discardFrameResults: (
+    results: Array<RenderedTaskResult | null>,
+    contentCanvas: OffscreenCanvas,
+  ) => void
+  ensureFrameGpuPipelines: (
+    hasAnyGpuEffects: boolean,
+    hasActiveTransitions: boolean,
+  ) => Promise<void>
   ensureLottieOverridesFresh: () => Promise<void>
   lottieOverridesAreStale: () => boolean
   refreshFrameRenderContext: (frame: number) => void
-  resolveFrameSceneState: (frame: number) => FrameSceneState
+  /** Also paints the 2D canvas with the background, unless `paint` is false. */
+  resolveFrameSceneState: (frame: number, options?: { paint?: boolean }) => FrameSceneState
   perfMarkIfEnabled: (enabledMs: number) => number
   getCurrentKeyframes: (itemId: string) => ItemKeyframes | undefined
   getCurrentItem: <TItem extends TimelineItem>(item: TItem) => TItem
-  getPreviewTransformOverride: ((itemId: string) => Partial<ResolvedTransform> | undefined) | undefined
+  getPreviewTransformOverride:
+    | ((itemId: string) => Partial<ResolvedTransform> | undefined)
+    | undefined
   getPreviewEffectsOverride: ((itemId: string) => ItemEffect[] | undefined) | undefined
-  getPreviewCornerPinOverride: ((itemId: string) => TimelineItem['cornerPin'] | undefined) | undefined
+  getPreviewCornerPinOverride:
+    | ((itemId: string) => TimelineItem['cornerPin'] | undefined)
+    | undefined
   getLiveItemSnapshot: ((itemId: string) => TimelineItem | undefined) | undefined
 }
 
 export class FrameRenderPass {
+  private layerCache: GpuLayerCache | null = null
+
   constructor(private readonly deps: FrameRenderDeps) {}
+
+  dispose(): void {
+    this.layerCache?.destroy()
+    this.layerCache = null
+  }
 
   async run(frame: number): Promise<void> {
     const {
@@ -197,8 +227,7 @@ export class FrameRenderPass {
     this.deps.activePreviewFallbackUsed = false
     itemRenderContext.previewRootTimelineFrame = frame
     const isSupersededActivePreviewFrame = () =>
-      renderMode === 'preview' &&
-      itemRenderContext.isActivePreviewFrameSuperseded?.(frame) === true
+      renderMode === 'preview' && itemRenderContext.isActivePreviewFrameSuperseded?.(frame) === true
     const abortActivePreviewRender = () => {
       if (!this.deps.lastRenderAborted) {
         recordScrubPerf(frame, 'aborted', scrubPerfStartMs)
@@ -625,5 +654,189 @@ export class FrameRenderPass {
       })
     }
     recordFullFramePerf()
+  }
+
+  /**
+   * Renders `frame` entirely on the GPU and returns its composite: straight
+   * alpha, at the canvas size, without the background; null when nothing is on
+   * it. Video and images go to textures directly, effects and transitions run
+   * texture to texture, and anything else is drawn on a 2D canvas and uploaded.
+   * The work is submitted when this resolves; the texture is the compositor's
+   * and is reused by the next frame.
+   */
+  async runGpu(frame: number): Promise<GPUTexture | null> {
+    const {
+      gpu,
+      canvasPool,
+      canvasSettings,
+      maskSettings,
+      itemRenderContext,
+      adjustmentLayers,
+      transitionTrackOrderById,
+      videoExtractors,
+      sortedTracks,
+      tracksTopToBottom,
+      visibleTrackIds,
+      ctx,
+      canvas,
+      renderMode,
+      detectFrameGpuEffects,
+      ensureFrameGpuPipelines,
+      refreshFrameRenderContext,
+      resolveFrameSceneState,
+      getCurrentKeyframes,
+      getCurrentItem,
+      getPreviewEffectsOverride,
+      getLiveItemSnapshot,
+    } = this.deps
+
+    itemRenderContext.previewRootTimelineFrame = frame
+    refreshFrameRenderContext(frame)
+    const { activeMasks, frameScene } = resolveFrameSceneState(frame, { paint: false })
+    const { activeTransitions, transitionClipIds } = frameScene.transitionFrameState
+    const hasAnyGpuEffects = detectFrameGpuEffects(frame)
+    await ensureFrameGpuPipelines(hasAnyGpuEffects, activeTransitions.length > 0)
+
+    const itemRenderDeps: FrameItemRenderDeps = {
+      frame,
+      canvasSettings,
+      maskSettings,
+      renderMode,
+      activeMasks,
+      adjustmentLayers,
+      gpu,
+      itemRenderContext,
+      canvasPool,
+      getCurrentItem,
+      getCurrentKeyframes,
+      getPreviewTransformOverride: undefined,
+      getPreviewCornerPinOverride: undefined,
+      getPreviewEffectsOverride,
+      getLiveItemSnapshot,
+    }
+    const occlusionContext: FrameOcclusionContext = {
+      frame,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      canvasSettings,
+      renderMode,
+      transitionClipIds,
+      adjustmentLayers,
+      getCurrentItem,
+      getCurrentKeyframes,
+      getPreviewEffectsOverride,
+      getLiveItemSnapshot,
+      hasTransparentVideoSource: (item) =>
+        videoExtractors.get(item.id)?.getCanBeTransparent() ?? false,
+    }
+    const { renderTasks } = resolveFrameRenderScene<ActiveTransition>({
+      tracksByOrderDesc: sortedTracks,
+      tracksByOrderAsc: tracksTopToBottom,
+      visibleTrackIds,
+      activeTransitions,
+      getTransitionTrackOrder: (activeTransition) =>
+        transitionTrackOrderById.get(activeTransition.transition.id) ?? 0,
+      disableOcclusion: activeMasks.length > 0,
+      shouldRenderItem: (item) =>
+        shouldRenderResolvedItemAtFrame(getCurrentItem(item), frame, transitionClipIds),
+      isFullyOccluding: (item, trackOrder) =>
+        isItemFullyOccluding(item, trackOrder, occlusionContext),
+    })
+    if (renderTasks.length === 0) {
+      this.layerCache?.endFrame()
+      return null
+    }
+
+    const layerCache = (this.layerCache ??= new GpuLayerCache(
+      itemRenderContext.gpuPipeline!.getDevice(),
+    ))
+    const renderTask = async (
+      task: (typeof renderTasks)[number],
+    ): Promise<RenderedTaskResult | null> => {
+      if (task.type === 'item') {
+        const item = getCurrentItem(task.item)
+        // Masks go to the compositor as textures, except under a corner pin,
+        // which warps them with the item on its canvas.
+        const bakeMasks = hasCornerPin(item.cornerPin)
+        const hasEffects =
+          adjustmentLayers.length > 0 || Boolean(item.effects?.some((effect) => effect.enabled))
+        const signature = bakeMasks
+          ? null
+          : layerCache.signatureOf(item, getCurrentKeyframes(item.id), hasEffects)
+        const cached = signature ? layerCache.get(item.id, signature) : null
+        if (cached) return { gpuTexture: cached, retainTexture: true, poolCanvases: [] }
+
+        const result = await renderItemWithEffectsPure(
+          task.item,
+          task.trackOrder,
+          true,
+          ctx,
+          itemRenderDeps,
+          bakeMasks,
+          true,
+        )
+        if (!signature || !result?.source || result.gpuTexture) return result
+        return {
+          gpuTexture: layerCache.put(item.id, signature, result.source),
+          retainTexture: true,
+          poolCanvases: result.poolCanvases,
+        }
+      }
+      const masked = activeMasks.some((mask) =>
+        doesMaskAffectTrack(mask.trackOrder, task.trackOrder),
+      )
+      if (!masked && gpu.texturePool && itemRenderContext.gpuTransitionPipeline) {
+        const texture = gpu.texturePool.acquire(canvasSettings.width, canvasSettings.height)
+        if (
+          await renderTransitionToGpuTexture(
+            texture,
+            task.transition,
+            frame,
+            itemRenderContext,
+            task.trackOrder,
+            gpu.texturePool,
+          )
+        ) {
+          return { gpuTexture: texture, poolCanvases: [] }
+        }
+        gpu.texturePool.release(texture)
+      }
+      return renderTransitionFallbackCanvasPure(task, {
+        frame,
+        activeMasks,
+        itemRenderContext,
+        canvasPool,
+      })
+    }
+
+    const batch = hasAnyGpuEffects && itemRenderContext.gpuPipeline
+    if (batch) itemRenderContext.gpuPipeline!.beginBatch()
+    let results: Array<RenderedTaskResult | null>
+    try {
+      results = await Promise.all(renderTasks.map(renderTask))
+    } finally {
+      if (batch) itemRenderContext.gpuPipeline!.endBatch()
+    }
+
+    const composite = compositeFrameResultsToTexture({
+      gpu,
+      canvasSettings,
+      renderTasks,
+      results,
+      activeMasks,
+      canvasPool,
+      getCurrentItem,
+      getEffectiveBlendMode: (item) => item.blendMode,
+      applyTrackScopedMasks: (result, trackOrder, skipMasks) =>
+        applyTrackScopedMasksPure(result, trackOrder, skipMasks, {
+          activeMasks,
+          canvasPool,
+          maskSettings,
+        }),
+      renderMasksToGpuTexture: (masks) =>
+        renderMasksToGpuTexturePure(masks, { gpu, canvasSettings, maskSettings }),
+    })
+    layerCache.endFrame()
+    return composite
   }
 }

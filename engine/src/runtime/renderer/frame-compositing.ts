@@ -2,7 +2,10 @@ import type { TimelineItem } from '@/types/timeline'
 import { createLogger } from '@/shared/logging/logger'
 import { getCompositeOperation } from '@/types/blend-mode-css'
 import { doesMaskAffectTrack } from '@/shared/utils/mask-scope'
-import { hasCornerPin, type FrameRenderTask } from '@/runtime/renderer/deps/composition-runtime-contract'
+import {
+  hasCornerPin,
+  type FrameRenderTask,
+} from '@/runtime/renderer/deps/composition-runtime-contract'
 import { DEFAULT_LAYER_PARAMS, type CompositeLayer } from '@/infrastructure/gpu-compositor'
 import { copyImageToTexture, readGpuCanvas } from '@/infrastructure/gpu-shared/gpu-readback'
 import { applyMasks, type MaskCanvasSettings, type PreparedMask } from './canvas-masks'
@@ -137,7 +140,7 @@ function uploadCompositeLayerTexture(options: {
   // Upload item canvas to GPU texture (pooled — no per-frame alloc)
   const tex = result.gpuTexture
   if (tex) {
-    layerTextures.push(tex)
+    if (!result.retainTexture) layerTextures.push(tex)
     return tex
   }
   if (!result.source) return null
@@ -480,6 +483,63 @@ function drawCanvas2dTaskResult(options: {
   }
 
   for (const c of result.poolCanvases) canvasPool.release(c)
+}
+
+export type GpuFrameCompositingDeps = Pick<
+  FrameCompositingDeps,
+  | 'gpu'
+  | 'canvasSettings'
+  | 'renderTasks'
+  | 'results'
+  | 'activeMasks'
+  | 'canvasPool'
+  | 'getCurrentItem'
+  | 'getEffectiveBlendMode'
+  | 'applyTrackScopedMasks'
+  | 'renderMasksToGpuTexture'
+>
+
+/**
+ * Composites every task's result in z-order into a texture, for a frame composed
+ * on the GPU, and submits the work. Results rendered on a 2D canvas are
+ * uploaded first. Null when nothing was drawn. The texture is the compositor's
+ * own and is overwritten by the next frame, so read it before compositing again.
+ */
+export function compositeFrameResultsToTexture(deps: GpuFrameCompositingDeps): GPUTexture | null {
+  const { gpu, canvasSettings, results, canvasPool } = deps
+  const compositor = gpu.compositor
+  const maskManager = gpu.maskManager
+  if (!compositor || !maskManager || !gpu.effects) {
+    throw new Error('compositeFrameResultsToTexture before the GPU compositor was set up')
+  }
+  const device = gpu.effects.getDevice()
+  const targets: CompositeLayerBuildTargets = {
+    layers: [],
+    layerTextures: [],
+    layerMaskTextures: [],
+    compositedResults: [],
+  }
+  try {
+    buildCompositeLayers({ ...deps, device, texturePool: gpu.texturePool, maskManager, targets })
+    if (targets.layers.length === 0) return null
+    const encoder = device.createCommandEncoder({ label: 'gpu-frame-composite' })
+    const composited = compositor.compositeToTexture(
+      targets.layers,
+      canvasSettings.width,
+      canvasSettings.height,
+      encoder,
+    )
+    device.queue.submit([encoder.finish()])
+    return composited?.texture ?? null
+  } finally {
+    releaseCompositeResources({
+      results,
+      layerTextures: targets.layerTextures,
+      layerMaskTextures: targets.layerMaskTextures,
+      canvasPool,
+      texturePool: gpu.texturePool,
+    })
+  }
 }
 
 /**

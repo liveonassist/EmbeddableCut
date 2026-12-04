@@ -196,11 +196,9 @@ function sendJson(res, status, obj) {
   res.end(body)
 }
 
-/** Heuristic: is this a software (CPU) WebGPU adapter rather than a real GPU? */
+/** Whether the page's WebGPU adapter rasterizes on the CPU, as the engine judges it. */
 function isSoftwareGpu(gpu) {
-  if (!gpu?.available) return false
-  const s = `${gpu.vendor} ${gpu.architecture} ${gpu.description}`.toLowerCase()
-  return /llvmpipe|lavapipe|swiftshader|software|mesa/.test(s)
+  return Boolean(gpu?.available && gpu.software)
 }
 
 async function main() {
@@ -279,7 +277,9 @@ async function main() {
         `, output by ${gpu.output}`,
     )
     if (isSoftwareGpu(gpu)) {
-      console.warn('WARNING: software WebGPU: GPU effects and transitions render on the CPU.')
+      console.warn(
+        'WARNING: software WebGPU: frames compose on Canvas2D, and GPU effects and transitions render on the CPU.',
+      )
     }
   } else {
     console.warn(

@@ -14,8 +14,18 @@
  */
 
 import type { CompositionInputProps } from '@/types/export'
-import type { TimelineItem, VideoItem, ImageItem, LottieItem, ShapeItem, TimelineTrack } from '@/types/timeline'
-import { LottieExportProvider, isRenderableLottieSrc } from '@/infrastructure/lottie/lottie-frame-provider'
+import type {
+  TimelineItem,
+  VideoItem,
+  ImageItem,
+  LottieItem,
+  ShapeItem,
+  TimelineTrack,
+} from '@/types/timeline'
+import {
+  LottieExportProvider,
+  isRenderableLottieSrc,
+} from '@/infrastructure/lottie/lottie-frame-provider'
 import { resolveLottieRenderSpec } from '@/infrastructure/lottie/lottie-text'
 import type { ItemKeyframes } from '@/types/keyframe'
 import type { ItemEffect } from '@/types/effects'
@@ -32,26 +42,70 @@ import { type AdjustmentLayerWithTrackOrder } from './canvas-effects'
 import { GpuPipelineManager } from './gpu-pipeline-manager'
 import type { RenderedTaskResult } from './frame-mask-helpers'
 import { FrameRenderPass, type FrameRenderDeps } from './frame-render-pass'
-import { buildMaskFrameIndex, getActiveMasksForFrame, type MaskCanvasSettings } from './canvas-masks'
-import { type CachedGifFrames, gifFrameCache } from '@/runtime/renderer/deps/timeline-gif-cache-contract'
+import {
+  buildMaskFrameIndex,
+  getActiveMasksForFrame,
+  type MaskCanvasSettings,
+} from './canvas-masks'
+import {
+  type CachedGifFrames,
+  gifFrameCache,
+} from '@/runtime/renderer/deps/timeline-gif-cache-contract'
 import { CanvasPool, TextMeasurementCache } from './canvas-pool'
-import { acquireSharedPreviewVideoExtractorPool, SharedVideoExtractorPool, type VideoFrameSource } from './shared-video-extractor'
-import { useCompositionsStore, type SubComposition } from '@/runtime/renderer/deps/timeline-compositions-contract'
+import {
+  acquireSharedPreviewVideoExtractorPool,
+  SharedVideoExtractorPool,
+  type VideoFrameSource,
+} from './shared-video-extractor'
+import {
+  useCompositionsStore,
+  type SubComposition,
+} from '@/runtime/renderer/deps/timeline-compositions-contract'
 import type { FrameInvalidationRequest } from '@/shared/utils/frame-invalidation'
 import { collectReachableCompositionIdsFromTracks } from '@/runtime/renderer/deps/timeline-compositions-contract'
 import { appendVirtualTranscriptCaptionTrack } from '@/runtime/renderer/deps/caption-items-contract'
 
 // Item renderer
-import { createFrameCompositionSceneCache, type PreviewPathVerticesOverride, resolveCompositionRenderPlan, resolveLiveTransitionRenderPlan, collectFrameVideoCandidates, getVideoTargetTimeSeconds, resolveTrackRenderState } from '@/runtime/renderer/deps/composition-runtime-contract'
-import { renderItem, type CanvasSettings, type WorkerLoadedImage, type ItemRenderContext, type SubCompRenderData } from './canvas-item-renderer'
+import {
+  createFrameCompositionSceneCache,
+  type PreviewPathVerticesOverride,
+  resolveCompositionRenderPlan,
+  resolveLiveTransitionRenderPlan,
+  collectFrameVideoCandidates,
+  getVideoTargetTimeSeconds,
+  resolveTrackRenderState,
+} from '@/runtime/renderer/deps/composition-runtime-contract'
+import {
+  renderItem,
+  type CanvasSettings,
+  type WorkerLoadedImage,
+  type ItemRenderContext,
+  type SubCompRenderData,
+} from './canvas-item-renderer'
 import { ScrubbingCache } from '@/runtime/renderer/deps/preview-contract'
 import { shouldUseScrubbingFrameCache } from './render-path-optimizer'
 import { resolveReverseConformedVideoItem } from '@/shared/utils/reverse-conform-item'
 import { resolveCompositionSourceFrame } from './render-span'
-import { itemHasEnabledGpuEffect, isAnimatedImage, isGifFormat, subCompositionRenderDataHasGpuEffects } from './render-engine-predicates'
-import { buildTransitionTrackOrderById, collectTopLevelMediaItems, collectTopLevelVideoItems, resolveCompositionRenderTracks } from './composition-render-inputs'
-import { CANVAS_POOL_OBSERVER_BY_RENDER_MODE, createRendererCrossFrameCaches } from './render-mode-resources'
+import {
+  itemHasEnabledGpuEffect,
+  isAnimatedImage,
+  isGifFormat,
+  subCompositionRenderDataHasGpuEffects,
+} from './render-engine-predicates'
+import {
+  buildTransitionTrackOrderById,
+  collectTopLevelMediaItems,
+  collectTopLevelVideoItems,
+  resolveCompositionRenderTracks,
+} from './composition-render-inputs'
+import {
+  CANVAS_POOL_OBSERVER_BY_RENDER_MODE,
+  createRendererCrossFrameCaches,
+} from './render-mode-resources'
 import { resolveHeldTimelineFrame } from '@/shared/timeline/clip-frame-rate'
+import { GpuMediaUploads } from './gpu-media-uploads'
+import type { ComposeOn } from './client-renderer'
+import { isSoftwareAdapter } from '@/infrastructure/gpu-shared/software-adapter'
 
 function getLog() {
   return createLogger('ClientRenderEngine')
@@ -1786,7 +1840,8 @@ export async function createCompositionRenderer(
       fps,
     })
     itemRenderContext.captureDecodedVideoFrames =
-      Boolean(scrubbingCache && frameRenderDeps.scrubbingFrameCacheActive) && renderedFrameCacheMode !== 'skip'
+      Boolean(scrubbingCache && frameRenderDeps.scrubbingFrameCacheActive) &&
+      renderedFrameCacheMode !== 'skip'
     itemRenderContext.nonBlockingVideoFrameToleranceSeconds = nonBlockingVideoFrameToleranceSeconds
     itemRenderContext.workerPredecodeWaitMs =
       nonBlockingVideoFrameToleranceSeconds === undefined
@@ -1807,13 +1862,15 @@ export async function createCompositionRenderer(
    */
   const resolveFrameSceneState = (
     frame: number,
+    { paint = true }: { paint?: boolean } = {},
   ): {
     activeMasks: ReturnType<typeof getActiveMasksForFrame>
     frameScene: ReturnType<typeof frameSceneCache.resolve>
   } => {
-    // Clear canvas
-    ctx.fillStyle = backgroundColor
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    if (paint) {
+      ctx.fillStyle = backgroundColor
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+    }
 
     // Prepare masks for this frame
     const activeMasks = getActiveMasksForFrame(
@@ -2345,6 +2402,39 @@ export async function createCompositionRenderer(
       await frameRenderPass.run(frame)
     },
 
+    /**
+     * Switches this renderer to composing whole frames on the GPU, for
+     * `renderGpuFrame`, as `composeOn` asks. Returns the device, or null where
+     * frames stay on the 2D canvas. Under `auto` a software adapter counts as
+     * none: SwiftShader runs a frame's shaders 15 to 20 times slower than
+     * Canvas2D draws it.
+     */
+    async startGpuFrames(composeOn: ComposeOn = 'auto'): Promise<GPUDevice | null> {
+      if (composeOn === 'canvas') return null
+      if (itemRenderContext.gpuMediaUploads) return gpu.effects!.getDevice()
+      itemRenderContext.gpuPipeline ??= await gpu.ensureEffects()
+      const pipeline = itemRenderContext.gpuPipeline
+      if (!pipeline) return null
+      if (composeOn === 'auto' && isSoftwareAdapter(pipeline.getDevice().adapterInfo)) return null
+      if (!gpu.ensureCompositor() || !gpu.ensureMedia()) return null
+      itemRenderContext.gpuMediaPipeline = gpu.media
+      const device = pipeline.getDevice()
+      itemRenderContext.gpuMediaUploads = new GpuMediaUploads(device, gpu.ensureTexturePool())
+      return device
+    },
+
+    /**
+     * Composes `frame` on the GPU (see `FrameRenderPass.runGpu`): its composite
+     * without the background, or null when nothing is on it.
+     */
+    async renderGpuFrame(frame: number): Promise<GPUTexture | null> {
+      if (!itemRenderContext.gpuMediaUploads) {
+        throw new Error('renderGpuFrame before startGpuFrames')
+      }
+      if (!sharedPreviewExtractorLease) sharedVideoExtractors.beginFrame()
+      return frameRenderPass.runGpu(frame)
+    },
+
     wasLastRenderAborted() {
       return frameRenderDeps.lastRenderAborted
     },
@@ -2645,6 +2735,9 @@ export async function createCompositionRenderer(
       itemRenderContext.textRasterCache?.clear()
       itemRenderContext.cornerPinWarpCache?.clear()
 
+      frameRenderPass.dispose()
+      itemRenderContext.gpuMediaUploads?.destroy()
+      itemRenderContext.gpuMediaUploads = null
       gpu.dispose()
       frameSceneCache.invalidate()
       canvasPool.dispose()

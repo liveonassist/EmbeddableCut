@@ -22,6 +22,7 @@ import {
   setGpuReadbackPolicy,
   type GpuReadbackPolicy,
 } from '@embeddablecut/engine/infrastructure/gpu-shared/gpu-readback'
+import { isSoftwareAdapter } from '@embeddablecut/engine/infrastructure/gpu-shared/software-adapter'
 import { editOperationNames } from '@embeddablecut/engine/headless/edit-ops'
 import {
   createProjectForHeadless,
@@ -123,15 +124,17 @@ function describe() {
 
 /**
  * The WebGPU device effects and transitions render with, as the engine judges
- * it, and how its output reaches the frame: drawn from a WebGPU `canvas`, or
- * read back through a buffer (`readback`).
+ * it: whether it rasterizes on the CPU (`software`), where frames are composed
+ * on a 2D canvas instead, and how its output reaches the frame, drawn from a
+ * WebGPU `canvas` or read back through a buffer (`readback`).
  */
 async function gpu() {
   const device = await EffectsPipeline.requestCachedDevice()
   if (!device) return { available: false as const }
   const { vendor, architecture, description } = device.adapterInfo
   const output = gpuReadbackActive() ? ('readback' as const) : ('canvas' as const)
-  return { available: true as const, vendor, architecture, description, output }
+  const software = isSoftwareAdapter(device.adapterInfo)
+  return { available: true as const, vendor, architecture, description, software, output }
 }
 
 interface EmbeddableCutHeadlessApi {

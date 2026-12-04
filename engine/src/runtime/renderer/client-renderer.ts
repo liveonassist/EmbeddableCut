@@ -46,7 +46,16 @@ export interface ClientExportSettings {
   smartCopy?: boolean
   sampleRate?: number // For audio exports (default: 48000)
   subtitleMode?: SubtitleExportMode
+  /** EmbeddableCut: where frames are composed; `auto` by default. */
+  composeOn?: ComposeOn
 }
+
+/**
+ * Where frames are composed: `auto` on WebGPU when the adapter is hardware,
+ * else on a 2D canvas; `gpu` on WebGPU whenever there's an adapter, software
+ * included (correct but slow: tests use it); `canvas` always on a 2D canvas.
+ */
+export type ComposeOn = 'auto' | 'gpu' | 'canvas'
 
 export interface RenderProgress {
   phase: 'preparing' | 'rendering' | 'encoding' | 'finalizing'

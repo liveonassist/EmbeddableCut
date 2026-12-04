@@ -11,6 +11,8 @@ import { copyImageToTexture } from '@/infrastructure/gpu-shared/gpu-readback'
 export interface RenderedTaskResult {
   source?: OffscreenCanvas
   gpuTexture?: GPUTexture
+  /** `gpuTexture` belongs to a cache, not the texture pool: never release it. */
+  retainTexture?: boolean
   poolCanvases: OffscreenCanvas[]
 }
 

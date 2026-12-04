@@ -118,3 +118,83 @@ export async function runPipelinedFrameLoop<S extends CloseableSample>(
   // Drain the final in-flight encode before finalizing
   if (pendingEncode) await pendingEncode
 }
+
+export interface InFlightFrameLoopDeps<S extends CloseableSample> {
+  totalFrames: number
+  signal?: AbortSignal
+  getPendingError?: () => unknown
+  /**
+   * Renders the frame and resolves once its work is queued, with the promise
+   * of its sample (wrapped, as promises flatten). The sample arrives later (a
+   * GPU readback), so the next frame renders meanwhile.
+   */
+  renderFrame: (frame: number) => Promise<{ sample: Promise<S> }>
+  /** Frames rendered but not yet handed to the encoder, at most. */
+  maxInFlight: number
+  /** Feeds the encoder; the loop closes the sample when this settles. */
+  encodeSample: (sample: S, keyFrame: boolean) => Promise<void>
+  onAbort: () => Promise<void>
+  onFrameProgress: (frame: number) => void
+}
+
+/**
+ * The frame loop for samples that arrive after their frame renders: up to
+ * `maxInFlight` frames wait for their samples while later frames render, and
+ * one encode runs at a time, in frame order.
+ */
+export async function runInFlightFrameLoop<S extends CloseableSample>(
+  deps: InFlightFrameLoopDeps<S>,
+): Promise<void> {
+  const { totalFrames, signal, getPendingError, renderFrame, maxInFlight } = deps
+  const inFlight: Array<Promise<S>> = []
+  let pendingEncode: Promise<void> | null = null
+  let encodedFrames = 0
+
+  const encodeNext = async () => {
+    const sample = await inFlight.shift()!
+    if (pendingEncode) {
+      try {
+        await pendingEncode
+      } catch (error) {
+        sample.close()
+        throw error
+      }
+    }
+    const keyFrame = encodedFrames++ === 0
+    pendingEncode = deps.encodeSample(sample, keyFrame).finally(() => sample.close())
+  }
+
+  // Samples nobody will encode, after an error or abort: close them as they arrive.
+  const discard = async () => {
+    const pending = inFlight.splice(0)
+    for (const sample of await Promise.allSettled(pending)) {
+      if (sample.status === 'fulfilled') sample.value.close()
+    }
+    if (pendingEncode) await pendingEncode.catch(() => {})
+  }
+
+  try {
+    for (let frame = 0; frame < totalFrames; frame++) {
+      const pendingError = getPendingError?.()
+      if (pendingError) throw pendingError
+      if (signal?.aborted) {
+        await discard()
+        await deps.onAbort()
+        throw new DOMException('Render cancelled', 'AbortError')
+      }
+
+      const { sample } = await renderFrame(frame)
+      // Awaited in order by encodeNext; this only keeps an early failure from
+      // being reported as unhandled while it waits its turn.
+      sample.catch(() => {})
+      inFlight.push(sample)
+      deps.onFrameProgress(frame)
+      if (inFlight.length > maxInFlight) await encodeNext()
+    }
+    while (inFlight.length > 0) await encodeNext()
+    if (pendingEncode) await pendingEncode
+  } catch (error) {
+    await discard()
+    throw error
+  }
+}

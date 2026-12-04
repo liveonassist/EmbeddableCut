@@ -42,7 +42,11 @@ import {
   renderSingleFrame,
 } from '@/runtime/renderer/canvas-render-orchestrator'
 import { getAnimatedTransform, buildKeyframesMap } from '@/runtime/renderer/canvas-keyframes'
-import type { ClientExportSettings, RenderProgress } from '@/runtime/renderer/client-renderer'
+import type {
+  ClientExportSettings,
+  ComposeOn,
+  RenderProgress,
+} from '@/runtime/renderer/client-renderer'
 import {
   getSupportedCodecs,
   selectFallbackVideoCodec,
@@ -803,6 +807,11 @@ export interface HeadlessFrameInput {
    * live (an SDK render); read them rather than overwrite the editor's.
    */
   liveCompositions?: boolean
+  /**
+   * EmbeddableCut: where the frame is composed, as an export's `composeOn`.
+   * `auto` by default, as an export, so the grab shows what an export encodes.
+   */
+  composeOn?: ComposeOn
   deliver?: RenderDelivery
 }
 
@@ -1015,6 +1024,7 @@ export async function renderFrame(input: HeadlessFrameInput): Promise<HeadlessFr
     height: outHeight,
     format,
     quality: input.quality ?? 1,
+    composeOn: input.composeOn ?? 'auto',
   })
   const ext = format === 'image/jpeg' ? 'jpg' : format === 'image/webp' ? 'webp' : 'png'
   const fileName = input.outputFileName ?? `embeddablecut-frame-${frame}.${ext}`

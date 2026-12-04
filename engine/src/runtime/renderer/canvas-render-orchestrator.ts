@@ -12,7 +12,12 @@
  */
 
 import type { CompositionInputProps } from '@/types/export'
-import type { ClientExportSettings, RenderProgress, ClientRenderResult } from './client-renderer'
+import type {
+  ClientExportSettings,
+  ComposeOn,
+  RenderProgress,
+  ClientRenderResult,
+} from './client-renderer'
 import { createOutputFormat, getMimeType } from './client-renderer'
 import {
   createMediabunnyInputSource,
@@ -38,7 +43,8 @@ import {
 
 // Subsystems
 import { createCompositionRenderer } from './client-render-engine'
-import { runPipelinedFrameLoop } from './pipelined-frame-loop'
+import { runInFlightFrameLoop, runPipelinedFrameLoop } from './pipelined-frame-loop'
+import { GpuFrameOutput, parseBackgroundColor } from './gpu-frame-output'
 
 function getLog() {
   return createLogger('CanvasRenderOrchestrator')
@@ -370,6 +376,8 @@ interface SingleFrameOptions {
   height?: number
   quality?: number
   format?: 'image/jpeg' | 'image/png' | 'image/webp'
+  /** Where the frame is composed; `canvas` by default, as thumbnails don't need an export's pixels. */
+  composeOn?: ComposeOn
 }
 
 async function tryPacketRemuxComposition(
@@ -821,6 +829,15 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
   })
 
   let frameRenderer: Awaited<ReturnType<typeof createCompositionRenderer>> | null = null
+  const reportFrameProgress = (frame: number) => {
+    onProgress({
+      phase: 'rendering',
+      progress: Math.round((frame / totalFrames) * 100),
+      currentFrame: frame,
+      totalFrames,
+      message: `Rendering frame ${frame + 1}/${totalFrames}`,
+    })
+  }
 
   try {
     frameRenderer = await createCompositionRenderer(renderCompositionInput, renderCanvas, ctx)
@@ -829,40 +846,75 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
     videoRenderingStarted = true
     if (audioError) throw audioError
 
-    // Render each frame using a pipelined double-buffer approach.
-    // VideoSample copies pixel data on construction, so the canvas is free
-    // immediately after. We overlap the previous frame's encode with the
-    // next frame's render for ~25-40% throughput improvement.
     const renderer = frameRenderer
-    await runPipelinedFrameLoop({
-      totalFrames,
-      signal,
-      getPendingError: () => audioError,
-      renderFrame: async (frame) => {
-        await renderer.renderFrame(frame)
-        // Scale to output resolution if needed
-        if (needsScaling) {
-          outputCtx.clearRect(0, 0, exportWidth, exportHeight)
-          outputCtx.drawImage(renderCanvas, 0, 0, exportWidth, exportHeight)
-        }
-      },
-      // VideoSampleSource does NOT close samples (unlike CanvasSource) — the
-      // loop closes each sample to release the VideoFrame's GPU memory.
-      captureSample: (frame) =>
-        new VideoSample(outputCanvas, { timestamp: frame / fps, duration: 1 / fps }),
-      encodeSample: (sample, keyFrame) =>
-        keyFrame ? videoSource.add(sample, { keyFrame: true }) : videoSource.add(sample),
-      onAbort: () => output.cancel(),
-      onFrameProgress: (frame) => {
-        onProgress({
-          phase: 'rendering',
-          progress: Math.round((frame / totalFrames) * 100),
-          currentFrame: frame,
+    const gpuDevice = await renderer.startGpuFrames(settings.composeOn)
+    if (gpuDevice) {
+      getLog().info('Composing frames on the GPU')
+      const frameOutput = new GpuFrameOutput(gpuDevice, {
+        sourceWidth: compositionWidth,
+        sourceHeight: compositionHeight,
+        outputWidth: exportWidth,
+        outputHeight: exportHeight,
+        background: parseBackgroundColor(renderCompositionInput.backgroundColor ?? '#000000'),
+      })
+      try {
+        await runInFlightFrameLoop({
           totalFrames,
-          message: `Rendering frame ${frame + 1}/${totalFrames}`,
+          signal,
+          getPendingError: () => audioError,
+          // Two frames reading back while a third renders keeps the GPU and
+          // the encoder busy without holding many frames' memory.
+          maxInFlight: 2,
+          renderFrame: async (frame) => {
+            const composite = await renderer.renderGpuFrame(frame)
+            const timing = {
+              timestamp: Math.round((frame * 1e6) / fps),
+              duration: Math.round(1e6 / fps),
+            }
+            return {
+              sample: frameOutput
+                .readFrame(composite, timing)
+                .then(
+                  (videoFrame) =>
+                    new VideoSample(videoFrame, { timestamp: frame / fps, duration: 1 / fps }),
+                ),
+            }
+          },
+          encodeSample: (sample, keyFrame) =>
+            keyFrame ? videoSource.add(sample, { keyFrame: true }) : videoSource.add(sample),
+          onAbort: () => output.cancel(),
+          onFrameProgress: reportFrameProgress,
         })
-      },
-    })
+      } finally {
+        frameOutput.destroy()
+      }
+    } else {
+      // Render each frame using a pipelined double-buffer approach.
+      // VideoSample copies pixel data on construction, so the canvas is free
+      // immediately after. We overlap the previous frame's encode with the
+      // next frame's render for ~25-40% throughput improvement.
+      await runPipelinedFrameLoop({
+        totalFrames,
+        signal,
+        getPendingError: () => audioError,
+        renderFrame: async (frame) => {
+          await renderer.renderFrame(frame)
+          // Scale to output resolution if needed
+          if (needsScaling) {
+            outputCtx.clearRect(0, 0, exportWidth, exportHeight)
+            outputCtx.drawImage(renderCanvas, 0, 0, exportWidth, exportHeight)
+          }
+        },
+        // VideoSampleSource does NOT close samples (unlike CanvasSource) — the
+        // loop closes each sample to release the VideoFrame's GPU memory.
+        captureSample: (frame) =>
+          new VideoSample(outputCanvas, { timestamp: frame / fps, duration: 1 / fps }),
+        encodeSample: (sample, keyFrame) =>
+          keyFrame ? videoSource.add(sample, { keyFrame: true }) : videoSource.add(sample),
+        onAbort: () => output.cancel(),
+        onFrameProgress: reportFrameProgress,
+      })
+    }
 
     if (audioTask) {
       onProgress({
@@ -944,6 +996,7 @@ export async function renderSingleFrame(options: SingleFrameOptions): Promise<Bl
     height = 180,
     quality = 0.85,
     format = 'image/jpeg',
+    composeOn = 'canvas',
   } = options
 
   const compositionWidth = composition.width || DEFAULT_PROJECT_WIDTH
@@ -973,7 +1026,28 @@ export async function renderSingleFrame(options: SingleFrameOptions): Promise<Bl
   const renderer = await createCompositionRenderer(composition, renderCanvas, renderCtx)
   try {
     await renderer.preload()
-    await renderer.renderFrame(frame)
+    const gpuDevice = await renderer.startGpuFrames(composeOn)
+    if (gpuDevice) {
+      // Through the export's own last stage, so the frame carries its 4:2:0
+      // chroma and color conversion too.
+      const output = new GpuFrameOutput(gpuDevice, {
+        sourceWidth: compositionWidth,
+        sourceHeight: compositionHeight,
+        outputWidth: compositionWidth,
+        outputHeight: compositionHeight,
+        background: parseBackgroundColor(composition.backgroundColor ?? '#000000'),
+      })
+      try {
+        const composite = await renderer.renderGpuFrame(frame)
+        const videoFrame = await output.readFrame(composite, { timestamp: 0, duration: 0 })
+        renderCtx.drawImage(videoFrame, 0, 0)
+        videoFrame.close()
+      } finally {
+        output.destroy()
+      }
+    } else {
+      await renderer.renderFrame(frame)
+    }
 
     // Progressive downscale to thumbnail size to avoid aliasing/moire
     // with high-frequency effects (e.g. halftone fine lines).
