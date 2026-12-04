@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * EmbeddableCut's SDK. `createEditor` drives FreeCut's engine with or without
+ * EmbeddableCut's SDK. `createEditor` drives the engine with or without
  * a UI; the project document, schemas and extension types are the contracts
  * shared with the editor, the render service and other clients.
  */

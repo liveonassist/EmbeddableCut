@@ -1,4 +1,4 @@
-// FreeCut headless layout-dump CLI.
+// Headless layout-dump CLI.
 //
 // Prints the COMPUTED on-canvas bounding box of every visible item at a given
 // frame, as JSON — WITHOUT rendering. It reuses the exact transform resolver

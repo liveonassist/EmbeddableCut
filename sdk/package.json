@@ -2,9 +2,9 @@
   "name": "@embeddablecut/sdk",
   "version": "0.1.0",
   "private": true,
+  "description": "EmbeddableCut's SDK: drive its editing engine headless, or mount the full editor, from any app.",
   "license": "MIT",
   "type": "module",
-  "description": "EmbeddableCut's SDK: drive FreeCut's editing engine headless, or mount the full editor, from any app.",
   "exports": {
     ".": "./src/index.ts",
     "./harness": "./src/harness/harness.ts"

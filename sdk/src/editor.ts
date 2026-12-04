@@ -112,7 +112,7 @@ export type WorkspaceKind = 'folder' | 'private' | 'none'
 export interface EditorOptions {
   /**
    * Where projects' media and caches live. A directory the user picked keeps
-   * FreeCut's workspace layout in it; `'opfs'` (the default where the browser
+   * the editor's workspace layout in it; `'opfs'` (the default where the browser
    * has it) uses the origin's private storage, so nothing is asked of the
    * user and filmstrips, waveforms and thumbnails survive a reload. `'none'`
    * keeps nothing: every cache is rebuilt each session, and only URL media
@@ -246,7 +246,7 @@ export interface LoadResult {
 let activeEditor: Editor | null = null
 
 /**
- * An editor over FreeCut's engine: projects, the timeline, media, playback,
+ * An editor over the engine: projects, the timeline, media, playback,
  * rendering and extensions, with or without the editor UI on screen.
  *
  * The engine's state is one per page, so one editor can be live at a time;
@@ -515,7 +515,7 @@ export class Editor {
   }
 
   /**
-   * Opens a project from the workspace folder, as FreeCut's editor does: its
+   * Opens a project from the workspace folder, as the editor app does: its
    * media library, then its timeline. `save` writes it back there.
    *
    * @throws {EditorError} `WORKSPACE_REQUIRED`, `PROJECT_NOT_FOUND`, or
@@ -738,7 +738,7 @@ export class Editor {
     return buildTimelineFromStores()
   }
 
-  /** Every op name `apply` accepts: FreeCut's built-ins, then extensions'. */
+  /** Every op name `apply` accepts: the built-ins, then extensions'. */
   get operations(): string[] {
     return editOperationNames()
   }
@@ -868,7 +868,7 @@ export class Editor {
     return image
   }
 
-  /** Exports the loaded project in the browser, as FreeCut's export dialog does. */
+  /** Exports the loaded project in the browser, as the editor's export dialog does. */
   async export(request: ExportRequest = {}): Promise<ExportResult> {
     const document = this.toDocument()
     const { width, height, fps } = document.project.metadata

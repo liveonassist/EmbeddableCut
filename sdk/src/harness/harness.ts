@@ -3,7 +3,7 @@
 /**
  * The headless harness page's entry (`headless.html`): installs the engine's
  * render API as `window.embeddablecut` for the Node/Playwright driver in `render/`.
- * Beyond FreeCut's API it loads extensions, so a server renders custom effects
+ * Beyond the engine's render API it loads extensions, so a server renders custom effects
  * and transitions exactly as the editor does, and reads project documents
  * under the same schema rules as the SDK.
  */

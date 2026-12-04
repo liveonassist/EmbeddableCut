@@ -1,4 +1,4 @@
-// FreeCut headless single-frame grab CLI.
+// Headless single-frame grab CLI.
 //
 // Renders ONE frame of a project straight to an image (default: full-res PNG)
 // by driving the real render engine inside headless Chrome. Much faster than
