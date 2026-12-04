@@ -10,16 +10,22 @@ An SDK export and a server render call the same functions (`renderProject` and `
 
 ## The CLI
 
-From the repo root, after `just web build`:
+`render/render.mjs` (`embeddablecut-render`, and the container's entry point) renders one project to one file. It's a tool for a host's own service to run, the way a renderer CLI is: the service queues jobs, fetches inputs, uploads results and retries; the CLI renders. From the repo root, after `just web build`:
 
 ```sh
-just render video --workspace ~/Projects --project <id>                  # a workspace project
-node render/render.mjs --workspace ~/Projects --document doc.json        # a project document
-node render/render.mjs --workspace ~/Projects --batch jobs.json          # several jobs, one browser
+node render/render.mjs --input project.zip --out out.mp4               # a bundle: editor.toBundle()
+node render/render.mjs --input document.json --out out.mp4             # a document: editor.toDocument()
+just render video --workspace ~/Projects --project <id> --out out.mp4  # a project in a workspace folder
 just render frame --workspace ~/Projects --project <id> --at 2
 ```
 
-`--codec`, `--container`, `--resolution`, `--fps`, `--quality`, `--in`, `--out-sec`, `--duration` and `--audio-only` pick the output; `--strict` fails on any validation warning. `--extension a.js,b.js` installs extensions first. `nix build .#render` wraps each tool as `embeddablecut-<tool>`.
+- **Inputs.** A bundle carries the document and its local media in one store-only ZIP, read in place: nothing is extracted. A document's URL assets are read from their URLs; its local assets come from `--workspace`.
+- **Output.** `--codec`, `--container`, `--resolution`, `--fps`, `--quality`, `--in`, `--out-sec`, `--duration` and `--audio-only` pick it. The page writes the file as it encodes, so it's never whole in memory, into `<out>.partial`, moved to `--out` (its extension following the container used) once whole. A failed render leaves no file.
+- **`--json`** prints JSON lines: `progress` (`phase`, `percent`), `info`, `warning`, then one `result` (`out`, `fileSize`, `durationSeconds`, `effectiveSettings`, `gpu`) or `error` (`code`, `message`).
+- **Exit codes:** `0` rendered, `1` the render failed, `2` bad arguments or input (`MISSING_MEDIA`, `SCHEMA_TOO_NEW`, `EXTENSION_MISSING`, ...), `3` no usable GPU, `4` Chrome crashed twice, `5` past `--timeout` (seconds, 1800 by default).
+- **Crashes.** When Chrome or its page crashes, or the page loses its GPU device, the CLI renders again in a fresh Chrome, once, and warns `CHROME_CRASHED`.
+- **`--gpu hardware`** fails with `3` (`GPU_UNAVAILABLE`) unless frames compose on a hardware GPU, so a node whose driver didn't reach the container fails fast instead of rendering several times slower.
+- `--strict` fails on any validation warning, `--allow-missing-media` renders missing media as gaps. `--extension a.js,b.js` installs extensions first. `nix build .#render` wraps each tool as `embeddablecut-<tool>`.
 
 ### Project documents
 
@@ -36,10 +42,10 @@ Write an extension once and load the same module in the editor (`createEditor({ 
 `just render image` builds `render/Dockerfile`: Node, Google Chrome (for its H.264 and AAC encoders), the Vulkan drivers for AMD and Intel GPUs, ffmpeg, and fonts.
 
 ```sh
-docker run --rm \
-  -v /srv/workspace:/workspace \
+docker run --rm --gpus all \
+  -v /srv/jobs:/jobs \
   -v /srv/extensions:/extensions:ro -e EMBEDDABLECUT_EXTENSIONS=/extensions/looks.js \
-  embeddablecut-render --workspace /workspace --project <id> --out /workspace/out.mp4
+  embeddablecut-render --input /jobs/project.zip --out /jobs/out.mp4 --json --gpu hardware
 ```
 
 The image's entry point is the render CLI; its arguments are the CLI's.

@@ -146,9 +146,12 @@ export async function startHarness({
   resolveAdditionalMedia,
   extensions = [],
 }) {
-  const resolveMedia = workspace
-    ? (mediaId) => resolveAdditionalMedia?.(mediaId) ?? resolveMediaFile(workspace, mediaId)
-    : undefined
+  const resolveMedia =
+    workspace || resolveAdditionalMedia
+      ? (mediaId) =>
+          resolveAdditionalMedia?.(mediaId) ??
+          (workspace ? resolveMediaFile(workspace, mediaId) : null)
+      : undefined
   if (devUrl) {
     if (extensions.length) throw new Error('Extensions need the built harness, not --harness-url')
     await ensureHarnessReachable(devUrl)
@@ -176,6 +179,7 @@ export async function startHarness({
     harnessUrl: server.harnessUrl,
     mediaUrlOf: (id) => server.mediaUrl(id),
     extensionUrls: server.extensionUrls,
+    createOutput: server.createOutput,
     closeServers: () => server.close(),
   }
 }
@@ -190,6 +194,14 @@ export function resolveProjectMedia(workspace, project, mediaUrlOf, range = null
   // Media a project document supplies itself (its URL assets) needs nothing from the workspace.
   const supplied = new Set(extraMedia.map((entry) => entry.mediaId))
   const mediaIds = collectMediaIds(project, range).filter((id) => !supplied.has(id))
+  if (!workspace) {
+    return {
+      media: extraMedia,
+      missing: mediaIds,
+      mediaResolved: extraMedia.length,
+      mediaTotal: mediaIds.length + extraMedia.length,
+    }
+  }
   // URL media is read where it lives, by the page, exactly as the editor reads it.
   const remote = new Map()
   for (const id of mediaIds) {
@@ -292,7 +304,7 @@ function projectUsesGpuEffects(project) {
 }
 
 /** Refuses a GPU-effect job up front when the page has no WebGPU (`probeGpu`). */
-export function assertGpuForJob(job, gpu) {
+function assertGpuForJob(job, gpu) {
   if (!gpu.available && projectUsesGpuEffects(job.project)) {
     throw new GpuRequiredError()
   }
@@ -303,15 +315,32 @@ export function outputPathForContainer(requestedPath, container) {
   return `${extension ? requestedPath.slice(0, -extension.length) : requestedPath}.${container}`
 }
 
+function effectiveContainerOf(summary) {
+  const container = summary.effectiveSettings?.container
+  if (!container) throw new Error('Render summary omitted effectiveSettings.container')
+  return container
+}
+
 function warningMessage(warning) {
   return typeof warning === 'string' ? warning : warning.message
 }
 
-/** Render one prepared job through an already-loaded harness page; saves to job.outPath. */
+/**
+ * Render one prepared job through an already-loaded harness page; saves to
+ * job.outPath, its extension following the container the render used. With
+ * `createOutput` (the harness server's), the page writes the file there as
+ * it encodes; otherwise (a dev server) it arrives as a download once done.
+ */
 export async function renderJob(
   page,
   job,
-  { setProgressLabel, onWarn, allowMissingMedia = false, downloadTimeoutMs = 30 * 60_000 } = {},
+  {
+    setProgressLabel,
+    onWarn,
+    allowMissingMedia = false,
+    createOutput,
+    downloadTimeoutMs = 30 * 60_000,
+  } = {},
 ) {
   const warn = onWarn ?? ((m) => console.warn(m))
   if (job.missing.length > 0) {
@@ -349,9 +378,8 @@ export async function renderJob(
   }
 
   setProgressLabel?.(path.basename(job.outPath))
-  const downloadPromise = page.waitForEvent('download', { timeout: downloadTimeoutMs })
-  downloadPromise.catch(() => {})
-  const summary = await page.evaluate((payload) => window.embeddablecut.renderProject(payload), {
+  fs.mkdirSync(path.dirname(job.outPath), { recursive: true })
+  const payload = {
     project: job.project,
     settings: job.settings,
     media: job.media,
@@ -359,13 +387,40 @@ export async function renderJob(
     inPoint: job.inPoint,
     outPoint: job.outPoint,
     strict: job.strict,
-  })
-  const download = await downloadPromise
-  const effectiveContainer = summary.effectiveSettings?.container
-  if (!effectiveContainer) throw new Error('Render summary omitted effectiveSettings.container')
-  const outputPath = outputPathForContainer(job.outPath, effectiveContainer)
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true })
-  await download.saveAs(outputPath)
+  }
+  let summary
+  let outputPath
+  if (createOutput) {
+    // Written beside the destination and moved there whole, so a failed render leaves nothing.
+    const partialPath = `${job.outPath}.partial`
+    const output = await createOutput(partialPath)
+    try {
+      summary = await page.evaluate((input) => window.embeddablecut.renderProject(input), {
+        ...payload,
+        outputUrl: output.url,
+      })
+    } catch (error) {
+      await output.close()
+      await fs.promises.rm(partialPath, { force: true })
+      throw error
+    }
+    await output.close()
+    // A harness from before output streams ignores `outputUrl` and offers a download instead.
+    const written = (await fs.promises.stat(partialPath)).size
+    if (written !== summary.fileSize) {
+      await fs.promises.rm(partialPath, { force: true })
+      throw new Error(`The page reported ${summary.fileSize} bytes but wrote ${written}`)
+    }
+    outputPath = outputPathForContainer(job.outPath, effectiveContainerOf(summary))
+    await fs.promises.rename(partialPath, outputPath)
+  } else {
+    const downloadPromise = page.waitForEvent('download', { timeout: downloadTimeoutMs })
+    downloadPromise.catch(() => {})
+    summary = await page.evaluate((input) => window.embeddablecut.renderProject(input), payload)
+    const download = await downloadPromise
+    outputPath = outputPathForContainer(job.outPath, effectiveContainerOf(summary))
+    await download.saveAs(outputPath)
+  }
   const warnings = [...preparationWarnings, ...(summary.warnings ?? [])]
   for (const warning of warnings)
     warn(`  WARNING [${warning.code ?? 'UNKNOWN'}]: ${warningMessage(warning)}`)
@@ -384,7 +439,8 @@ export function readProjectDocumentInPage(page, document) {
 }
 
 /**
- * The project and the media its URL assets supply, from a document the page read.
+ * The project, the media its URL assets supply, and its local assets (whose
+ * bytes a bundle or the workspace supplies), from a document the page read.
  *
  * @throws {HttpError} 400 with the schema error's code, or 422
  *   `EXTENSION_MISSING` when the document needs an extension this renderer
@@ -400,5 +456,10 @@ export function acceptProjectDocument(read) {
     error.fields = read.issues ?? []
     throw error
   }
-  return { project: read.project, extraMedia: read.remoteMedia, warnings: read.warnings }
+  return {
+    project: read.project,
+    extraMedia: read.remoteMedia,
+    localMedia: read.localMedia,
+    warnings: read.warnings,
+  }
 }

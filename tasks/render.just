@@ -4,7 +4,7 @@
 default:
     @just --list render
 
-# Render a project to video: `just render video --workspace DIR --project ID`.
+# Render a project to video: `just render video --input project.zip --out out.mp4`, or `--workspace DIR --project ID`.
 [working-directory('..')]
 video *args:
     node render/render.mjs {{ args }}
@@ -39,6 +39,6 @@ test-firefox:
 image tag="embeddablecut-render":
     docker build -f render/Dockerfile -t {{ tag }} .
 
-# Render in the container image over a workspace folder: `just render image-run DIR --project ID --out /workspace/out.mp4`.
-image-run workspace *args:
-    docker run --rm -v "$(realpath {{ workspace }})":/workspace embeddablecut-render --workspace /workspace {{ args }}
+# Render in the container image with a folder at /jobs: `just render image-run DIR --input /jobs/project.zip --out /jobs/out.mp4`.
+image-run dir *args:
+    docker run --rm -v "$(realpath {{ dir }})":/jobs embeddablecut-render {{ args }}

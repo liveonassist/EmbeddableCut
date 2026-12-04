@@ -11,8 +11,8 @@
 # Build (context = repo root):
 #   docker build -f render/Dockerfile -t embeddablecut-render .
 # Run (the arguments are the render CLI's):
-#   docker run --rm -v /path/to/EmbeddableCutProjects:/workspace embeddablecut-render \
-#     --workspace /workspace --project <id> --out /workspace/out.mp4
+#   docker run --rm -v /srv/jobs:/jobs embeddablecut-render \
+#     --input /jobs/project.zip --out /jobs/out.mp4 --json
 # GPUs:
 #   NVIDIA (the NVIDIA Container Toolkit on the host):
 #     docker run --gpus all ...            podman run --device nvidia.com/gpu=all ...

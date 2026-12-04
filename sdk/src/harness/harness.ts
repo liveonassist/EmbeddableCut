@@ -33,6 +33,7 @@ import {
   renderProject,
   renderTimeline,
   type HeadlessMediaSource,
+  type HeadlessProjectInput,
 } from '@embeddablecut/engine/headless/main'
 import { ExtensionHost, type Extension } from '../extensions'
 import { SDK_VERSION } from '../version'
@@ -71,8 +72,8 @@ type ReadDocumentResult =
       project: unknown
       /** URL assets, ready to render from. */
       remoteMedia: HeadlessMediaSource[]
-      /** Assets whose bytes the driver supplies (from its workspace). */
-      localAssetIds: string[]
+      /** Assets whose bytes the driver supplies, from a bundle or its workspace. */
+      localMedia: Array<Pick<HeadlessMediaSource, 'mediaId' | 'metadata'>>
       warnings: unknown[]
     }
   | { ok: false; code: string; message: string; issues?: unknown }
@@ -91,7 +92,7 @@ function readDocument(input: unknown): ReadDocumentResult {
       }
     }
     const remoteMedia: HeadlessMediaSource[] = []
-    const localAssetIds: string[] = []
+    const localMedia: Array<Pick<HeadlessMediaSource, 'mediaId' | 'metadata'>> = []
     for (const asset of document.assets) {
       if (asset.source.type === 'url') {
         remoteMedia.push({
@@ -100,16 +101,59 @@ function readDocument(input: unknown): ReadDocumentResult {
           metadata: mediaFromAssetRecord(asset),
         })
       } else {
-        localAssetIds.push(asset.id)
+        localMedia.push({ mediaId: asset.id, metadata: mediaFromAssetRecord(asset) })
       }
     }
-    return { ok: true, project: document.project, remoteMedia, localAssetIds, warnings }
+    return { ok: true, project: document.project, remoteMedia, localMedia, warnings }
   } catch (error) {
     if (error instanceof SchemaError) {
       return { ok: false, code: error.code, message: error.message, issues: error.issues }
     }
     throw error
   }
+}
+
+/**
+ * Sends a render's encoded bytes to the driver's harness server as they're
+ * written, each chunk at its offset, so the file goes to the driver's disk as
+ * it's made: a headless page's own storage is memory.
+ */
+function uploadTo(
+  url: string,
+): WritableStream<{ data: Uint8Array<ArrayBuffer>; position: number }> {
+  return new WritableStream({
+    async write({ data, position }) {
+      const response = await fetch(`${url}?at=${position}`, { method: 'PUT', body: data })
+      if (!response.ok) throw new Error(`Writing the render's output failed: ${response.status}`)
+    },
+  })
+}
+
+/** `renderProject`, writing the file to `outputUrl` (the driver's `createOutput`) when given. */
+function renderProjectTo(input: HeadlessProjectInput & { outputUrl?: string }) {
+  const { outputUrl, ...rest } = input
+  return renderProject(outputUrl ? { ...rest, output: uploadTo(outputUrl) } : rest)
+}
+
+let lostReason: string | null = null
+const watched = new WeakSet<GPUDevice>()
+
+/** Notes when the device renders lose it: a GPU process crash or a driver reset. */
+function watchForLoss(device: GPUDevice) {
+  if (watched.has(device)) return
+  watched.add(device)
+  void device.lost.then((info) => {
+    if (info.reason !== 'destroyed') lostReason ??= info.message || 'the GPU device was lost'
+  })
+}
+
+/**
+ * Why the page's WebGPU device was lost, or null. A render failing after a
+ * loss is the machine's failure, not the project's: the driver retries it in
+ * a fresh browser.
+ */
+function gpuLost(): string | null {
+  return lostReason
 }
 
 /** What this renderer can do, for the driver's capabilities and health. */
@@ -131,6 +175,7 @@ function describe() {
 async function gpu() {
   const device = await EffectsPipeline.requestCachedDevice()
   if (!device) return { available: false as const }
+  watchForLoss(device)
   const { vendor, architecture, description } = device.adapterInfo
   const output = gpuReadbackActive() ? ('readback' as const) : ('canvas' as const)
   const software = isSoftwareAdapter(device.adapterInfo)
@@ -140,7 +185,7 @@ async function gpu() {
 interface EmbeddableCutHeadlessApi {
   ready: true
   renderTimeline: typeof renderTimeline
-  renderProject: typeof renderProject
+  renderProject: typeof renderProjectTo
   renderFrame: typeof renderFrame
   dumpLayout: typeof dumpLayout
   editProject: typeof editProject
@@ -151,6 +196,7 @@ interface EmbeddableCutHeadlessApi {
   readDocument: typeof readDocument
   describe: typeof describe
   gpu: typeof gpu
+  gpuLost: typeof gpuLost
 }
 
 declare global {
@@ -162,7 +208,7 @@ declare global {
 window.embeddablecut = {
   ready: true,
   renderTimeline,
-  renderProject,
+  renderProject: renderProjectTo,
   renderFrame,
   dumpLayout,
   editProject,
@@ -173,5 +219,6 @@ window.embeddablecut = {
   readDocument,
   describe,
   gpu,
+  gpuLost,
 }
 log.info('Headless harness ready')

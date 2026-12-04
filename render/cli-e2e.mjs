@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: MIT
+//
+// The render CLI's contract, as a host's service sees it: what it renders
+// from (a bundle, a document with workspace media), what it writes (the file,
+// whole, or nothing), what it says (JSON lines) and how it exits, including
+// when Chrome crashes under it.
+//
+// Usage: node render/cli-e2e.mjs   (requires web/dist and ffmpeg)
+import assert from 'node:assert/strict'
+import { execFile, spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import zlib from 'node:zlib'
+
+const execFileAsync = promisify(execFile)
+const CLI = path.join(import.meta.dirname, 'render.mjs')
+const WIDTH = 320
+const HEIGHT = 240
+const FPS = 30
+const CUT = 30
+/** Long enough that a render can be timed out halfway. */
+const LONG = 600
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'embeddablecut-cli-e2e-'))
+const workspace = path.join(root, 'workspace')
+
+async function writeClip(file, color, frames = CUT) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  await execFileAsync('ffmpeg', [
+    ...['-v', 'error', '-y', '-f', 'lavfi'],
+    ...['-i', `color=c=${color}:size=${WIDTH}x${HEIGHT}:rate=${FPS}:duration=${frames / FPS}`],
+    ...['-pix_fmt', 'yuv420p', '-c:v', 'libx264', file],
+  ])
+}
+
+function asset(id, source, frames = CUT) {
+  return {
+    id,
+    fileName: `${id}.mp4`,
+    mimeType: 'video/mp4',
+    fileSize: 1,
+    duration: frames / FPS,
+    width: WIDTH,
+    height: HEIGHT,
+    fps: FPS,
+    codec: 'avc1.42c00d',
+    bitrate: 1,
+    source,
+  }
+}
+
+function clip(id, from, frames = CUT) {
+  return {
+    id,
+    type: 'video',
+    trackId: 'v1',
+    from,
+    durationInFrames: frames,
+    label: id,
+    mediaId: id,
+    src: '',
+    sourceStart: 0,
+    sourceEnd: frames,
+    sourceDuration: frames,
+    sourceFps: FPS,
+    speed: 1,
+  }
+}
+
+/** Red, then blue: a document whose assets come from `source`. */
+function document(source, { projectSchema = 15 } = {}) {
+  return documentOf(
+    [clip('red', 0), clip('blue', CUT)],
+    [asset('red', source), asset('blue', source)],
+    {
+      projectSchema,
+    },
+  )
+}
+
+function documentOf(items, assets, { projectSchema = 15 } = {}) {
+  const frames = Math.max(...items.map((item) => item.from + item.durationInFrames))
+  return {
+    format: 'embeddablecut.project',
+    schemaVersion: 1,
+    project: {
+      id: 'cuts',
+      name: 'Cuts',
+      description: '',
+      createdAt: 0,
+      updatedAt: 0,
+      duration: frames / FPS,
+      schemaVersion: projectSchema,
+      metadata: { width: WIDTH, height: HEIGHT, fps: FPS, backgroundColor: '#000000' },
+      timeline: {
+        tracks: [
+          {
+            id: 'v1',
+            name: 'V1',
+            kind: 'video',
+            height: 80,
+            locked: false,
+            visible: true,
+            muted: false,
+            solo: false,
+            order: 0,
+          },
+        ],
+        items,
+        transitions: [],
+      },
+    },
+    assets,
+    requires: [],
+  }
+}
+
+/** A store-only ZIP as `editor.toBundle()` writes one. */
+function writeBundle(file, doc, media) {
+  const entries = [
+    ['document.json', Buffer.from(JSON.stringify(doc))],
+    ...Object.entries(media).map(([id, from]) => [
+      `media/${encodeURIComponent(id)}`,
+      fs.readFileSync(from),
+    ]),
+  ]
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const [name, data] of entries) {
+    const nameBytes = Buffer.from(name)
+    const common = Buffer.alloc(26)
+    common.writeUInt16LE(20, 0)
+    common.writeUInt16LE(0x0800, 2)
+    common.writeUInt32LE(zlib.crc32(data), 10)
+    common.writeUInt32LE(data.length, 14)
+    common.writeUInt32LE(data.length, 18)
+    common.writeUInt16LE(nameBytes.length, 22)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    common.copy(local, 4)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    common.copy(central, 6)
+    central.writeUInt32LE(offset, 42)
+    locals.push(local, nameBytes, data)
+    centrals.push(central, nameBytes)
+    offset += 30 + nameBytes.length + data.length
+  }
+  const centralLength = centrals.reduce((sum, part) => sum + part.length, 0)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(centralLength, 12)
+  end.writeUInt32LE(offset, 16)
+  fs.writeFileSync(file, Buffer.concat([...locals, ...centrals, end]))
+}
+
+/**
+ * Runs the CLI with `--json`. `killAt` kills the CLI's Chrome renderers once
+ * progress passes that percent, `kills` times, as a crash would.
+ */
+function runCli(args, { env = {}, killAt, kills = 0 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...args, '--json'], {
+      env: { ...process.env, ...env },
+    })
+    const startedAt = performance.now()
+    const events = []
+    let stdout = ''
+    let stderr = ''
+    let killed = 0
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk
+      const lines = stdout.split('\n')
+      stdout = lines.pop()
+      for (const line of lines) {
+        const event = { ...JSON.parse(line), at: performance.now() - startedAt }
+        events.push(event)
+        if (event.type === 'progress' && killAt !== undefined && event.percent >= killAt) {
+          if (killed < kills && killRenderers(child.pid)) killed++
+        }
+      }
+    })
+    child.stderr.on('data', (chunk) => (stderr += chunk))
+    child.on('exit', (code) => resolve({ code, events, stderr, killed }))
+  })
+}
+
+/** SIGKILLs every Chrome renderer process under `pid`; whether there was one. */
+function killRenderers(pid) {
+  const parentOf = new Map()
+  for (const entry of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue
+    try {
+      const stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8')
+      parentOf.set(entry, stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1])
+    } catch {
+      // The process exited while the table was read.
+    }
+  }
+  const descendants = new Set([String(pid)])
+  for (let grew = true; grew;) {
+    grew = false
+    for (const [child, parent] of parentOf) {
+      if (descendants.has(parent) && !descendants.has(child)) {
+        descendants.add(child)
+        grew = true
+      }
+    }
+  }
+  let found = false
+  for (const candidate of descendants) {
+    try {
+      if (!fs.readFileSync(`/proc/${candidate}/cmdline`, 'utf8').includes('--type=renderer'))
+        continue
+      process.kill(Number(candidate), 'SIGKILL')
+      found = true
+    } catch {
+      // Gone already.
+    }
+  }
+  return found
+}
+
+async function frames(file) {
+  const { stdout } = await execFileAsync('ffprobe', [
+    ...['-v', 'error', '-count_frames', '-select_streams', 'v:0'],
+    ...['-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', file],
+  ])
+  return Number(stdout.trim())
+}
+
+/** The centre pixel of frame `index`, as [r, g, b]. */
+async function centre(file, index) {
+  const { stdout } = await execFileAsync(
+    'ffmpeg',
+    [
+      ...[
+        '-v',
+        'error',
+        '-i',
+        file,
+        '-vf',
+        `select=eq(n\\,${index}),format=rgb24,crop=1:1:${WIDTH / 2}:${HEIGHT / 2}`,
+      ],
+      ...['-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+    ],
+    { encoding: 'buffer' },
+  )
+  return [...stdout.subarray(0, 3)]
+}
+
+const resultOf = (run) => run.events.find((event) => event.type === 'result')
+const errorOf = (run) => run.events.find((event) => event.type === 'error')
+const leftovers = (dir) => fs.readdirSync(dir).filter((name) => name.endsWith('.partial'))
+
+async function main() {
+  const red = path.join(workspace, 'media', 'red', 'source.mp4')
+  const blue = path.join(workspace, 'media', 'blue', 'source.mp4')
+  await writeClip(red, 'red')
+  await writeClip(blue, 'blue')
+  const bundle = path.join(root, 'cuts.zip')
+  writeBundle(bundle, document({ type: 'memory' }), { red, blue })
+  const out = (name) => path.join(root, 'out', name)
+
+  const fromBundle = await runCli(['--input', bundle, '--out', out('bundle.mp4')])
+  assert.equal(fromBundle.code, 0, fromBundle.stderr)
+  assert.equal(resultOf(fromBundle).out, out('bundle.mp4'))
+  assert.equal(fs.statSync(out('bundle.mp4')).size, resultOf(fromBundle).fileSize)
+  assert.ok(fromBundle.events.some((event) => event.type === 'progress'))
+  assert.equal(await frames(out('bundle.mp4')), CUT * 2)
+  const [r1, , b1] = await centre(out('bundle.mp4'), 5)
+  const [r2, , b2] = await centre(out('bundle.mp4'), CUT + 5)
+  assert.ok(r1 > 200 && b1 < 60, `frame 5 is red: ${[r1, b1]}`)
+  assert.ok(b2 > 200 && r2 < 60, `frame ${CUT + 5} is blue: ${[r2, b2]}`)
+  console.log('PASS  a bundle renders from its embedded media, written whole')
+
+  const documentFile = path.join(root, 'cuts.json')
+  fs.writeFileSync(documentFile, JSON.stringify(document({ type: 'workspace' })))
+  const fromDocument = await runCli([
+    ...['--input', documentFile, '--workspace', workspace],
+    ...['--out', out('document.mp4')],
+  ])
+  assert.equal(fromDocument.code, 0, fromDocument.stderr)
+  assert.equal(await frames(out('document.mp4')), CUT * 2)
+  console.log('PASS  a document renders with media from the workspace')
+
+  const partialBundle = path.join(root, 'partial.zip')
+  writeBundle(partialBundle, document({ type: 'memory' }), { red })
+  const missing = await runCli(['--input', partialBundle, '--out', out('missing.mp4')])
+  assert.equal(missing.code, 2)
+  assert.equal(errorOf(missing).code, 'MISSING_MEDIA')
+  assert.ok(!fs.existsSync(out('missing.mp4')))
+  console.log('PASS  media missing from a bundle exits 2, MISSING_MEDIA, with no file')
+
+  const tooNew = path.join(root, 'too-new.json')
+  fs.writeFileSync(tooNew, JSON.stringify({ ...document({ type: 'memory' }), schemaVersion: 99 }))
+  const refused = await runCli(['--input', tooNew, '--out', out('too-new.mp4')])
+  assert.equal(refused.code, 2)
+  assert.equal(errorOf(refused).code, 'SCHEMA_TOO_NEW')
+  console.log('PASS  a document newer than the renderer exits 2, SCHEMA_TOO_NEW')
+
+  const software = await runCli(
+    ['--input', bundle, '--out', out('software.mp4'), '--gpu', 'hardware'],
+    {
+      env: { EMBEDDABLECUT_CHROME_ARGS: '--use-webgpu-adapter=swiftshader' },
+    },
+  )
+  assert.equal(software.code, 3)
+  assert.equal(errorOf(software).code, 'GPU_UNAVAILABLE')
+  console.log('PASS  --gpu hardware on a software adapter exits 3, GPU_UNAVAILABLE')
+
+  // A deadline that falls mid-render, once the file is being written: timed from a full run.
+  const long = path.join(workspace, 'media', 'long', 'source.mp4')
+  await writeClip(long, 'green', LONG)
+  const longBundle = path.join(root, 'long.zip')
+  writeBundle(
+    longBundle,
+    documentOf([clip('long', 0, LONG)], [asset('long', { type: 'memory' }, LONG)]),
+    { long },
+  )
+  // Scaled, so frames are rendered rather than the clip's packets copied.
+  const scaled = ['--resolution', '1280x720']
+  const full = await runCli(['--input', longBundle, '--out', out('long.mp4'), ...scaled])
+  assert.equal(full.code, 0, full.stderr)
+  const rendering = full.events.find((event) => event.type === 'progress' && event.percent > 0).at
+  const midway = (rendering + resultOf(full).at) / 2
+  const timedOut = await runCli([
+    ...['--input', longBundle, '--out', out('slow.mp4'), ...scaled],
+    ...['--timeout', String(midway / 1000)],
+  ])
+  assert.equal(timedOut.code, 5)
+  assert.equal(errorOf(timedOut).code, 'TIMED_OUT')
+  assert.ok(timedOut.events.some((event) => event.type === 'progress' && event.percent > 0))
+  assert.ok(!fs.existsSync(out('slow.mp4')))
+  assert.deepEqual(leftovers(path.join(root, 'out')), [])
+  console.log('PASS  a render past --timeout exits 5, TIMED_OUT, leaving no file')
+
+  if (process.platform === 'linux') {
+    const once = await runCli(['--input', bundle, '--out', out('crash-once.mp4')], {
+      killAt: 10,
+      kills: 1,
+    })
+    assert.equal(once.killed, 1)
+    assert.equal(once.code, 0, once.stderr)
+    assert.ok(once.events.some((event) => event.code === 'CHROME_CRASHED'))
+    assert.equal(await frames(out('crash-once.mp4')), CUT * 2)
+    console.log('PASS  a Chrome crash is retried once in a fresh Chrome')
+
+    const twice = await runCli(['--input', bundle, '--out', out('crash-twice.mp4')], {
+      killAt: 10,
+      kills: 2,
+    })
+    assert.equal(twice.killed, 2)
+    assert.equal(twice.code, 4)
+    assert.equal(errorOf(twice).code, 'CHROME_CRASHED')
+    assert.ok(!fs.existsSync(out('crash-twice.mp4')))
+    assert.deepEqual(leftovers(path.join(root, 'out')), [])
+    console.log('PASS  a second crash exits 4, CHROME_CRASHED, with no file')
+  }
+}
+
+try {
+  await main()
+  console.log('\nRender CLI contract passed')
+} finally {
+  fs.rmSync(root, { recursive: true, force: true })
+}

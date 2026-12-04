@@ -6,10 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { createHarnessServer } from './server.mjs'
 import { createMediaServer } from './media-server.mjs'
-import {
-  assertSinglePathComponent,
-  resolveContained,
-} from './lib/http-security.mjs'
+import { assertSinglePathComponent, resolveContained } from './lib/http-security.mjs'
 import { loadProjectById, loadProjectFile, resolveMediaFile } from './lib/workspace.mjs'
 
 function fixture() {

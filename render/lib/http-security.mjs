@@ -109,7 +109,12 @@ function parseSingleByteRange(header, size) {
   return { start, end: Math.min(requestedEnd, size - 1) }
 }
 
-export async function serveFile(req, res, filePath, { contentType, allowRange = false } = {}) {
+/**
+ * Serves a file, or `{ path, offset, size }`: that byte range of one (an asset
+ * inside a project bundle), as if it were a file of its own.
+ */
+export async function serveFile(req, res, source, { contentType, allowRange = false } = {}) {
+  const filePath = typeof source === 'string' ? source : source.path
   let info
   try {
     info = await fs.promises.stat(filePath)
@@ -119,7 +124,8 @@ export async function serveFile(req, res, filePath, { contentType, allowRange = 
     throw error
   }
   if (!info.isFile()) throw new HttpError(404, 'NOT_FOUND', 'not found')
-  const size = info.size
+  const base = typeof source === 'string' ? 0 : source.offset
+  const size = typeof source === 'string' ? info.size : source.size
   if (contentType) res.setHeader('Content-Type', contentType)
   if (allowRange) res.setHeader('Accept-Ranges', 'bytes')
   const range = allowRange ? parseSingleByteRange(req.headers.range, size) : null
@@ -135,11 +141,14 @@ export async function serveFile(req, res, filePath, { contentType, allowRange = 
   const headers = { 'Content-Length': length }
   if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`
   res.writeHead(status, headers)
-  if (req.method === 'HEAD') {
+  if (req.method === 'HEAD' || length === 0) {
     res.end()
     return
   }
-  const stream = fs.createReadStream(filePath, range ? { start, end } : undefined)
+  const stream = fs.createReadStream(filePath, {
+    start: base + (range ? start : 0),
+    end: base + (range ? end : size - 1),
+  })
   const abort = () => stream.destroy()
   req.once('aborted', abort)
   res.once('close', abort)

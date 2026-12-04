@@ -7,7 +7,7 @@
 From the repo root, inside `nix develop`, after `just web build`:
 
 ```bash
-just render video --workspace DIR --project ID   # render.mjs: a project to video
+just render video --input project.zip --out out.mp4   # render.mjs: a bundle or document to video
 just render frame --workspace DIR --project ID --at 2
 just render test                                 # node --test contracts, no browser
 just render test-portable                        # + Chrome, edit-operation and media suites
@@ -20,9 +20,10 @@ just render image                                # the container image (render/D
 ## Layout
 
 - `lib/contract.mjs` — the job and edit-operation schemas (zod), `HEADLESS_API_VERSION`, the edit operation names.
-- `lib/render-core.mjs` — starts the harness server and Chrome, maps CLI options to the app's export settings.
+- `lib/render-core.mjs` — starts the harness server, maps CLI options to the app's export settings, runs a render job.
+- `lib/bundle.mjs` — reads a project bundle (`editor.toBundle()`, a store-only ZIP) in place: its document, and each embedded asset's byte range.
 - `lib/paths.mjs` — where the built harness is: `EMBEDDABLECUT_HARNESS_DIR`, else `web/dist`.
-- `server.mjs` — the static harness server (COOP/COEP/CORP, Range requests for `/media/:id`, extension modules at `/extensions/<n>/<file>`).
+- `server.mjs` — the static harness server (COOP/COEP/CORP, Range requests for `/media/:id`, extension modules at `/extensions/<n>/<file>`, and `PUT /output/<token>?at=<offset>`, where a render writes its file).
 - The page side is `sdk/src/harness/harness.ts`: the engine's render API from `engine/src/headless/main.ts`, plus `installExtensions`, `readDocument`, `describe` and `gpu`.
 
 ## Conventions
@@ -31,6 +32,9 @@ just render image                                # the container image (render/D
 - **The Firefox suite drives stock Firefox over WebDriver BiDi** (`lib/firefox-bidi.mjs`), not Playwright's patched build, so it tests the browser users run: `EMBEDDABLECUT_FIREFOX_PATH`, set by the dev shell on Linux, else `firefox` on the PATH. It forces `dom.webgpu.enabled`, which release Firefox sets only on Windows and Apple Silicon. Services stay on Chrome.
 - **The `firefox` launcher is often a wrapper script**: `launchFirefox` starts it in its own process group and kills the group, or the browser outlives it and keeps the profile locked.
 - **The renderer is a set of CLIs, not a service:** queues, authentication, storage and retries belong to the host's own service, which runs them (upstream's HTTP service and lifecycle API aren't carried; [`docs/UPSTREAM.md`](../docs/UPSTREAM.md#the-renderer)). The container's entry point is `render.mjs`.
+- **`render.mjs` is a job, not a session:** one render per process in a fresh Chrome, `--json` lines on stdout, an exit code per kind of failure ([`docs/RENDERING.md`](../docs/RENDERING.md#the-cli)). A Chrome crash or a lost GPU device (`window.embeddablecut.gpuLost()`) is the machine's failure, retried once in a fresh Chrome; anything else is the job's, and isn't.
+- **A render's file never passes through memory:** the harness's `renderProject` takes an `outputUrl` (the server's `createOutput`), and the engine's `output` stream writes each encoded chunk there at its offset (headless Chrome's OPFS is in memory). `renderJob` checks the bytes written against the page's `fileSize`, which catches a harness that predates the stream.
+- **`cli-e2e.mjs` is the CLI contract**: bundle and document inputs, the file written whole or not at all, JSON lines, exit codes, `--gpu hardware`, a timeout mid-render, and Chrome killed under it once (retried) and twice (exit 4).
 - **Headless Chrome reads GPU output back.** A WebGPU canvas drawn into a 2D one comes out blank there on every adapter (Chrome 157, 158), so the harness always reads back (`?gpuReadback=always`, the default) and `gpu()` reports `output: 'readback'`. Don't default it to `fallback`: its probe draws a WebGPU canvas into a 2D one, which in a container without a GPU loses WebGPU for the whole page. Effects and transitions render on any adapter, software ones on the CPU; only a page with no adapter refuses GPU-effect renders (`GPU_REQUIRED`).
 - **Exports compose frames on the GPU when the adapter is hardware** (`composeOn: 'auto'`; [`engine/AGENTS.md`](../engine/AGENTS.md#gpu-frames)). `gpu()` reports `software`: a software adapter composes on Canvas2D.
 - **`gpu-frames-e2e.mjs` is the GPU frame contract**: frames composed on the GPU match the 2D canvas on luma PSNR, over real decoded video (H.264 and VP9, full-range BT.601, turned for display, 10-bit), with exact checks for frame order through the frames in flight, the background, color tags, cached and keyframed layers and scaled exports. It runs on the machine's adapter and on SwiftShader with `composeOn: 'gpu'` forced, so a host without a GPU tests the path. `GPU_FRAMES_ONLY=<name>` narrows its parity cases, `GPU_FRAMES_DEBUG_DIR=<dir>` keeps both frames of each.

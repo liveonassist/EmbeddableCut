@@ -1,41 +1,18 @@
-// FreeCut headless render CLI.
+// The render CLI: one project to one file, in headless Chrome.
 //
-// Renders a project from a workspace folder to a video file, driving the real
-// render engine inside headless Chrome via the window.embeddablecut harness.
-//
-// Usage:
-//   node render/render.mjs --workspace <dir> --project <id|project.json> [options]
-//   node render/render.mjs --workspace <dir> --batch <jobs.json>
-//   node render/render.mjs --workspace <dir> --list
-//
-// --batch <jobs.json>: an array of job objects, each with the same keys as the
-// CLI flags (project, out, codec, container, resolution, fps, quality, in,
-// out-sec, duration, audio-only). All jobs share one --workspace and reuse a
-// single warm browser.
-//
-// Options:
-//   --out <path>           Output file (default: ./render/output/<name>.<ext>)
-//   --codec <c>            h264|h265|vp9|vp8|av1 (default: h264, auto-fallback)
-//   --container <c>        mp4|webm|mov|mkv (default: derived from codec)
-//   --resolution <WxH>     Override output resolution (default: project metadata)
-//   --fps <n>              Override fps (default: project metadata)
-//   --quality <q>          low|medium|high|ultra (default: high)
-//   --in/--out-sec/--duration <sec>   Render only a slice
-//   --audio-only           Render audio only (container default: mp3)
-//   --strict               Fail (before rendering) on any project validation warning
-//   --allow-missing-media  Render blank/silent gaps and report MISSING_MEDIA warnings
-//   --head                 Run headed (visible browser) for debugging
-//   --build                Build dist/ first if the harness isn't built
-//   --harness-url <url>    Dev mode: drive a running Vite dev server instead of dist/
-//   --document <file>      Render an EmbeddableCut project document instead of a project
-//   --extension <a.js,b.js> EmbeddableCut extension modules the page installs first
-//
-// By default this serves the built harness (dist/) itself — no dev server
-// needed. Run `npm run build` once (or pass --build) to produce dist/.
+// Renders a project bundle (`editor.toBundle()`), a project document
+// (`editor.toDocument()`, its media at URLs) or a project in a workspace
+// folder, driving the real engine through the window.embeddablecut harness.
+// It's a tool for a host's own service to run: one render per process,
+// progress and the result as JSON lines with --json, and an exit code that
+// says what went wrong. Run with --help for the options.
 import { chromium } from 'playwright'
 import fs from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { listProjects } from './lib/workspace.mjs'
 import { parseArgs, chromeLaunchArgs, chromeLaunchTarget } from './lib/cli.mjs'
+import { BundleError, readBundle } from './lib/bundle.mjs'
 import {
   acceptProjectDocument,
   prepareJob,
@@ -43,10 +20,26 @@ import {
   renderJob,
   startHarness,
 } from './lib/render-core.mjs'
-import { installExtensions } from './lib/page-session.mjs'
-import { normalizeRenderInput, renderRequestSchema, validate } from './lib/contract.mjs'
+import { installExtensions, probeGpu } from './lib/page-session.mjs'
+import {
+  ContractValidationError,
+  normalizeRenderInput,
+  renderRequestSchema,
+  validate,
+} from './lib/contract.mjs'
 
-const RENDER_OPTIONS = new Set([
+/** What the process exits with, so a caller can tell a bad job from a bad machine. */
+const EXIT = Object.freeze({
+  ok: 0,
+  failed: 1,
+  invalid: 2,
+  noGpu: 3,
+  crashed: 4,
+  timedOut: 5,
+})
+
+const OPTIONS = new Set([
+  'input',
   'workspace',
   'project',
   'out',
@@ -61,176 +54,406 @@ const RENDER_OPTIONS = new Set([
   'audio-only',
   'strict',
   'allow-missing-media',
+  'gpu',
+  'timeout',
+  'json',
+  'extension',
+  'list',
   'head',
   'build',
   'harness-url',
-  'batch',
-  'list',
   'help',
-  'json',
-  'document',
-  'extension',
 ])
-const HELP = `Usage:\n  node render/render.mjs --workspace <dir> --project <id|project.json> [options]\n  node render/render.mjs --workspace <dir> --document <document.json> [options]\n  node render/render.mjs --workspace <dir> --batch <jobs.json>\n  node render/render.mjs --workspace <dir> --list [--json]\n\nOptions: --out --codec --container --resolution --fps --quality --in --out-sec --duration --audio-only --strict --allow-missing-media --extension <a.js,b.js> --head --build --harness-url --json\n`
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2), { allowed: RENDER_OPTIONS })
-  if (args.help) {
-    console.log(HELP)
-    return
+const HELP = `Usage:
+  embeddablecut-render --input <project.zip|document.json> --out <file> [options]
+  embeddablecut-render --workspace <dir> --project <id|project.json> --out <file> [options]
+  embeddablecut-render --workspace <dir> --list [--json]
+
+Input:
+  --input <file>          A project bundle (editor.toBundle()) or document (editor.toDocument())
+  --workspace <dir>       An editor workspace folder: its projects, and a document's local media
+
+Output:
+  --out <file>            The file; its extension follows the container the render used
+  --codec <c>             h264|h265|vp9|vp8|av1 (default h264, falling back where unsupported)
+  --container <c>         mp4|webm|mov|mkv, or mp3|wav|m4a with --audio-only
+  --resolution <WxH>  --fps <n>  --quality low|medium|high|ultra
+  --in <s>  --out-sec <s>  --duration <s>   Render only a slice
+  --audio-only
+
+Behaviour:
+  --gpu auto|hardware     hardware: fail unless frames compose on a hardware GPU
+  --strict                Fail on any project validation warning
+  --allow-missing-media   Render missing media as gaps, with a warning
+  --timeout <s>           Give up after this long (default 1800)
+  --json                  Progress, warnings and the result as JSON lines on stdout
+  --extension <a.js,...>  Extension modules to install first (or EMBEDDABLECUT_EXTENSIONS)
+  --head  --build  --harness-url <url>   Debugging and development
+
+Exit codes:
+  0 rendered   1 the render failed   2 bad arguments or input   3 no usable GPU
+  4 Chrome crashed, twice   5 timed out
+`
+
+/** Arguments that aren't the render job's own. */
+const DRIVER_OPTIONS = [
+  'input',
+  'workspace',
+  'gpu',
+  'timeout',
+  'json',
+  'extension',
+  'list',
+  'head',
+  'build',
+  'harness-url',
+  'help',
+  'allow-missing-media',
+  '_',
+]
+
+class RenderCliError extends Error {
+  constructor(exitCode, code, message) {
+    super(message)
+    this.exitCode = exitCode
+    this.code = code
   }
-  const workspace = args.workspace
-  if (!workspace) throw new Error('Missing --workspace <dir>')
-  if (!fs.existsSync(workspace)) throw new Error(`Workspace not found: ${workspace}`)
+}
 
-  if (args.list) {
-    const projects = listProjects(workspace)
-    if (args.json) {
-      console.log(JSON.stringify({ projects }))
-      return
-    }
-    if (projects.length === 0) {
-      console.log('No projects found in workspace.')
-      return
-    }
-    console.log(`Projects in ${workspace}:`)
-    for (const p of projects) {
-      console.log(`  ${p.id}  ${p.name}  (updated ${new Date(p.updatedAt).toISOString()})`)
-    }
-    return
+class ChromeCrashedError extends RenderCliError {
+  constructor(reason) {
+    super(EXIT.crashed, 'CHROME_CRASHED', `Chrome ${reason}`)
   }
+}
 
-  // Jobs: --batch <file> (array of job-arg objects) or a single CLI job.
-  let jobArgsList
-  if (args.batch) {
-    const batchPath = args.batch
-    if (!fs.existsSync(batchPath)) throw new Error(`Batch file not found: ${batchPath}`)
-    const parsed = JSON.parse(fs.readFileSync(batchPath, 'utf8'))
-    jobArgsList = (Array.isArray(parsed) ? parsed : [parsed]).map((job) =>
-      validate(renderRequestSchema, normalizeRenderInput(job)),
+/** Reads `--input`: a bundle's document and embedded media, or a document file's JSON. */
+async function readInput(file) {
+  if (!fs.existsSync(file))
+    throw new RenderCliError(EXIT.invalid, 'INPUT_NOT_FOUND', `${file} not found`)
+  const head = Buffer.alloc(2)
+  const handle = await fs.promises.open(file, 'r')
+  try {
+    await handle.read(head, 0, 2, 0)
+  } finally {
+    await handle.close()
+  }
+  if (head.toString('latin1') === 'PK') return readBundle(file)
+  try {
+    return { document: JSON.parse(await fs.promises.readFile(file, 'utf8')), media: new Map() }
+  } catch {
+    throw new RenderCliError(EXIT.invalid, 'INPUT_INVALID', `${file} is neither a bundle nor JSON`)
+  }
+}
+
+function createReporter(json) {
+  let lastPercent = -1
+  let lineOpen = false
+  const endLine = () => {
+    if (lineOpen) process.stdout.write('\n')
+    lineOpen = false
+  }
+  const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`)
+  return {
+    progress(progress) {
+      const percent = Math.floor(progress?.progress ?? 0)
+      if (percent === lastPercent) return
+      lastPercent = percent
+      if (json) emit({ type: 'progress', phase: progress?.phase ?? 'render', percent })
+      else {
+        process.stdout.write(`\r  ${(progress?.phase ?? 'render').padEnd(10)} ${percent}%   `)
+        lineOpen = true
+      }
+    },
+    info(message, fields = {}) {
+      if (json) emit({ type: 'info', message, ...fields })
+      else {
+        endLine()
+        console.log(message)
+      }
+    },
+    warning(warning) {
+      if (json) emit({ type: 'warning', ...warning })
+      else {
+        endLine()
+        console.warn(`  WARNING [${warning.code ?? 'UNKNOWN'}]: ${warning.message}`)
+      }
+    },
+    result(result) {
+      if (json) emit({ type: 'result', ok: true, ...result })
+      else {
+        endLine()
+        console.log(
+          `Done: ${result.out}  (${result.mimeType}, ${(result.fileSize / 1e6).toFixed(2)} MB, ${result.durationSeconds.toFixed(2)} s)`,
+        )
+      }
+    },
+    error(error) {
+      if (json) emit({ type: 'error', code: error.code ?? 'RENDER_FAILED', message: error.message })
+      else {
+        endLine()
+        console.error(`Render failed: ${error.message}`)
+      }
+    },
+  }
+}
+
+/** Refuses a machine whose GPU can't do what `--gpu` asks. */
+function assertGpuPolicy(policy, gpu) {
+  if (policy !== 'hardware') return
+  if (!gpu.available || gpu.software) {
+    const found = gpu.available ? `a software adapter (${gpu.description || gpu.vendor})` : 'none'
+    throw new RenderCliError(
+      EXIT.noGpu,
+      'GPU_UNAVAILABLE',
+      `--gpu hardware, but WebGPU found ${found}`,
     )
-    if (jobArgsList.length === 0) throw new Error('Batch file is empty')
-  } else {
-    if (!args.project && !args.document) {
-      throw new Error('Missing --project <id|project.json>, --document <file> or --batch <file>')
-    }
-    const {
-      workspace: _workspace,
-      batch: _batch,
-      list: _list,
-      head: _head,
-      build: _build,
-      'harness-url': _harnessUrl,
-      help: _help,
-      json: _json,
-      'allow-missing-media': _allowMissingMedia,
-      extension: _extension,
-      document: documentPath,
-      _: _positionals,
-      ...job
-    } = args
-    if (documentPath) job.projectDocument = JSON.parse(fs.readFileSync(documentPath, 'utf8'))
-    jobArgsList = [validate(renderRequestSchema, normalizeRenderInput(job))]
   }
+}
 
-  const { harnessUrl, mediaUrlOf, extensionUrls, closeServers } = await startHarness({
-    workspace,
-    devUrl: args['harness-url'],
-    build: args.build,
-    extensions: String(args.extension ?? process.env.EMBEDDABLECUT_EXTENSIONS ?? '')
-      .split(',')
-      .map((file) => file.trim())
-      .filter(Boolean),
-  })
-  if (!args.json) console.log(`Harness: ${harnessUrl}`)
-
+/**
+ * One attempt: a fresh Chrome renders the job. Rejects with ChromeCrashedError
+ * when Chrome or the page dies under it, which the caller may retry.
+ */
+async function renderOnce({ args, jobArgs, input, harness, reporter, onBrowser }) {
   const browser = await chromium.launch({
     ...chromeLaunchTarget(),
     headless: !args.head,
     args: chromeLaunchArgs(),
   })
-  try {
+  onBrowser(browser)
+  let crash
+  const crashed = new Promise((_, reject) => {
+    crash = (reason) => reject(new ChromeCrashedError(reason))
+  })
+  crashed.catch(() => {})
+  let closing = false
+  browser.on('disconnected', () => {
+    if (!closing) crash('exited')
+  })
+  let page
+  const attempt = (async () => {
     const context = await browser.newContext({ acceptDownloads: true })
-    const page = await context.newPage()
-    page.on('pageerror', (e) => {
-      if (!args.json) console.error('  [pageerror]', e.message)
+    page = await context.newPage()
+    page.on('crash', () => crash('crashed rendering the page'))
+    page.on('pageerror', (error) => {
+      if (!args.json) console.error('  [pageerror]', error.message)
     })
-    page.on('console', (m) => {
-      if (!args.json && m.type() === 'error' && !m.text().includes('Video load error')) {
-        console.error('  [page:error]', m.text())
-      }
-    })
-
-    let lastPct = -1
-    let progressLabel = ''
-    let progressLineOpen = false
-    const setProgressLabel = (label) => {
-      progressLabel = label
-      lastPct = -1
-    }
-    const endProgressLine = () => {
-      if (progressLineOpen) process.stdout.write('\n')
-      progressLineOpen = false
-    }
-    await page.exposeBinding('__embeddablecutProgress', (_src, progress) => {
-      if (args.json) return
-      const pct = Math.floor(progress?.progress ?? 0)
-      if (pct !== lastPct) {
-        lastPct = pct
-        process.stdout.write(
-          `\r  ${progressLabel} ${(progress?.phase ?? 'render').padEnd(10)} ${pct}%   `,
-        )
-        progressLineOpen = true
-      }
-    })
-
-    await page.goto(harnessUrl, { waitUntil: 'load', timeout: 60_000 })
+    await page.exposeBinding('__embeddablecutProgress', (_source, progress) =>
+      reporter.progress(progress),
+    )
+    await page.goto(harness.harnessUrl, { waitUntil: 'load', timeout: 60_000 })
     await page.waitForFunction(() => Boolean(window.embeddablecut?.ready), { timeout: 30_000 })
-    await installExtensions(page, extensionUrls)
+    await installExtensions(page, harness.extensionUrls)
 
-    const jsonResults = []
-    for (let i = 0; i < jobArgsList.length; i++) {
-      let jobArgs = jobArgsList[i]
-      let extraMedia = []
-      if (jobArgs.projectDocument) {
-        const read = acceptProjectDocument(
-          await readProjectDocumentInPage(page, jobArgs.projectDocument),
-        )
-        jobArgs = { ...jobArgs, projectDocument: undefined, projectObject: read.project }
-        extraMedia = read.extraMedia
-      }
-      const job = prepareJob(workspace, jobArgs, mediaUrlOf, extraMedia)
-      const range = job.hasRange ? ` frames ${job.inPoint}..${job.outPoint ?? 'end'}` : ''
-      if (!args.json)
-        console.log(
-          `\n[${i + 1}/${jobArgsList.length}] ${job.project.name ?? job.project.id} -> ` +
-            `${job.settings.mode} ${job.settings.codec}/${job.settings.container} ` +
-            `${job.settings.resolution.width}x${job.settings.resolution.height}@${job.settings.fps}${range} ` +
-            `| media ${job.mediaResolved}/${job.mediaTotal}`,
-        )
-      const summary = await renderJob(page, job, {
-        setProgressLabel,
-        allowMissingMedia: Boolean(args['allow-missing-media']),
-        onWarn: (message) => {
-          endProgressLine()
-          console.warn(message)
-        },
+    const gpu = await probeGpu(page)
+    assertGpuPolicy(args.gpu ?? 'auto', gpu)
+
+    let extraMedia = []
+    if (input) {
+      const read = await readProjectDocumentInPage(page, input.document).then((verdict) => {
+        try {
+          return acceptProjectDocument(verdict)
+        } catch (error) {
+          throw new RenderCliError(EXIT.invalid, error.code, error.message)
+        }
       })
-      endProgressLine()
-      if (!args.json)
-        console.log(
-          `  Done: ${summary.outputPath}  (${summary.mimeType}, ${(summary.fileSize / 1_000_000).toFixed(2)} MB, ${summary.durationSeconds.toFixed(2)}s)`,
-        )
-      jsonResults.push({ out: summary.outputPath, requestedSettings: job.settings, summary })
+      for (const warning of read.warnings ?? []) reporter.warning(warning)
+      jobArgs = { ...jobArgs, projectObject: read.project }
+      const embedded = read.localMedia
+        .filter(({ mediaId }) => input.media.has(mediaId))
+        .map((entry) => ({ ...entry, url: harness.mediaUrlOf(entry.mediaId) }))
+      extraMedia = [...read.extraMedia, ...embedded]
     }
-    if (args.json) console.log(JSON.stringify({ ok: true, renders: jsonResults }))
+    const job = prepareJob(args.workspace, jobArgs, harness.mediaUrlOf, extraMedia)
+    reporter.info(
+      `${job.project.name ?? job.project.id} -> ${job.settings.codec}/${job.settings.container} ` +
+        `${job.settings.resolution.width}x${job.settings.resolution.height}@${job.settings.fps}` +
+        ` on ${gpu.available ? `${gpu.vendor || '?'} ${gpu.architecture || gpu.description || ''}`.trim() : 'no GPU'}` +
+        `${gpu.software ? ' (software)' : ''}`,
+      { gpu },
+    )
+    const summary = await renderJob(page, job, {
+      allowMissingMedia: Boolean(args['allow-missing-media']),
+      createOutput: harness.createOutput,
+      onWarn: () => {},
+    })
+    return { summary, gpu }
+  })()
+  try {
+    return await Promise.race([attempt, crashed])
+  } catch (error) {
+    if (error instanceof RenderCliError) throw error
+    // A page call that fails because Chrome went away, or lost its GPU, is the crash, not its own error.
+    if (!browser.isConnected()) throw new ChromeCrashedError('exited')
+    const lost = await page?.evaluate(() => window.embeddablecut.gpuLost()).catch(() => null)
+    if (lost) throw new ChromeCrashedError(`lost its GPU: ${lost}`)
+    throw error
   } finally {
-    await browser.close()
-    await closeServers()
+    closing = true
+    await browser.close().catch(() => {})
+    attempt.catch(() => {})
   }
 }
 
-main().catch((e) => {
-  console.error('\nRender failed:', e.message ?? e)
-  process.exit(1)
-})
+function classify(error) {
+  if (error instanceof RenderCliError) return error
+  if (error instanceof ContractValidationError) {
+    const fields = error.fields.map((field) => `${field.path}: ${field.message}`).join('; ')
+    return new RenderCliError(EXIT.invalid, error.code, `${error.message}: ${fields}`)
+  }
+  if (error instanceof BundleError)
+    return new RenderCliError(EXIT.invalid, error.code, error.message)
+  if (error?.code === 'MISSING_MEDIA')
+    return new RenderCliError(EXIT.invalid, error.code, error.message)
+  if (error?.code === 'GPU_REQUIRED')
+    return new RenderCliError(EXIT.noGpu, error.code, error.message)
+  return new RenderCliError(
+    EXIT.failed,
+    error?.code ?? 'RENDER_FAILED',
+    error?.message ?? String(error),
+  )
+}
+
+function list(args) {
+  const projects = listProjects(args.workspace)
+  if (args.json) {
+    console.log(JSON.stringify({ projects }))
+    return
+  }
+  if (projects.length === 0) console.log('No projects found in workspace.')
+  for (const project of projects) {
+    console.log(
+      `  ${project.id}  ${project.name}  (updated ${new Date(project.updatedAt).toISOString()})`,
+    )
+  }
+}
+
+async function main(argv) {
+  const args = parseArgs(argv, { allowed: OPTIONS })
+  if (args.help) {
+    console.log(HELP)
+    return EXIT.ok
+  }
+  if (args.workspace && !fs.existsSync(args.workspace)) {
+    throw new RenderCliError(
+      EXIT.invalid,
+      'WORKSPACE_NOT_FOUND',
+      `Workspace not found: ${args.workspace}`,
+    )
+  }
+  if (args.list) {
+    if (!args.workspace) throw new RenderCliError(EXIT.invalid, 'USAGE', '--list needs --workspace')
+    list(args)
+    return EXIT.ok
+  }
+  if (Boolean(args.input) === Boolean(args.project)) {
+    throw new RenderCliError(
+      EXIT.invalid,
+      'USAGE',
+      'Give --input <file>, or --workspace and --project',
+    )
+  }
+  if (args.project && !args.workspace) {
+    throw new RenderCliError(EXIT.invalid, 'USAGE', '--project needs --workspace')
+  }
+  if (!args.out) throw new RenderCliError(EXIT.invalid, 'USAGE', 'Missing --out <file>')
+  if (args.gpu !== undefined && !['auto', 'hardware'].includes(args.gpu)) {
+    throw new RenderCliError(EXIT.invalid, 'USAGE', '--gpu is auto or hardware')
+  }
+  const timeoutSeconds = args.timeout === undefined ? 1800 : Number(args.timeout)
+  if (!(timeoutSeconds > 0))
+    throw new RenderCliError(EXIT.invalid, 'USAGE', '--timeout is seconds, above 0')
+
+  const reporter = createReporter(Boolean(args.json))
+  const input = args.input ? await readInput(args.input) : null
+  const jobOptions = Object.fromEntries(
+    Object.entries(args).filter(([key]) => !DRIVER_OPTIONS.includes(key)),
+  )
+  // The document is read in the page; until then the job's project is a placeholder.
+  const jobArgs = validate(
+    renderRequestSchema,
+    normalizeRenderInput(input ? { ...jobOptions, projectObject: {} } : jobOptions),
+  )
+  const out = path.resolve(args.out)
+  const harness = await startHarness({
+    workspace: args.workspace,
+    devUrl: args['harness-url'],
+    build: args.build,
+    resolveAdditionalMedia: (mediaId) => {
+      const entry = input?.media.get(mediaId)
+      if (!entry) return null
+      const asset = input.document.assets?.find((candidate) => candidate.id === mediaId)
+      return { ...entry, contentType: asset?.mimeType }
+    },
+    extensions: String(args.extension ?? process.env.EMBEDDABLECUT_EXTENSIONS ?? '')
+      .split(',')
+      .map((file) => file.trim())
+      .filter(Boolean),
+  })
+  let browser
+  let timedOut = false
+  // The deadline stops the render by closing its Chrome; a render that finished first stands.
+  const timer = setTimeout(() => {
+    timedOut = true
+    void browser?.close().catch(() => {})
+  }, timeoutSeconds * 1000)
+  const pastDeadline = () =>
+    new RenderCliError(EXIT.timedOut, 'TIMED_OUT', `No result after ${timeoutSeconds} s`)
+  const run = async () => {
+    // A crash is the machine's, not the job's: a fresh Chrome gets one more try.
+    for (let attempt = 1; ; attempt++) {
+      if (timedOut) throw pastDeadline()
+      try {
+        return await renderOnce({
+          args,
+          jobArgs: { ...jobArgs, out },
+          input,
+          harness,
+          reporter,
+          onBrowser: (launched) => {
+            browser = launched
+            if (timedOut) void launched.close().catch(() => {})
+          },
+        })
+      } catch (error) {
+        if (timedOut) throw pastDeadline()
+        if (!(error instanceof ChromeCrashedError) || attempt === 2) throw error
+        reporter.warning({ code: 'CHROME_CRASHED', message: `${error.message}; retrying once` })
+      }
+    }
+  }
+  try {
+    const { summary, gpu } = await run()
+    for (const warning of summary.warnings ?? []) reporter.warning(warning)
+    reporter.result({
+      out: summary.outputPath,
+      mimeType: summary.mimeType,
+      fileSize: summary.fileSize,
+      durationSeconds: summary.durationSeconds,
+      effectiveSettings: summary.effectiveSettings,
+      gpu,
+    })
+    return EXIT.ok
+  } catch (error) {
+    // A render cut short leaves no Chrome behind, and no half-written file.
+    await browser?.close().catch(() => {})
+    await fs.promises.rm(`${out}.partial`, { force: true })
+    throw error
+  } finally {
+    clearTimeout(timer)
+    await harness.closeServers()
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const json = process.argv.includes('--json')
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (error) => {
+      const failure = classify(error)
+      createReporter(json).error(failure)
+      process.exit(failure.exitCode)
+    },
+  )
+}
