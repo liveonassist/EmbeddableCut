@@ -74,7 +74,7 @@
           version = "0.0.0";
           src = workspaceSrc;
           inherit nodejs;
-          npmDepsHash = "sha256-+7RJ3wEQ6vu8vENv/5nhWEXD+iFadXad+3UR028cKyY=";
+          npmDepsHash = "sha256-tYDDafDwcmPr9LZwF3HuijrD4JA88i18kjzoHdExcl8=";
           # Install scripts only fetch native binaries for Node-side inference
           # and Playwright's own browsers, neither of which a build uses.
           npmFlags = ["--ignore-scripts"];
