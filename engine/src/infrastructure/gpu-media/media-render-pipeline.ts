@@ -1,13 +1,6 @@
 import { FULLSCREEN_QUAD_WGSL } from '@/infrastructure/gpu-shared/fullscreen-quad'
+import { imageSourceSize, type GpuImageSource } from '@/infrastructure/gpu-shared/image-source-size'
 import { uploadExternalImage } from './external-image-upload'
-
-type GpuMediaSource =
-  | OffscreenCanvas
-  | HTMLCanvasElement
-  | HTMLVideoElement
-  | HTMLImageElement
-  | ImageBitmap
-  | VideoFrame
 
 export interface GpuMediaRect {
   x: number
@@ -150,20 +143,6 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
 }
 `
 
-function getGpuMediaSourceDimensions(source: GpuMediaSource): { width: number; height: number } {
-  if (source instanceof HTMLVideoElement) {
-    return { width: source.videoWidth, height: source.videoHeight }
-  }
-  if (typeof VideoFrame !== 'undefined' && source instanceof VideoFrame) {
-    return { width: source.displayWidth, height: source.displayHeight }
-  }
-  if (source instanceof HTMLImageElement) {
-    return { width: source.naturalWidth, height: source.naturalHeight }
-  }
-  const sizedSource = source as HTMLCanvasElement | OffscreenCanvas | ImageBitmap
-  return { width: sizedSource.width, height: sizedSource.height }
-}
-
 export class MediaRenderPipeline {
   private inputTexture: GPUTexture | null = null
   private inputView: GPUTextureView | null = null
@@ -229,11 +208,11 @@ export class MediaRenderPipeline {
   }
 
   renderSourceToTexture(
-    source: GpuMediaSource,
+    source: GpuImageSource,
     outputTexture: GPUTexture,
     params: GpuMediaRenderParams,
   ): boolean {
-    const sourceSize = getGpuMediaSourceDimensions(source)
+    const sourceSize = imageSourceSize(source)
     const sourceWidth = params.sourceWidth || sourceSize.width
     const sourceHeight = params.sourceHeight || sourceSize.height
     if (sourceWidth < 2 || sourceHeight < 2) return false

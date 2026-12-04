@@ -5,6 +5,7 @@ import {
 } from '@/infrastructure/gpu-media/external-image-upload'
 import { drawFullscreenCanvasPass } from '@/infrastructure/gpu-shared/fullscreen-canvas-pass'
 import { FULLSCREEN_QUAD_WGSL } from '@/infrastructure/gpu-shared/fullscreen-quad'
+import { imageSourceSize, type GpuImageSource } from '@/infrastructure/gpu-shared/image-source-size'
 import { COMMON_WGSL } from './common'
 import { gpuCanvasReachesCanvas2d } from './canvas-readback'
 import {
@@ -177,7 +178,7 @@ function planEffectPasses(
     return effects.map((effect) => ({ kind: 'single', effect }))
   }
   const passes: PlannedEffectPass[] = []
-  for (let index = 0; index < effects.length; ) {
+  for (let index = 0; index < effects.length;) {
     if (!INLINE_COLOR_EFFECT_KINDS.has(effects[index]!.type)) {
       passes.push({ kind: 'single', effect: effects[index]! })
       index++
@@ -225,31 +226,6 @@ fn importFragment(input: VertexOutput) -> @location(0) vec4f {
   return textureSampleBaseClampToEdge(videoTex, texSampler, videoUv);
 }
 `
-
-type GpuExternalImageSource =
-  | OffscreenCanvas
-  | HTMLCanvasElement
-  | HTMLVideoElement
-  | HTMLImageElement
-  | ImageBitmap
-  | VideoFrame
-
-function getExternalImageSourceDimensions(source: GpuExternalImageSource): {
-  width: number
-  height: number
-} {
-  if (source instanceof HTMLVideoElement) {
-    return { width: source.videoWidth, height: source.videoHeight }
-  }
-  if (typeof VideoFrame !== 'undefined' && source instanceof VideoFrame) {
-    return { width: source.displayWidth, height: source.displayHeight }
-  }
-  if (source instanceof HTMLImageElement) {
-    return { width: source.naturalWidth, height: source.naturalHeight }
-  }
-  const sizedSource = source as HTMLCanvasElement | OffscreenCanvas | ImageBitmap
-  return { width: sizedSource.width, height: sizedSource.height }
-}
 
 export class EffectsPipeline {
   /** Immutable shader pipelines are device-owned and safe to share across render sessions. */
@@ -768,7 +744,12 @@ export class EffectsPipeline {
           const definition = getGpuEffect(effect.type)!
           const byteOffset = 16 + opIndex * 48
           new Uint32Array(packed, byteOffset, 4)[0] = kind
-          const values = definition.packUniforms(effect.params, w, h, effect.timelineTimeSeconds ?? 0)
+          const values = definition.packUniforms(
+            effect.params,
+            w,
+            h,
+            effect.timelineTimeSeconds ?? 0,
+          )
           if (values) {
             new Float32Array(packed, byteOffset + 16, 8).set(values.subarray(0, 8))
           }
@@ -807,7 +788,12 @@ export class EffectsPipeline {
       if (!definition) continue
       this.ensureEffectPipeline(effect.type, definition)
 
-      const uniformData = definition.packUniforms(effect.params, w, h, effect.timelineTimeSeconds ?? 0)
+      const uniformData = definition.packUniforms(
+        effect.params,
+        w,
+        h,
+        effect.timelineTimeSeconds ?? 0,
+      )
       let uniformBuffer: GPUBuffer | undefined
       if (uniformData) {
         uniformBuffer = this.getOrCreateUniformBuffer(passIndex, uniformData.byteLength)
@@ -995,8 +981,7 @@ export class EffectsPipeline {
     if (enabled.length === 0) return null
     if (!this.blitPipeline || !this.blitBindGroupLayout) return null
 
-    const w = source instanceof HTMLVideoElement ? source.videoWidth : source.width
-    const h = source instanceof HTMLVideoElement ? source.videoHeight : source.height
+    const { width: w, height: h } = imageSourceSize(source)
     if (w < 2 || h < 2) return null
 
     // Get output canvas — from pool in pool mode, reusable single otherwise
@@ -1075,13 +1060,13 @@ export class EffectsPipeline {
    * uploaded again by the next GPU stage.
    */
   applyEffectsToTexture(
-    source: GpuExternalImageSource,
+    source: GpuImageSource,
     effects: GpuEffectInstance[],
     outputTexture: GPUTexture,
   ): boolean {
     const enabled = effects.filter((e) => e.enabled)
 
-    const { width: w, height: h } = getExternalImageSourceDimensions(source)
+    const { width: w, height: h } = imageSourceSize(source)
     if (w < 2 || h < 2) return false
     if (outputTexture.width !== w || outputTexture.height !== h) return false
 
