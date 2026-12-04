@@ -24,7 +24,7 @@ export type ClientCodec = ClientVideoCodec // Alias for backwards compatibility
 // Video containers
 export type ClientVideoContainer = 'mp4' | 'webm' | 'mov' | 'mkv'
 // Audio-only containers
-export type ClientAudioContainer = 'mp3' | 'aac' | 'wav'
+export type ClientAudioContainer = 'mp3' | 'aac' | 'm4a' | 'wav'
 // All containers
 export type ClientContainer = ClientVideoContainer | ClientAudioContainer
 type ExportVideoCodec = Exclude<ExportSettings['codec'], 'prores'>
@@ -221,6 +221,8 @@ export function getDefaultAudioCodec(container: ClientContainer): ClientAudioCod
       return 'opus'
     case 'mp3':
       return 'mp3'
+    case 'm4a':
+      return 'aac'
     case 'wav':
       return 'pcm-s16'
     default:
@@ -232,7 +234,7 @@ export function getDefaultAudioCodec(container: ClientContainer): ClientAudioCod
  * Check if a container is audio-only
  */
 function isAudioOnlyContainer(container: ClientContainer): container is ClientAudioContainer {
-  return ['mp3', 'wav', 'aac'].includes(container)
+  return ['mp3', 'wav', 'aac', 'm4a'].includes(container)
 }
 
 /**
@@ -313,6 +315,10 @@ export async function createOutputFormat(
       return new Mp3OutputFormat()
     case 'aac':
       return new AdtsOutputFormat()
+    case 'm4a':
+      return new Mp4OutputFormat({
+        fastStart: options?.fastStart ? 'in-memory' : false,
+      })
     case 'wav':
       return new WavOutputFormat()
     default:
@@ -329,6 +335,7 @@ export function getMimeType(container: ClientContainer, codec?: ClientCodec): st
   // Audio-only containers
   if (container === 'mp3') return 'audio/mpeg'
   if (container === 'aac') return 'audio/aac'
+  if (container === 'm4a') return 'audio/mp4'
   if (container === 'wav') return 'audio/wav'
 
   // Video containers

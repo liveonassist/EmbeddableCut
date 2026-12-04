@@ -8,7 +8,8 @@ export type ExportMode = 'video' | 'audio'
 
 // Container formats
 export type VideoContainer = 'mp4' | 'mov' | 'webm' | 'mkv'
-export type AudioContainer = 'mp3' | 'aac' | 'wav'
+// EmbeddableCut: M4A, AAC in MP4, as the render CLI's --container m4a writes it.
+export type AudioContainer = 'mp3' | 'aac' | 'm4a' | 'wav'
 
 export type VideoRateControl = 'auto' | 'variable' | 'constant'
 

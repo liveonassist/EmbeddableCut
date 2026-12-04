@@ -154,11 +154,11 @@ export function resolveMuxedAudioCodec(container: ClientContainer): 'aac' | 'opu
 }
 
 /**
- * Audio codec for an audio-only export: MP3/AAC are encoded, everything else
- * (WAV) is written as uncompressed PCM.
+ * Audio codec for an audio-only export: MP3 and AAC (raw, or in M4A) are
+ * encoded, everything else (WAV) is written as uncompressed PCM.
  */
 export function resolveAudioOnlyCodec(container: ClientContainer): 'mp3' | 'aac' | 'pcm-s16' {
   if (container === 'mp3') return 'mp3'
-  if (container === 'aac') return 'aac'
+  if (container === 'aac' || container === 'm4a') return 'aac'
   return 'pcm-s16'
 }
