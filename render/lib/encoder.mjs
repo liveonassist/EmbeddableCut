@@ -141,7 +141,9 @@ export function createVideoEncoder({ name, fps, bitrate, file }) {
         ...(isVaapi(name) ? ['-vaapi_device', VAAPI_DEVICE] : []),
         ...videoFilter(name, pixelFormat),
         ...['-c:v', name, ...encoderArgs(name, bitrate, fps), ...COLOR_TAGS, '-an'],
-        ...['-f', 'matroska', file],
+        // NUT keeps the 1/fps time base; Matroska's milliseconds made a 24 fps
+        // MP4's frames alternate 41 and 42 ms.
+        ...['-flags', '+global_header', '-f', 'nut', file],
       ],
       { stdio: ['pipe', 'ignore', 'pipe'] },
     )
