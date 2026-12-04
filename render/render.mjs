@@ -301,7 +301,12 @@ async function renderOnce({ args, jobArgs, input, harness, reporter, onBrowser, 
         try {
           return acceptProjectDocument(verdict)
         } catch (error) {
-          throw new RenderCliError(EXIT.invalid, error.code, error.message)
+          // The issues say what to fix; the message alone only says that something is wrong.
+          const issues = (error.fields ?? []).map((issue) => `${issue.path}: ${issue.message}`)
+          const detail = issues.length ? `: ${issues.slice(0, 5).join('; ')}` : ''
+          const more = issues.length > 5 ? ` (and ${issues.length - 5} more)` : ''
+          const message = issues.length ? error.message.replace(/\.$/, '') : error.message
+          throw new RenderCliError(EXIT.invalid, error.code, `${message}${detail}${more}`)
         }
       })
       for (const warning of read.warnings ?? []) reporter.warning(warning)
