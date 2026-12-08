@@ -11,6 +11,7 @@
 
 import { createLogger } from '@/shared/logging/logger'
 import { createManagedWorkerPool } from '@/shared/utils/managed-worker-pool'
+import { registerCacheFlushHandler, useSystemHealthStore } from '@/shared/state/system-health'
 import {
   getObjectUrlBlob,
   getObjectUrlDirectFileMetadata,
@@ -425,6 +426,9 @@ class FilmstripCacheService {
     this.clearCacheMeta(mediaId)
     filmstripStorage.revokeUrls(mediaId)
     this.clearIdleEvictionTimer(mediaId)
+    if (reason === 'memory-pressure') {
+      useSystemHealthStore.getState().recordCacheEviction()
+    }
     logger.debug(`Evicted in-memory filmstrip ${mediaId} (${reason})`)
     return true
   }
@@ -2772,10 +2776,20 @@ class FilmstripCacheService {
     this.activeExtractions.clear()
     this.extractionQueue = []
   }
+
+  evictIdleInMemory(): void {
+    for (const mediaId of [...this.cache.keys()]) {
+      this.tryEvictMedia(mediaId, 'manual-flush')
+    }
+  }
 }
 
 // Singleton
 export const filmstripCache = new FilmstripCacheService()
+
+registerCacheFlushHandler('filmstrip-cache', () => {
+  filmstripCache.evictIdleInMemory()
+})
 
 declare global {
   interface Window {

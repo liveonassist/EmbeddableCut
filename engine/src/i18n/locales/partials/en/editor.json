@@ -898,6 +898,35 @@
       "dockTitle": "Color",
       "emptyState": "Select a clip to grade",
       "adjustmentLayerLabel": "Grade"
+    },
+    "diagnostics": {
+      "title": "System Health",
+      "tooltip": "System Health & Diagnostics (Alt+Shift+D)",
+      "status": {
+        "ok": "Healthy",
+        "degraded": "Struggling",
+        "critical": "Critical"
+      },
+      "healthySummary": "CPU, GPU, memory, and network are keeping up with playback.",
+      "perfHud": "Perf HUD",
+      "perfHudActive": "HUD On",
+      "developerDetails": "Developer details",
+      "runSelfTest": "Run 3s Self-Test",
+      "runningSelfTest": "Testing...",
+      "copyReport": "Copy Report",
+      "copiedReport": "Copied",
+      "safeMode": "Safe Mode",
+      "exitSafeMode": "Exit Safe Mode",
+      "actions": {
+        "enable-proxies": "Use Proxies",
+        "lower-preview-quality": "50% Preview",
+        "flush-caches": "Flush Caches",
+        "unload-ai-models": "Unload AI",
+        "reset-gpu": "Reset GPU",
+        "toggle-safe-mode": "Safe Mode",
+        "toggle-perf-hud": "Perf HUD",
+        "run-self-test": "Self-Test"
+      }
     }
   }
 }

@@ -68,6 +68,20 @@ export { BUNDLE_MIME_TYPE } from './bundle'
 export type { CanvasFraming } from '@embeddablecut/engine/features/timeline/stores/actions/project-settings-actions'
 export { SDK_VERSION } from './version'
 export type {
+  CpuPlaybackHealth,
+  DiagnosticsReport,
+  EnvironmentSelfTestResult,
+  GpuVramHealth,
+  HealthDomain,
+  HealthIssue,
+  HealthIssueCode,
+  HealthLevel,
+  HealthRecoveryActionId,
+  MemoryStorageHealth,
+  NetworkHealth,
+  SystemHealthSnapshot,
+} from '@embeddablecut/engine/shared/state/system-health/index'
+export type {
   EditGuards,
   GuardedEdit,
 } from '@embeddablecut/engine/features/timeline/stores/edit-guards'

@@ -48,6 +48,7 @@
   import ProjectDebugPanel from './project-debug-panel.svelte'
   import SettingsDialog from './settings-dialog.svelte'
   import ShortcutsDialog from './shortcuts-dialog.svelte'
+  import SystemHealthPill from './system-health-pill.svelte'
   import UnsavedChangesDialog from './unsaved-changes-dialog.svelte'
   import WorkspaceSwitcher from './workspace-switcher.svelte'
   import WhatsNewDialog from './whats-new-dialog.svelte'
@@ -374,6 +375,8 @@
   <WhatsNewDialog bind:open={showWhatsNewDialog} />
 
   <div class="flex items-center gap-1.5">
+    <Feature id="toolbar.health"><SystemHealthPill /></Feature>
+
     {#if showDebugPanel}
       {@render debugPopover()}
     {/if}

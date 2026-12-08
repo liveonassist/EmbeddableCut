@@ -34,8 +34,6 @@ export function usePreviewPerfPanel() {
   const hasSyncedRef = { current: false }
 
   $effect(() => {
-    if (!import.meta.env.DEV) return
-
     let panelEnabled = window.__PREVIEW_PERF_PANEL__ === true
     const queryOverride = parsePreviewPerfPanelQuery(
       new URLSearchParams(window.location.search).get(PREVIEW_PERF_PANEL_QUERY_KEY),
@@ -64,14 +62,14 @@ export function usePreviewPerfPanel() {
     setPerfPanelSnapshot(panelEnabled ? (window.__PREVIEW_PERF__ ?? null) : null)
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!(event.altKey && event.shiftKey && event.key.toLowerCase() === 'p')) return
+      const isP = event.code === 'KeyP' || event.key.toLowerCase() === 'p'
+      if (!(event.altKey && event.shiftKey && isP)) return
       event.preventDefault()
-      const nextEnabled = !(window.__PREVIEW_PERF_PANEL__ === true)
-      setShowPerfPanel(nextEnabled)
+      setShowPerfPanel(!useDebugStore.getState().showPreviewPerfPanel)
     }
 
     const intervalId = setInterval(() => {
-      if (window.__PREVIEW_PERF_PANEL__ !== true) return
+      if (!useDebugStore.getState().showPreviewPerfPanel) return
       setPerfPanelSnapshot(window.__PREVIEW_PERF__ ?? null)
     }, POLL_INTERVAL_MS)
 
@@ -83,20 +81,21 @@ export function usePreviewPerfPanel() {
   })
 
   $effect(() => {
-    if (!import.meta.env.DEV || !initializedRef.current) return
+    const enabled = showPerfPanel.current
+    if (!initializedRef.current) return
     if (!hasSyncedRef.current) {
       hasSyncedRef.current = true
       return
     }
 
-    window.__PREVIEW_PERF_PANEL__ = showPerfPanel.current
+    window.__PREVIEW_PERF_PANEL__ = enabled
     try {
-      window.localStorage.setItem(PREVIEW_PERF_PANEL_STORAGE_KEY, showPerfPanel.current ? '1' : '0')
+      window.localStorage.setItem(PREVIEW_PERF_PANEL_STORAGE_KEY, enabled ? '1' : '0')
     } catch {
       // Ignore storage failures (private mode / quota / disabled storage).
     }
 
-    setPerfPanelSnapshot(showPerfPanel.current ? (window.__PREVIEW_PERF__ ?? null) : null)
+    setPerfPanelSnapshot(enabled ? (window.__PREVIEW_PERF__ ?? null) : null)
   })
 
   const latestRenderSourceSwitch = $derived.by(

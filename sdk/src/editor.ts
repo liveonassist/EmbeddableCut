@@ -105,6 +105,16 @@ import {
   type SettingsPolicy,
 } from '@embeddablecut/engine/features/settings/stores/settings-policy'
 import { toast } from '@embeddablecut/engine/shared/notifications/index'
+import {
+  buildDiagnosticsReport,
+  onSystemHealthChange,
+  runEnvironmentSelfTest,
+  startSystemHealthMonitor,
+  useSystemHealthStore,
+  type DiagnosticsReport,
+  type EnvironmentSelfTestResult,
+  type SystemHealthSnapshot,
+} from '@embeddablecut/engine/shared/state/system-health/index'
 
 /** Where an editor keeps projects and media: see {@link Editor.workspaceKind}. */
 export type WorkspaceKind = 'folder' | 'private' | 'none'
@@ -232,6 +242,8 @@ export interface EditorEvents extends Record<string, unknown> {
   dirty: boolean
   /** The playhead moved or playback started or stopped. */
   playback: { frame: number; playing: boolean }
+  /** Overall system health, domain status, or active issues changed. */
+  health: SystemHealthSnapshot
   /** A notice for the user, which a host without the editor UI shows itself. */
   notification: EngineNotification
 }
@@ -357,6 +369,8 @@ export class Editor {
           return
         this.events.emit('playback', { frame: state.currentFrame, playing: state.isPlaying })
       }),
+      startSystemHealthMonitor(),
+      onSystemHealthChange((snapshot) => this.events.emit('health', snapshot)),
     )
   }
 
@@ -925,6 +939,32 @@ export class Editor {
       }),
     )
     return sources.filter((source) => source !== null)
+  }
+
+  // --- diagnostics -----------------------------------------------------------
+
+  /**
+   * Returns a redacted diagnostics snapshot covering CPU/playback, GPU/VRAM,
+   * memory/storage, network health, and browser platform capabilities.
+   */
+  diagnostics(): DiagnosticsReport {
+    this.assertLive()
+    useSystemHealthStore.getState().refreshSample()
+    const previewPerf =
+      typeof window !== 'undefined'
+        ? ((window as unknown as { __PREVIEW_PERF__?: Record<string, unknown> }).__PREVIEW_PERF__ ??
+          null)
+        : null
+    return buildDiagnosticsReport({
+      sdkVersion: this.version,
+      previewPerf,
+    })
+  }
+
+  /** Runs a brief WebGPU + WebCodecs hardware probe and updates diagnostics. */
+  runDiagnosticsSelfTest(): Promise<EnvironmentSelfTestResult> {
+    this.assertLive()
+    return runEnvironmentSelfTest()
   }
 
   // --- lifecycle -------------------------------------------------------------

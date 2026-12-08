@@ -16,8 +16,9 @@ interface DebugState {
 }
 
 /**
- * Debug store for development-only settings
- * In production, all values are false/no-op for tree-shaking
+ * Debug store for runtime diagnostics and dev-only overlays.
+ * `showPreviewPerfPanel` works in both dev and production builds (Alt+Shift+P)
+ * so users and developers can inspect live playback timing anywhere.
  *
  * Note: Safe check for import.meta.env to support both Vite (client) and
  * webpack (Composition server-side rendering) bundlers
@@ -27,27 +28,16 @@ const isDev =
   typeof import.meta.env !== 'undefined' &&
   import.meta.env.DEV
 
-export const useDebugStore = isDev
-  ? create<DebugState>((set) => ({
-      showVideoDebugOverlay: false,
-      setShowVideoDebugOverlay: (show) => set({ showVideoDebugOverlay: show }),
-      toggleVideoDebugOverlay: () =>
-        set((s) => ({ showVideoDebugOverlay: !s.showVideoDebugOverlay })),
-      showPreviewPerfPanel: false,
-      setShowPreviewPerfPanel: (show) => set({ showPreviewPerfPanel: show }),
-      togglePreviewPerfPanel: () => set((s) => ({ showPreviewPerfPanel: !s.showPreviewPerfPanel })),
-      debugPanelOpen: false,
-      setDebugPanelOpen: (open) => set({ debugPanelOpen: open }),
-      toggleDebugPanel: () => set((s) => ({ debugPanelOpen: !s.debugPanelOpen })),
-    }))
-  : create<DebugState>(() => ({
-      showVideoDebugOverlay: false,
-      setShowVideoDebugOverlay: () => {},
-      toggleVideoDebugOverlay: () => {},
-      showPreviewPerfPanel: false,
-      setShowPreviewPerfPanel: () => {},
-      togglePreviewPerfPanel: () => {},
-      debugPanelOpen: false,
-      setDebugPanelOpen: () => {},
-      toggleDebugPanel: () => {},
-    }))
+export const useDebugStore = create<DebugState>((set) => ({
+  showVideoDebugOverlay: false,
+  setShowVideoDebugOverlay: isDev ? (show) => set({ showVideoDebugOverlay: show }) : () => {},
+  toggleVideoDebugOverlay: isDev
+    ? () => set((s) => ({ showVideoDebugOverlay: !s.showVideoDebugOverlay }))
+    : () => {},
+  showPreviewPerfPanel: false,
+  setShowPreviewPerfPanel: (show) => set({ showPreviewPerfPanel: show }),
+  togglePreviewPerfPanel: () => set((s) => ({ showPreviewPerfPanel: !s.showPreviewPerfPanel })),
+  debugPanelOpen: false,
+  setDebugPanelOpen: isDev ? (open) => set({ debugPanelOpen: open }) : () => {},
+  toggleDebugPanel: isDev ? () => set((s) => ({ debugPanelOpen: !s.debugPanelOpen })) : () => {},
+}))

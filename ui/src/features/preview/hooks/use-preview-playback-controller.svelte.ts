@@ -4,10 +4,12 @@ import { untrack } from 'svelte'
 
 import type { PreviewQuality } from '@/shared/state/playback'
 import { usePlaybackStore } from '@/shared/state/playback'
+import { useSystemHealthStore } from '@/shared/state/system-health'
 import type { ItemKeyframes } from '@/types/keyframe'
 import type { TimelineTrack } from '@/types/timeline'
 import {
   type AdaptivePreviewQualityState,
+  getEffectivePreviewQuality,
   getFrameBudgetMs,
   updateAdaptivePreviewQuality,
 } from '@/features/preview/utils/adaptive-preview-quality'
@@ -104,10 +106,12 @@ export function usePreviewPlaybackController(params: () => UsePreviewPlaybackCon
         const frameDelta = Math.max(1, Math.abs(nextFrame - previousSample.frame))
         const elapsedMs = nowMs - previousSample.tsMs
         if (elapsedMs > 0) {
+          const frameBudgetMs = getFrameBudgetMs(fps, playbackState.playbackRate)
+          const sampleMsPerFrame = elapsedMs / frameDelta
           const result = updateAdaptivePreviewQuality({
             state: adaptiveQualityStateRef.current,
-            sampleMsPerFrame: elapsedMs / frameDelta,
-            frameBudgetMs: getFrameBudgetMs(fps, playbackState.playbackRate),
+            sampleMsPerFrame,
+            frameBudgetMs,
             userQuality: playbackState.previewQuality,
             nowMs,
             allowRecovery: false,
@@ -121,6 +125,17 @@ export function usePreviewPlaybackController(params: () => UsePreviewPlaybackCon
             }
             setAdaptiveQualityCap(result.state.qualityCap)
           }
+          useSystemHealthStore.getState().recordPlaybackSample({
+            frameTimeEmaMs: result.state.frameTimeEmaMs,
+            frameBudgetMs,
+            effectiveQuality: getEffectivePreviewQuality(
+              playbackState.previewQuality,
+              result.state.qualityCap,
+            ),
+            userQuality: playbackState.previewQuality,
+            adaptiveDowngrades: previewPerfRef.current.adaptiveQualityDowngrades,
+            stalled: sampleMsPerFrame > frameBudgetMs * 1.8,
+          })
         }
       }
       adaptiveFrameSampleRef.current = { frame: nextFrame, tsMs: nowMs }

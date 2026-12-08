@@ -16,6 +16,7 @@
  */
 
 import { createLogger } from '@/shared/logging/logger'
+import { registerCacheFlushHandler } from '@/shared/state/system-health'
 import {
   createMediabunnyInputSource,
   MEDIA_INPUT_FORMAT_OPTIONS,
@@ -121,10 +122,7 @@ interface DecodeAudioSampleData {
   sampleRate?: number
   timestamp?: number
   duration?: number
-  copyTo: (
-    destination: Float32Array,
-    options: { planeIndex: number; format: 'f32-planar' },
-  ) => void
+  copyTo: (destination: Float32Array, options: { planeIndex: number; format: 'f32-planar' }) => void
   close: () => void
 }
 
@@ -692,6 +690,8 @@ export function clearPreviewAudioCache(): void {
   currentCacheBytes = 0
   log.debug('Preview audio cache cleared')
 }
+
+registerCacheFlushHandler('preview-audio', clearPreviewAudioCache)
 
 // ---------------------------------------------------------------------------
 // Off-thread full decode (worker)

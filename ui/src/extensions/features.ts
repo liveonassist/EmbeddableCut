@@ -23,6 +23,7 @@ export const FEATURE_IDS = [
   'toolbar.settings',
   'toolbar.shortcuts',
   'toolbar.language',
+  'toolbar.health',
   'toolbar.save',
   'toolbar.render-queue',
   'export',

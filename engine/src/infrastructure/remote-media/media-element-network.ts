@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { getObjectUrlSourceMetadata } from '@/infrastructure/browser/object-url-registry'
+import { useSystemHealthStore } from '@/shared/state/system-health'
 import { getNetworkScheduler, type NetworkPurpose } from './network-scheduler'
 
 const watched = new WeakSet<HTMLMediaElement>()
@@ -25,8 +26,14 @@ export function watchMediaElementNetwork(element: HTMLMediaElement): void {
     scheduler.setMediaDemand(element, { read: { purpose }, mediaId })
   }
   element.addEventListener('seeking', () => demand('preview'))
-  element.addEventListener('waiting', () => demand(element.seeking ? 'preview' : 'playback'))
+  element.addEventListener('waiting', () => {
+    demand(element.seeking ? 'preview' : 'playback')
+    useSystemHealthStore.getState().recordBufferingState(true)
+  })
   for (const type of SETTLED) {
-    element.addEventListener(type, () => demand(element.seeking ? 'preview' : null))
+    element.addEventListener(type, () => {
+      demand(element.seeking ? 'preview' : null)
+      useSystemHealthStore.getState().recordBufferingState(false)
+    })
   }
 }

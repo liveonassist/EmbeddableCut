@@ -12,12 +12,17 @@ import type { Extension } from './extensions'
 import { useSettingsStore } from '@embeddablecut/engine/features/settings/stores/settings-store'
 import { useCompositionsStore } from '@embeddablecut/engine/features/timeline/stores/compositions-store'
 import { createPreComp } from '@embeddablecut/engine/features/timeline/stores/actions/composition-actions'
+import {
+  resetGpuRuntimeStatus,
+  setGpuSafeMode,
+} from '@embeddablecut/engine/infrastructure/gpu-shared/gpu-status'
 
 let editor: Editor | null = null
 
 afterEach(() => {
   editor?.dispose()
   editor = null
+  resetGpuRuntimeStatus()
 })
 
 async function newEditor(...args: Parameters<typeof createEditor>): Promise<Editor> {
@@ -294,5 +299,42 @@ describe('extensions', () => {
     ).toThrow(EditorError)
     expect(e.operations).not.toContain('noop')
     expect(e.extensions.list().map((x) => x.id)).toEqual(['acme.first'])
+  })
+})
+
+describe('diagnostics', () => {
+  it('returns a redacted diagnostics report and emits health events on status change', async () => {
+    const e = await newEditor()
+    await e.createProject({ name: 'HealthDemo' })
+    const doc = e.toDocument()
+    await e.loadDocument({
+      ...doc,
+      assets: [
+        {
+          ...urlAsset,
+          fileName: 'secret-clip.mp4',
+          source: { type: 'url', url: 'https://secret.example.com/private/video.mp4?token=xyz' },
+        },
+      ],
+    })
+
+    const report = e.diagnostics()
+    expect(report.schemaVersion).toBe(1)
+    expect(report.sdkVersion).toBe(e.version)
+    expect(report.health.overall).toBe('ok')
+    expect(JSON.stringify(report)).not.toContain('secret.example.com')
+    expect(JSON.stringify(report)).not.toContain('token=xyz')
+    expect(JSON.stringify(report)).not.toContain('secret-clip.mp4')
+
+    const events: string[] = []
+    const unsub = e.on('health', (snapshot) => {
+      events.push(snapshot.overall)
+    })
+
+    setGpuSafeMode(true)
+    expect(events).toEqual(['degraded'])
+    expect(e.diagnostics().health.issues.map((i) => i.code)).toContain('gpu-safe-mode')
+
+    unsub()
   })
 })

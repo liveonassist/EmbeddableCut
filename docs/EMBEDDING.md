@@ -181,7 +181,7 @@ mounted.setFeatures({ export: 'locked' })       // replaces every switch given b
 
 | Ids | What they switch |
 | --- | --- |
-| `toolbar.project`, `.workspaces`, `.docs`, `.whats-new`, `.settings`, `.shortcuts`, `.language`, `.save`, `.render-queue` | The top bar's built-in pieces: the back button and project name, the Edit/Color/Animate switcher, help, What's New, the settings and shortcuts dialogs, the language picker, Save, the render queue |
+| `toolbar.project`, `.workspaces`, `.docs`, `.whats-new`, `.settings`, `.shortcuts`, `.language`, `.health`, `.save`, `.render-queue` | The top bar's built-in pieces: the back button and project name, the Edit/Color/Animate switcher, help, What's New, the settings and shortcuts dialogs, the language picker, system health diagnostics, Save, the render queue |
 | `export`, `export.video`, `export.bundle` | The Export menu, and its video and project-zip entries |
 | `project.size`, `project.frame-rate`, `project.background` | Changing the project: the canvas panel's size, shape and framing, its frame rate (shown read-only when off), its background, and the offer to match the project to the first clip added |
 | `sidebar.media`, `.text`, `.shapes`, `.effects`, `.transitions`, `.stickers`, `.transcript`, `.ai` | The left sidebar's tabs; `sidebar` is the whole sidebar |

@@ -18,6 +18,7 @@ import {
 } from '@/shared/utils/frame-invalidation'
 import { uploadExternalImage } from '@/infrastructure/gpu-media/external-image-upload'
 import { isSoftwareAdapter } from '@/infrastructure/gpu-shared/software-adapter'
+import { registerCacheFlushHandler, useSystemHealthStore } from '@/shared/state/system-health'
 
 // ---------------------------------------------------------------------------
 // Tier 1 — VRAM GPU Texture Cache
@@ -481,6 +482,8 @@ export class ScrubbingCache {
   private blitW = 0
   private blitH = 0
 
+  private readonly unregisterFlushHandler: () => void
+
   constructor(
     maxGpuFrames = 300,
     maxRamFrames = DEFAULT_MAX_RAM_FRAMES,
@@ -489,6 +492,17 @@ export class ScrubbingCache {
     this.tier1 = new GpuTextureCache(maxGpuFrames)
     this.tier2 = new VideoFrameCache()
     this.tier3 = new RamPreviewCache(maxRamFrames, maxRamBytes)
+    this.unregisterFlushHandler = registerCacheFlushHandler('scrubbing-cache', () => {
+      this.invalidate()
+      this.invalidateVideoFrames()
+    })
+  }
+
+  private publishVramStats(): void {
+    useSystemHealthStore.getState().recordScrubVramStats({
+      bytes: this.tier1.vramBytes,
+      budgetBytes: this.tier1.budgetBytes,
+    })
   }
 
   /**
@@ -517,6 +531,7 @@ export class ScrubbingCache {
       this.blitCanvas = null
       this.blitCtx = null
     }
+    this.publishVramStats()
   }
 
   // -----------------------------------------------------------------------
@@ -640,6 +655,7 @@ export class ScrubbingCache {
     // Tier 1: GPU upload directly from canvas (near-free)
     if (!this.tier1.has(frame)) {
       this.tier1.put(frame, canvas)
+      this.publishVramStats()
     }
 
     if (gpuOnly) return
@@ -687,6 +703,7 @@ export class ScrubbingCache {
       this.invalidateAllPendingRamFrames()
       this.tier1.clear()
       this.tier3.clear()
+      this.publishVramStats()
       return
     }
 
@@ -700,6 +717,7 @@ export class ScrubbingCache {
     }
     this.tier1.deleteMatching(shouldDeleteFrame)
     this.tier3.deleteMatching(shouldDeleteFrame)
+    this.publishVramStats()
   }
 
   /** Clear Tier 2 (per-video last-frame). Call when timeline items change. */
@@ -734,10 +752,12 @@ export class ScrubbingCache {
 
   dispose(): void {
     this.disposed = true
+    this.unregisterFlushHandler()
     this.invalidateAllPendingRamFrames()
     this.tier1.clear()
     this.tier2.clear()
     this.tier3.clear()
+    this.publishVramStats()
     this.blitCanvas = null
     this.blitCtx = null
     this.blitPipeline = null

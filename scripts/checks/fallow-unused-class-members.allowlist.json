@@ -511,11 +511,6 @@
       "members": [
         {
           "parentName": "Editor",
-          "memberName": "version",
-          "kind": "class_property"
-        },
-        {
-          "parentName": "Editor",
           "memberName": "mediaSources",
           "kind": "class_method"
         },
@@ -547,6 +542,16 @@
         {
           "parentName": "Editor",
           "memberName": "loadBundle",
+          "kind": "class_method"
+        },
+        {
+          "parentName": "Editor",
+          "memberName": "diagnostics",
+          "kind": "class_method"
+        },
+        {
+          "parentName": "Editor",
+          "memberName": "runDiagnosticsSelfTest",
           "kind": "class_method"
         }
       ]

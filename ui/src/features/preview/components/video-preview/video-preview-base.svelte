@@ -109,7 +109,6 @@
     transitionSessionBufferedFramesRef,
   } = $derived(previewRuntimeRefs)
   const previewPerfPanel = usePreviewPerfPanel()
-  const { showPerfPanel, perfPanelSnapshot, latestRenderSourceSwitch } = $derived(previewPerfPanel)
   const previewViewModel = usePreviewViewModel(() => ({
     project,
     containerSize,
@@ -819,8 +818,11 @@
 </script>
 
 {#snippet perfPanel()}
-  {#if import.meta.env.DEV && showPerfPanel && perfPanelSnapshot}
-    <PreviewPerfPanel snapshot={perfPanelSnapshot} {latestRenderSourceSwitch} />
+  {#if previewPerfPanel.showPerfPanel && previewPerfPanel.perfPanelSnapshot}
+    <PreviewPerfPanel
+      snapshot={previewPerfPanel.perfPanelSnapshot}
+      latestRenderSourceSwitch={previewPerfPanel.latestRenderSourceSwitch}
+    />
   {/if}
 {/snippet}
 

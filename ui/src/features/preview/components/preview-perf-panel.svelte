@@ -17,8 +17,36 @@
 </script>
 
 <script lang="ts">
+  import { select } from '$lib/store.svelte'
   import { PREVIEW_PERF_PANEL_QUERY_KEY } from '@/features/preview/utils/preview-constants'
+  import { useSystemHealthStore } from '@/shared/state/system-health'
   let { snapshot, latestRenderSourceSwitch }: PreviewPerfPanelProps = $props()
+  const healthSnapshot = select(useSystemHealthStore, (s) => s.snapshot)
+  const health = $derived(healthSnapshot.current)
+  const gpuTag = $derived.by(() => {
+    const g = health.gpu
+    if (g.safeMode) return 'GPU SafeMode'
+    if (g.path === 'canvas2d') return `Canvas2D${g.fallbackReason ? ` (${g.fallbackReason})` : ''}`
+    if (g.path === 'unknown') return 'GPU idle'
+    return `${g.path}${g.software ? ' SW' : ''}`
+  })
+  const heapMb = $derived(
+    health.memory.jsHeapUsedBytes !== null
+      ? `${Math.round(health.memory.jsHeapUsedBytes / 1_000_000)}M`
+      : null,
+  )
+  const vramMb = $derived(
+    health.gpu.vramBudgetBytes > 0
+      ? `${Math.round(health.gpu.vramUsedBytes / 1_000_000)}/${Math.round(health.gpu.vramBudgetBytes / 1_000_000)}M`
+      : null,
+  )
+  const netTag = $derived(
+    !health.network.online
+      ? 'Offline'
+      : health.network.bandwidthBytesPerSec !== null
+        ? `${((health.network.bandwidthBytesPerSec * 8) / 1_000_000).toFixed(1)}Mbps`
+        : 'Net idle',
+  )
   const srcLabel = $derived(formatRenderSource(snapshot.renderSource))
   const srcColor = $derived(snapshot.renderSource === 'player' ? '#4ade80' : '#60a5fa')
   const seekOk = $derived(snapshot.seekLatencyAvgMs < 50)
@@ -275,4 +303,19 @@
       {/if}
     </div>
   {/if}
+  <div
+    style:border-top="1px solid rgba(255,255,255,0.1)"
+    style:margin-top="3px"
+    style:padding-top="3px"
+    style:color={health.overall === 'critical' ? '#f87171' : health.overall === 'degraded' ? '#fbbf24' : '#a1a1aa'}
+  >
+    {gpuTag}
+    {#if vramMb}
+      {` · VRAM ${vramMb}`}
+    {/if}
+    {#if heapMb}
+      {` · Heap ${heapMb}`}
+    {/if}
+    {` · ${netTag}`}
+  </div>
 </div>

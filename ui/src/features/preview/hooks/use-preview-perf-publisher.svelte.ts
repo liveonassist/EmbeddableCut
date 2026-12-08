@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+import { select } from '$lib/store.svelte'
 import type { PreviewQuality } from '@/shared/state/playback'
 import { usePlaybackStore } from '@/shared/state/playback'
+import { useDebugStore } from '@/features/preview/deps/editor-debug'
 import { useTimelineSettingsStore } from '@/features/preview/deps/timeline-store'
 import { createLogger } from '@/shared/logging/logger'
 import { getDecoderPrewarmMetricsSnapshot } from '@/features/preview/utils/decoder-prewarm'
@@ -81,6 +83,9 @@ export function usePreviewPerfPublisher(params: () => UsePreviewPerfPublisherPar
     getUnresolvedQueueSize,
     getPendingResolveCount,
   } = $derived(params())
+  const showPerfPanel = select(useDebugStore, (s) => s.showPreviewPerfPanel)
+  const isPerfActive = $derived(PREVIEW_PERF_ENABLED || showPerfPanel.current)
+
   const pendingSeekLatencyRef: { current: { targetFrame: number; startedAtMs: number } | null } = {
     current: null,
   }
@@ -94,7 +99,7 @@ export function usePreviewPerfPublisher(params: () => UsePreviewPerfPublisherPar
   }
 
   const trackPlayerSeek = (targetFrame: number) => {
-    if (!PREVIEW_PERF_ENABLED) return
+    if (!isPerfActive) return
     pendingSeekLatencyRef.current = {
       targetFrame,
       startedAtMs: performance.now(),
@@ -102,7 +107,7 @@ export function usePreviewPerfPublisher(params: () => UsePreviewPerfPublisherPar
   }
 
   const resolvePendingSeekLatency = (frame: number) => {
-    if (!PREVIEW_PERF_ENABLED) return
+    if (!isPerfActive) return
     const pending = pendingSeekLatencyRef.current
     if (!pending || pending.targetFrame !== frame) return
 
@@ -116,7 +121,7 @@ export function usePreviewPerfPublisher(params: () => UsePreviewPerfPublisherPar
   $effect(() => {
     void [getPendingResolveCount, getUnresolvedQueueSize]
 
-    if (!PREVIEW_PERF_ENABLED) return
+    if (!isPerfActive) return
 
     const publish = () => {
       const stats = previewPerfRef.current
