@@ -50,6 +50,7 @@
   import Wrench from '@lucide/svelte/icons/wrench'
   import { select } from '$lib/store.svelte'
   import { t } from '$lib/i18n.svelte'
+  import { toast } from 'svelte-sonner'
   import { Button } from '@/components/ui/button'
   import {
     Collapsible,
@@ -88,11 +89,32 @@
   let copied = $state(false)
   let busyAction = $state<string | null>(null)
   let copyTimer: number | undefined
+  let hasNotifiedDegradation = false
 
   const snapshot = $derived(healthSnapshot.current)
   const primaryIssue = $derived(snapshot.issues[0] ?? null)
   const extraIssueCount = $derived(Math.max(0, snapshot.issues.length - 1))
   const gpuErrors = $derived(getGpuRuntimeStatus().recentErrors)
+
+  $effect(() => {
+    const overall = snapshot.overall
+    const issue = primaryIssue
+    if (healthMode !== 'on' || hasNotifiedDegradation || overall === 'ok' || !issue) return
+    hasNotifiedDegradation = true
+    if (open) return
+    const notify = overall === 'critical' ? toast.error : toast.warning
+    notify(issue.title, {
+      id: 'system-health-first-degradation',
+      description: issue.summary,
+      duration: 10_000,
+      action: {
+        label: t('editor.diagnostics.openHealth'),
+        onClick: () => {
+          open = true
+        },
+      },
+    })
+  })
 
   $effect(() => {
     const stopMonitor = startSystemHealthMonitor()

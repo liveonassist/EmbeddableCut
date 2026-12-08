@@ -3,7 +3,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { flushSync } from 'svelte'
+
+vi.mock('svelte-sonner', () => ({
+  toast: {
+    warning: vi.fn(),
+    error: vi.fn(),
+  },
+}))
+
+import { toast } from 'svelte-sonner'
 import {
+  recordGpuError,
   resetGpuRuntimeStatus,
   updateGpuRuntimeStatus,
 } from '@/infrastructure/gpu-shared/gpu-status'
@@ -13,7 +23,17 @@ import Harness from './system-health-pill.harness.svelte'
 
 describe('SystemHealthPill', () => {
   beforeEach(() => {
+    vi.mocked(toast.warning).mockReset()
+    vi.mocked(toast.error).mockReset()
     resetGpuRuntimeStatus()
+    useSystemHealthStore.getState().recordPlaybackSample({
+      frameTimeEmaMs: 0,
+      frameBudgetMs: 1000 / 30,
+      effectiveQuality: 1,
+      userQuality: 1,
+      adaptiveDowngrades: 0,
+      stalled: false,
+    })
     useSystemHealthStore.getState().clearTransientCounts()
     useSystemHealthStore.getState().refreshSample()
     usePlaybackStore.setState({ previewQuality: 1, useProxy: false })
@@ -117,5 +137,90 @@ describe('SystemHealthPill', () => {
   it('respects toolbar.health feature gating', () => {
     render(Harness, { props: { features: { 'toolbar.health': false } } })
     expect(screen.queryByTestId('system-health-trigger')).toBeNull()
+  })
+
+  it('notifies once on the first degraded transition and opens the health popover from the toast action', async () => {
+    render(Harness)
+
+    expect(toast.warning).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+
+    // First degradation triggers a single warning toast with an action to open System Health.
+    updateGpuRuntimeStatus({
+      path: 'webgpu',
+      software: true,
+      fallbackReason: 'software-adapter',
+      adapter: {
+        vendor: 'microsoft',
+        architecture: 'warp',
+        device: '',
+        description: 'Microsoft Basic Render Driver',
+      },
+    })
+    useSystemHealthStore.getState().refreshSample()
+    flushSync()
+
+    expect(toast.warning).toHaveBeenCalledTimes(1)
+    expect(toast.error).not.toHaveBeenCalled()
+
+    const [title, options] = vi.mocked(toast.warning).mock.calls[0]!
+    expect(title).toBe('Software GPU detected')
+    expect(options).toMatchObject({
+      id: 'system-health-first-degradation',
+      duration: 10_000,
+    })
+    expect(typeof options?.description).toBe('string')
+    const action = options?.action as { label: string; onClick: () => void }
+    expect(action.label).toBe('System Health')
+
+    // Subsequent escalations in the same mount must not re-toast.
+    useSystemHealthStore.getState().recordPlaybackSample({
+      frameTimeEmaMs: 80,
+      frameBudgetMs: 33.3,
+      effectiveQuality: 0.5,
+      userQuality: 1,
+      adaptiveDowngrades: 1,
+      stalled: true,
+    })
+    flushSync()
+
+    expect(toast.warning).toHaveBeenCalledTimes(1)
+    expect(toast.error).not.toHaveBeenCalled()
+
+    // Clicking the toast action opens the diagnostics popover.
+    action.onClick()
+    flushSync()
+    expect(await screen.findByTestId('system-health-popover')).toBeInTheDocument()
+  })
+
+  it('uses an error toast when the first health issue is critical', () => {
+    render(Harness)
+
+    recordGpuError({
+      kind: 'device-lost',
+      reason: 'unknown',
+      message: 'Device reset',
+    })
+    useSystemHealthStore.getState().refreshSample()
+    flushSync()
+
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(toast.warning).not.toHaveBeenCalled()
+    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe('GPU driver reset')
+  })
+
+  it('suppresses degradation toasts when toolbar.health feature is disabled', () => {
+    render(Harness, { props: { features: { 'toolbar.health': false } } })
+
+    updateGpuRuntimeStatus({
+      path: 'webgpu',
+      software: true,
+      fallbackReason: 'software-adapter',
+    })
+    useSystemHealthStore.getState().refreshSample()
+    flushSync()
+
+    expect(toast.warning).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
   })
 })

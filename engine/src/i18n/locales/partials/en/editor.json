@@ -908,6 +908,7 @@
         "critical": "Critical"
       },
       "healthySummary": "CPU, GPU, memory, and network are keeping up with playback.",
+      "openHealth": "System Health",
       "perfHud": "Perf HUD",
       "perfHudActive": "HUD On",
       "developerDetails": "Developer details",
