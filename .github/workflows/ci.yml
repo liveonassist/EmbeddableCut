@@ -138,3 +138,109 @@ jobs:
         run: nix develop .#no-flutter --command npm ci --ignore-scripts
       - if: steps.gate.outputs.run == 'true'
         run: nix develop .#no-flutter --command sh -c 'cd ui && npm run test:preview-sync:stress -- --runs ${{ steps.gate.outputs.runs }}'
+
+  # Cross-platform lint, type-check, unit tests, and web build on Windows and macOS ARM64.
+  cross-platform-checks:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+        working-directory: engine
+      - run: npx vp test run
+        working-directory: engine
+      - run: npm run check
+        working-directory: sdk
+      - run: npx vp test run
+        working-directory: sdk
+      - run: npm run check
+        working-directory: ui
+      - run: npx vp test run
+        working-directory: ui
+      - run: npm run check && npm run build
+        working-directory: web
+      - run: npm test
+        working-directory: render
+
+  # Real browser + render harness matrix on Windows (Chrome, Edge, Firefox) and macOS ARM64 (Chrome, Firefox, WebKit).
+  cross-platform-browsers:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+        working-directory: web
+
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          if (-not (Get-Command firefox -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files\Mozilla Firefox\firefox.exe')) {
+            choco install firefox -y --no-progress
+          }
+
+      - name: Install ffmpeg and Firefox (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg
+          brew install --cask firefox
+
+      - name: Probe and run Windows browsers (Chrome, Edge, Firefox)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node render/probe.mjs --json probe-windows-chrome.json
+          $env:EMBEDDABLECUT_CHROME_CHANNEL = 'msedge'
+          node render/probe.mjs --json probe-windows-edge.json
+          Remove-Item Env:EMBEDDABLECUT_CHROME_CHANNEL
+          node render/test.mjs --skip-build
+          node render/export-media-video.mjs
+          node render/gpu-output-e2e.mjs
+          node render/gpu-frames-e2e.mjs
+          node render/remote-media-e2e.mjs
+          node render/hls-e2e.mjs
+          $env:EMBEDDABLECUT_CHROME_CHANNEL = 'msedge'
+          node render/test.mjs --skip-build
+          node render/export-media-video.mjs
+          Remove-Item Env:EMBEDDABLECUT_CHROME_CHANNEL
+          node render/firefox-e2e.mjs
+
+      - name: Probe and run macOS browsers (Chrome, Firefox, WebKit)
+        if: runner.os == 'macOS'
+        run: |
+          node render/probe.mjs --json probe-macos-chrome.json
+          node render/test.mjs --skip-build
+          node render/export-media-video.mjs
+          node render/gpu-output-e2e.mjs
+          node render/gpu-frames-e2e.mjs
+          node render/remote-media-e2e.mjs
+          node render/hls-e2e.mjs
+          npx playwright install webkit
+          cd render && npm run test:webkit && npm run test:firefox
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-${{ matrix.os }}
+          path: probe-*.json
+          if-no-files-found: ignore

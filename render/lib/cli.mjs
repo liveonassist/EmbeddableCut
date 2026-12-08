@@ -30,29 +30,31 @@ export function parseArgs(argv, { allowed, aliases = {} } = {}) {
  */
 /**
  * Which Chrome Playwright launches: `EMBEDDABLECUT_CHROME_PATH` names an executable
- * (Nix and other installs outside /opt/google), otherwise Google Chrome's
- * stable channel. Chromium lacks the proprietary codecs export needs.
+ * (Nix and other installs outside /opt/google), otherwise `EMBEDDABLECUT_CHROME_CHANNEL`
+ * (defaults to `'chrome'`, e.g. `'msedge'` on Windows). Chromium lacks the proprietary
+ * codecs export needs.
  */
 export function chromeLaunchTarget() {
   const executablePath = process.env.EMBEDDABLECUT_CHROME_PATH
-  return executablePath ? { executablePath } : { channel: 'chrome' }
+  if (executablePath) return { executablePath }
+  return { channel: process.env.EMBEDDABLECUT_CHROME_CHANNEL || 'chrome' }
 }
 
-export function chromeLaunchArgs() {
+export function chromeLaunchArgs(platform = process.platform) {
   // Full override (space-separated) — for tuning the GPU/WebGPU backend, esp.
   // in containers (e.g. SwiftShader). Replaces ALL args including the defaults.
   const replace = process.env.EMBEDDABLECUT_CHROME_ARGS_REPLACE
   if (replace) return replace.split(/\s+/).filter(Boolean)
 
   const angle =
-    process.platform === 'win32'
+    platform === 'win32'
       ? '--use-angle=d3d11'
-      : process.platform === 'darwin'
+      : platform === 'darwin'
         ? '--use-angle=metal'
         : '--use-angle=vulkan'
   const base = [
     '--enable-unsafe-webgpu',
-    '--enable-features=Vulkan',
+    ...(platform === 'linux' ? ['--enable-features=Vulkan'] : []),
     '--ignore-gpu-blocklist',
     // Headless Chrome on a software GL stack (the container) accelerates 2D
     // canvases there, and one drawn into another comes back empty: every

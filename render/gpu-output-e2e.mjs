@@ -465,6 +465,7 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
         String(error),
       )
     }
+    return gpu
   } finally {
     await browser.close()
   }
@@ -504,8 +505,12 @@ async function main() {
     },
   }))
   try {
-    await runAdapter("This machine's adapter", [], server, media, tempDir)
-    await runAdapter('SwiftShader', ['--use-webgpu-adapter=swiftshader'], server, media, tempDir)
+    const machineGpu = await runAdapter("This machine's adapter", [], server, media, tempDir)
+    if (process.platform === 'win32' && machineGpu?.software) {
+      console.log('\nSwiftShader: skipped (Windows already ran on a software adapter)')
+    } else {
+      await runAdapter('SwiftShader', ['--use-webgpu-adapter=swiftshader'], server, media, tempDir)
+    }
   } finally {
     await server.close()
     fs.rmSync(tempDir, { recursive: true, force: true })

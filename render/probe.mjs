@@ -1,13 +1,23 @@
 // Probe: does headless Chrome expose WebGPU + WebCodecs encoders we need?
-// Run: node render/probe.mjs        (headless)
-//      node render/probe.mjs --head (headed, for comparison)
+// Run: node render/probe.mjs              (headless)
+//      node render/probe.mjs --head       (headed, for comparison)
+//      node render/probe.mjs --json out.json
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { chromium } from 'playwright'
-import { chromeLaunchArgs, chromeLaunchTarget } from './lib/cli.mjs'
+import { chromeLaunchArgs, chromeLaunchTarget, parseArgs } from './lib/cli.mjs'
 
-const HEADED = process.argv.includes('--head')
+const args = parseArgs(process.argv.slice(2))
+const HEADED = args.head === true
+const JSON_OUT = typeof args.json === 'string' ? args.json : null
 
 const probeInPage = async () => {
   const out = {}
+
+  out.browser = {
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  }
 
   // OffscreenCanvas + 2D
   out.offscreenCanvas = typeof OffscreenCanvas !== 'undefined'
@@ -20,12 +30,26 @@ const probeInPage = async () => {
       if (adapter) {
         const info = adapter.info || (await adapter.requestAdapterInfo?.()) || {}
         const device = await adapter.requestDevice()
+        const name = `${info.vendor ?? ''} ${info.architecture ?? ''} ${info.description ?? ''}`
+        const software =
+          Boolean(info.isFallbackAdapter) ||
+          /swiftshader|llvmpipe|lavapipe|software rasterizer|microsoft basic render driver|\bwarp\b|angle.*microsoft/i.test(
+            name,
+          )
         out.webgpu = {
           ok: !!device,
+          software,
           vendor: info.vendor ?? '',
           architecture: info.architecture ?? '',
           description: info.description ?? '',
+          limits: device?.limits
+            ? {
+                maxTextureDimension2D: device.limits.maxTextureDimension2D,
+                maxBufferSize: device.limits.maxBufferSize,
+              }
+            : null,
         }
+        device?.destroy?.()
       } else {
         out.webgpu = { ok: false, reason: 'requestAdapter() returned null' }
       }
@@ -36,7 +60,7 @@ const probeInPage = async () => {
     out.webgpu = { ok: false, reason: 'navigator.gpu undefined' }
   }
 
-  // WebCodecs video encoders
+  // WebCodecs video encoders & decoders
   const codecConfigs = {
     'h264-L3.0': { codec: 'avc1.42E01E' },
     'h264-baseline-L4.0': { codec: 'avc1.42E028' },
@@ -64,6 +88,40 @@ const probeInPage = async () => {
     }
   } else {
     out.videoEncode = 'VideoEncoder undefined'
+  }
+
+  const decodeCodecs = {
+    h264: 'avc1.640028',
+    hevc: 'hvc1.1.6.L120.90',
+    vp9: 'vp09.00.10.08',
+    av1: 'av01.0.04M.08',
+  }
+  out.videoDecode = {}
+  if (typeof VideoDecoder !== 'undefined') {
+    for (const [name, codec] of Object.entries(decodeCodecs)) {
+      try {
+        const hw = await VideoDecoder.isConfigSupported({
+          codec,
+          codedWidth: 1920,
+          codedHeight: 1080,
+          hardwareAcceleration: 'prefer-hardware',
+        })
+        const any = await VideoDecoder.isConfigSupported({
+          codec,
+          codedWidth: 1920,
+          codedHeight: 1080,
+          hardwareAcceleration: 'no-preference',
+        })
+        out.videoDecode[name] = {
+          preferHardware: !!hw.supported,
+          supported: !!any.supported,
+        }
+      } catch (e) {
+        out.videoDecode[name] = `error: ${String(e)}`
+      }
+    }
+  } else {
+    out.videoDecode = 'VideoDecoder undefined'
   }
 
   out.audioEncode = {}
@@ -107,10 +165,35 @@ const main = async () => {
       route.fulfill({ contentType: 'text/html', body: '<title>probe</title>' }),
     )
     await page.goto('http://localhost/')
-    const result = await page.evaluate(probeInPage)
+    const pageResult = await page.evaluate(probeInPage)
+    const result = {
+      os: {
+        platform: process.platform,
+        arch: process.arch,
+        release: os.release(),
+        cpuCount: os.cpus().length,
+        totalMemoryGb: Math.round((os.totalmem() / 1e9) * 10) / 10,
+      },
+      browser: {
+        target: chrome,
+        userAgent: pageResult.browser?.userAgent ?? '',
+      },
+      offscreenCanvas: pageResult.offscreenCanvas,
+      offlineAudioContext: pageResult.offlineAudioContext,
+      webgpu: pageResult.webgpu,
+      videoDecode: pageResult.videoDecode,
+      videoEncode: pageResult.videoEncode,
+      audioEncode: pageResult.audioEncode,
+    }
     console.log('  isSecureContext:', await page.evaluate(() => self.isSecureContext))
     console.log('\n=== PROBE RESULT ===')
-    console.log(JSON.stringify(result, null, 2))
+    const json = JSON.stringify(result, null, 2)
+    console.log(json)
+    if (JSON_OUT) {
+      fs.mkdirSync(path.dirname(path.resolve(JSON_OUT)), { recursive: true })
+      fs.writeFileSync(JSON_OUT, `${json}\n`)
+      console.log(`Wrote probe JSON to ${JSON_OUT}`)
+    }
   } finally {
     await browser.close()
   }

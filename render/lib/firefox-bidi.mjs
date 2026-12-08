@@ -6,12 +6,29 @@
  * browser users run: `EMBEDDABLECUT_FIREFOX_PATH`, else `firefox` on the PATH.
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 const CONNECT_TIMEOUT_MS = 30_000
+
+const WINDOWS_FIREFOX_PATHS = [
+  'C:\\Program Files\\Mozilla Firefox\\firefox.exe',
+  'C:\\Program Files (x86)\\Mozilla Firefox\\firefox.exe',
+]
+const MACOS_FIREFOX_PATH = '/Applications/Firefox.app/Contents/MacOS/firefox'
+
+function resolveFirefoxExecutable() {
+  if (process.env.EMBEDDABLECUT_FIREFOX_PATH) return process.env.EMBEDDABLECUT_FIREFOX_PATH
+  if (process.platform === 'win32') {
+    return WINDOWS_FIREFOX_PATHS.find((candidate) => fs.existsSync(candidate)) ?? 'firefox'
+  }
+  if (process.platform === 'darwin') {
+    return fs.existsSync(MACOS_FIREFOX_PATH) ? MACOS_FIREFOX_PATH : 'firefox'
+  }
+  return 'firefox'
+}
 
 /** Prefs every run needs: no first-run pages, no crash-recovery prompt blocking a headless start. */
 const BASE_PREFS = {
@@ -34,18 +51,27 @@ function userJs(prefs) {
  * WebGPU on where release Firefox doesn't, as on Linux).
  */
 export async function launchFirefox({ prefs = {}, headless = true, port = 0 } = {}) {
-  const executable = process.env.EMBEDDABLECUT_FIREFOX_PATH || 'firefox'
+  const executable = resolveFirefoxExecutable()
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'embeddablecut-firefox-'))
   fs.writeFileSync(path.join(profile, 'user.js'), userJs({ ...BASE_PREFS, ...prefs }))
   const remotePort = port || 9300 + Math.floor(Math.random() * 600)
   const args = ['--no-remote', '--profile', profile, '--remote-debugging-port', String(remotePort)]
   if (headless) args.unshift('--headless')
-  // Detached into its own group: `firefox` is often a wrapper script, and the
-  // browser it starts would otherwise outlive it and keep the profile locked.
-  const child = spawn(executable, args, { stdio: 'ignore', detached: true })
+  // Detached into its own group on POSIX: `firefox` is often a wrapper script,
+  // and the browser it starts would otherwise outlive it and keep the profile locked.
+  const child = spawn(executable, args, {
+    stdio: 'ignore',
+    detached: process.platform !== 'win32',
+  })
   const kill = () => {
+    if (!child.pid) return
     try {
-      process.kill(-child.pid, 'SIGTERM')
+      if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+        child.kill()
+      } else {
+        process.kill(-child.pid, 'SIGTERM')
+      }
     } catch {
       // Already gone.
     }
@@ -68,7 +94,7 @@ export async function launchFirefox({ prefs = {}, headless = true, port = 0 } = 
   }
   if (!socket) {
     kill()
-    fs.rmSync(profile, { recursive: true, force: true })
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     throw new Error(`Firefox (${executable}) didn't open WebDriver BiDi on port ${remotePort}`)
   }
 
@@ -126,7 +152,7 @@ export async function launchFirefox({ prefs = {}, headless = true, port = 0 } = 
       await send('browser.close').catch(() => {})
       socket.close()
       kill()
-      fs.rmSync(profile, { recursive: true, force: true })
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     },
   }
 }

@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MIT
+#
+# Hardware GPU verification workflow for self-hosted Windows (NVIDIA/AMD/Intel)
+# and Linux GPU runners. Standard GitHub-hosted runners lack physical GPUs and
+# exercise software rasterizers (SwiftShader / Windows WARP) instead.
+#
+# Expected self-hosted runner labels:
+#   Windows NVIDIA: [self-hosted, windows, gpu, nvidia]
+#   Windows AMD:    [self-hosted, windows, gpu, amd]
+#   Windows Intel:  [self-hosted, windows, gpu, intel]
+#   Linux GPU:      [self-hosted, linux, gpu]
+
+name: gpu-matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: Self-hosted runner label set (JSON array)
+        required: false
+        default: '["self-hosted", "windows", "gpu"]'
+      browsers:
+        description: Browsers to run on the GPU runner
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - chrome
+          - edge
+          - firefox
+
+jobs:
+  gpu-e2e:
+    runs-on: ${{ fromJSON(inputs.runner_label) }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+        working-directory: web
+
+      - name: Probe hardware GPU and WebCodecs (Chrome)
+        if: inputs.browsers == 'all' || inputs.browsers == 'chrome'
+        run: node render/probe.mjs --json probe-gpu-chrome.json
+
+      - name: Run Chrome GPU & media suites
+        if: inputs.browsers == 'all' || inputs.browsers == 'chrome'
+        run: |
+          node render/gpu-output-e2e.mjs
+          node render/gpu-frames-e2e.mjs
+          node render/media-sources-e2e.mjs
+
+      - name: Probe and run Edge on Windows
+        if: runner.os == 'Windows' && (inputs.browsers == 'all' || inputs.browsers == 'edge')
+        shell: pwsh
+        run: |
+          $env:EMBEDDABLECUT_CHROME_CHANNEL = 'msedge'
+          node render/probe.mjs --json probe-gpu-edge.json
+          node render/gpu-output-e2e.mjs
+          node render/gpu-frames-e2e.mjs
+
+      - name: Run stock Firefox GPU E2E
+        if: inputs.browsers == 'all' || inputs.browsers == 'firefox'
+        run: node render/firefox-e2e.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gpu-probe-${{ runner.os }}
+          path: probe-gpu-*.json
+          if-no-files-found: ignore
