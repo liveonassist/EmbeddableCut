@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { EncodedPacket } from 'mediabunny'
-import { createDecoderClass } from './media-element-video-decoder'
+import { createDecoderClass, needsMediaElementDecoding } from './media-element-video-decoder'
 
 const FRAME = 1 / 30
 
@@ -114,5 +114,37 @@ describe('the media-element video decoder', () => {
     const emitted = await decodeAll(stream)
 
     expect(emitted).toEqual(Array.from({ length: 25 }, (_, index) => index + 3)) // 3–27
+  })
+})
+
+describe('needsMediaElementDecoding', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('returns false when canPlayType says probably but mediaCapabilities reports unsupported', async () => {
+    vi.stubGlobal('document', { createElement: () => ({ canPlayType: () => 'probably' }) })
+    vi.stubGlobal('VideoDecoder', {
+      isConfigSupported: vi.fn().mockResolvedValue({ supported: false }),
+    })
+    vi.stubGlobal('navigator', {
+      mediaCapabilities: {
+        decodingInfo: vi.fn().mockResolvedValue({ supported: false }),
+      },
+    })
+
+    await expect(needsMediaElementDecoding('hvc1.1.6.L120.90')).resolves.toBe(false)
+  })
+
+  it('returns true when mediaCapabilities supports the stream and WebCodecs refuses it', async () => {
+    vi.stubGlobal('document', { createElement: () => ({ canPlayType: () => 'probably' }) })
+    vi.stubGlobal('VideoDecoder', {
+      isConfigSupported: vi.fn().mockResolvedValue({ supported: false }),
+    })
+    vi.stubGlobal('navigator', {
+      mediaCapabilities: {
+        decodingInfo: vi.fn().mockResolvedValue({ supported: true }),
+      },
+    })
+
+    await expect(needsMediaElementDecoding('hvc1.1.6.L120.90')).resolves.toBe(true)
   })
 })

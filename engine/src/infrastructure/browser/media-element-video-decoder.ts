@@ -246,6 +246,24 @@ export function canPlayInElement(codecString: string): boolean {
 /** Whether a codec string decodes only through the media element: it plays, WebCodecs refuses it. */
 export async function needsMediaElementDecoding(codecString: string): Promise<boolean> {
   if (!canPlayInElement(codecString) || typeof VideoDecoder === 'undefined') return false
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.mediaCapabilities?.decodingInfo === 'function'
+  ) {
+    const info = await navigator.mediaCapabilities
+      .decodingInfo({
+        type: 'file',
+        video: {
+          contentType: mp4Type(codecString),
+          width: 1920,
+          height: 1080,
+          bitrate: 5_000_000,
+          framerate: 30,
+        },
+      })
+      .catch(() => null)
+    if (info && !info.supported) return false
+  }
   const { supported } = await VideoDecoder.isConfigSupported({
     codec: codecString,
     codedWidth: 1920,

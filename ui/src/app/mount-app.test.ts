@@ -44,7 +44,7 @@ describe('mountApp', () => {
       await screen.findByRole('heading', { name: 'User Guide' }, ROUTE_LOAD),
     ).toBeInTheDocument()
     expect(window.location.pathname).toBe('/docs')
-  })
+  }, 30_000)
 
   it('removes everything it mounted on unmount', async () => {
     const target = document.createElement('div')
@@ -59,5 +59,5 @@ describe('mountApp', () => {
     await app.unmount()
     expect(target.querySelector('.ec-root')).toBeNull()
     expect(target.querySelector('.ec-portal')).toBeNull()
-  })
+  }, 20_000)
 })

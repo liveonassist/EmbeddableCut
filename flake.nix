@@ -68,6 +68,17 @@
           in
             pkgs.writeShellScript "embeddablecut-webkit" ''
               export GST_PLUGIN_SYSTEM_PATH_1_0=${gstPlugins}
+              # Non-NixOS Linux (e.g. Ubuntu CI) has no /run/opengl-driver for Nix's
+              # libglvnd, so WPEWebProcess aborts on EGL init without Nix's Mesa ICD.
+              if [ -z "''${__EGL_VENDOR_LIBRARY_DIRS:-}" ] && [ -z "''${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ]; then
+                if [ -d /run/opengl-driver/share/glvnd/egl_vendor.d ]; then
+                  export __EGL_VENDOR_LIBRARY_DIRS="/run/opengl-driver/share/glvnd/egl_vendor.d:${pkgs.mesa}/share/glvnd/egl_vendor.d"
+                else
+                  export __EGL_VENDOR_LIBRARY_DIRS="${pkgs.mesa}/share/glvnd/egl_vendor.d"
+                fi
+              fi
+              export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri''${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
+              export GBM_BACKENDS_PATH="${pkgs.mesa}/lib/gbm''${GBM_BACKENDS_PATH:+:$GBM_BACKENDS_PATH}"
               exec ${pkgs.playwright-driver.components.webkit}/pw_run.sh "$@"
             ''
           else null;

@@ -13,6 +13,32 @@ import os from 'node:os'
 import path from 'node:path'
 import { webkit } from 'playwright'
 
+const PAGE_TIMEOUT_MS = 30_000
+
+async function openInitialPage(context) {
+  const existing = context.pages()[0]
+  if (existing) return existing
+  let timer
+  try {
+    return await Promise.race([
+      context.newPage(),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `WebKit did not open a page within ${PAGE_TIMEOUT_MS / 1000}s (WPEWebProcess may have aborted on EGL/sandbox init)`,
+              ),
+            ),
+          PAGE_TIMEOUT_MS,
+        )
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Launches WebKit and returns a session on one page. A plain context is
  * ephemeral, like a private window, and WebKit refuses private storage (OPFS)
@@ -33,7 +59,15 @@ export async function launchWebKit({ headless = true, persistent = false, viewpo
     browser = await webkit.launch(options)
     context = await browser.newContext({ viewport })
   }
-  const page = context.pages()[0] ?? (await context.newPage())
+  let page
+  try {
+    page = await openInitialPage(context)
+  } catch (error) {
+    await (browser ?? context).close().catch(() => {})
+    if (profile)
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    throw error
+  }
   const consoleListeners = new Set()
   const emit = (entry) => {
     for (const listener of consoleListeners) listener(entry)

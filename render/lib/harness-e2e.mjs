@@ -170,6 +170,67 @@ async function ssimAgainst(render, source) {
   return Number(/All:([\d.]+)/.exec(stderr)?.[1] ?? 0)
 }
 
+async function runShiftedSsim(render, source, { renderStart = 0, sourceStart = 0 }) {
+  const end = FRAMES - Math.max(renderStart, sourceStart)
+  const { stderr } = await execFileAsync('ffmpeg', [
+    ...['-v', 'info', '-i', render, '-i', source, '-lavfi'],
+    `[1:v]trim=start_frame=${sourceStart}:end_frame=${sourceStart + end},setpts=PTS-STARTPTS,format=yuv420p[s];[0:v]trim=start_frame=${renderStart}:end_frame=${renderStart + end},setpts=PTS-STARTPTS,format=yuv420p[r];[r][s]ssim`,
+    ...['-f', 'null', '-'],
+  ])
+  return Number(/All:([\d.]+)/.exec(stderr)?.[1] ?? 0)
+}
+
+async function ssimDiagnostics(render, source) {
+  const { stdout, stderr } = await execFileAsync('ffmpeg', [
+    ...['-v', 'info', '-i', render, '-i', source, '-lavfi'],
+    `[1:v]trim=end_frame=${FRAMES},setpts=PTS-STARTPTS,format=yuv420p[s];[0:v]format=yuv420p,setpts=PTS-STARTPTS[r];[r][s]ssim=stats_file=-`,
+    ...['-f', 'null', '-'],
+  ])
+  const summary = /SSIM Y:([\d.]+)[^U]*U:([\d.]+)[^V]*V:([\d.]+)[^A]*All:([\d.]+)/.exec(stderr)
+  const frames = stdout
+    .split(/\r?\n/)
+    .map((line) => /^n:(\d+)\s+Y:([\d.]+)\s+U:([\d.]+)\s+V:([\d.]+)\s+All:([\d.]+)/.exec(line))
+    .filter(Boolean)
+    .map((m) => ({
+      frame: Number(m[1]),
+      y: Number(m[2]),
+      u: Number(m[3]),
+      v: Number(m[4]),
+      all: Number(m[5]),
+    }))
+  const sorted = [...frames].sort((a, b) => a.all - b.all)
+  const mid = Math.floor(sorted.length / 2)
+  const median =
+    sorted.length === 0
+      ? 0
+      : sorted.length % 2 === 1
+        ? sorted[mid].all
+        : (sorted[mid - 1].all + sorted[mid].all) / 2
+  const [shiftPlus1, shiftMinus1] = await Promise.all([
+    runShiftedSsim(render, source, { renderStart: 0, sourceStart: 1 }),
+    runShiftedSsim(render, source, { renderStart: 1, sourceStart: 0 }),
+  ])
+  return {
+    channels: summary
+      ? {
+          y: Number(summary[1]),
+          u: Number(summary[2]),
+          v: Number(summary[3]),
+          all: Number(summary[4]),
+        }
+      : null,
+    perFrame: {
+      count: frames.length,
+      min: sorted[0]?.all ?? 0,
+      median,
+      max: sorted.at(-1)?.all ?? 0,
+      worst5: sorted.slice(0, 5),
+    },
+    shiftPlus1Source: shiftPlus1,
+    shiftMinus1Render: shiftMinus1,
+  }
+}
+
 const project = (id, { tracks, items, transitions = [] }) => ({
   id,
   name: id,
@@ -250,17 +311,54 @@ function frameRow(input) {
 const steepest = (row) => Math.max(...row.slice(1).map((luma, x) => Math.abs(luma - row[x])))
 
 /** What the page offers that decides which cases run. */
-const DESCRIBE_BROWSER = `(async () => {
-  const hevc = 'hvc1.1.6.L120.90'
-  const aac = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 }
-  return {
-    // An adapter, not just the API: a GPU-less CI runner has navigator.gpu and no adapter.
-    webgpu: !!(await navigator.gpu?.requestAdapter()),
-    hevcInElement: document.createElement('video').canPlayType('video/mp4; codecs="' + hevc + '"') !== '',
-    hevcInWebCodecs: (await VideoDecoder.isConfigSupported({ codec: hevc, codedWidth: 320, codedHeight: 180 })).supported,
-    aacEncoder: typeof AudioEncoder === 'function' && !!(await AudioEncoder.isConfigSupported(aac)).supported,
-  }
-})()`
+function describeBrowser(hevcUrl) {
+  return `(async () => {
+    const hevc = 'hvc1.1.6.L120.90'
+    const aac = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 }
+    const canPlayHevcInElement = async () => {
+      if (document.createElement('video').canPlayType('video/mp4; codecs="' + hevc + '"') === '') {
+        return false
+      }
+      const video = document.createElement('video')
+      video.muted = true
+      video.preload = 'auto'
+      video.playsInline = true
+      try {
+        return await new Promise((resolve) => {
+          const timer = setTimeout(() => resolve(false), 5000)
+          video.addEventListener(
+            'loadeddata',
+            () => {
+              clearTimeout(timer)
+              resolve(video.videoWidth > 0)
+            },
+            { once: true },
+          )
+          video.addEventListener(
+            'error',
+            () => {
+              clearTimeout(timer)
+              resolve(false)
+            },
+            { once: true },
+          )
+          video.src = ${JSON.stringify(hevcUrl)}
+          video.load()
+        })
+      } finally {
+        video.removeAttribute('src')
+        video.load()
+      }
+    }
+    return {
+      // An adapter, not just the API: a GPU-less CI runner has navigator.gpu and no adapter.
+      webgpu: !!(await navigator.gpu?.requestAdapter()),
+      hevcInElement: await canPlayHevcInElement(),
+      hevcInWebCodecs: (await VideoDecoder.isConfigSupported({ codec: hevc, codedWidth: 320, codedHeight: 180 })).supported,
+      aacEncoder: typeof AudioEncoder === 'function' && !!(await AudioEncoder.isConfigSupported(aac)).supported,
+    }
+  })()`
+}
 
 /**
  * Runs the cases in a session opened by `launch` and exits non-zero on a
@@ -299,7 +397,7 @@ async function run({ label, launch, ignoredErrors }) {
       for (let i = 0; i < 150 && !window.embeddablecut?.ready; i++) await new Promise((r) => setTimeout(r, 200))
       if (!window.embeddablecut?.ready) throw new Error('harness not ready')
     })()`)
-    const caps = await browser.evaluate(DESCRIBE_BROWSER)
+    const caps = await browser.evaluate(describeBrowser(harness.mediaUrl('hevc')))
     console.log(`${label} ${browser.browserVersion}:`, caps)
 
     const media = (id) => [{ mediaId: id, url: harness.mediaUrl(id) }]
@@ -419,6 +517,10 @@ async function run({ label, launch, ignoredErrors }) {
       let detail = ''
       if (testCase.source) {
         const ssim = await ssimAgainst(output, testCase.source)
+        if (ssim <= 0.93) {
+          const diagnostics = await ssimDiagnostics(output, testCase.source)
+          console.error(`  ! ${testCase.name} SSIM diagnostics:`, JSON.stringify(diagnostics))
+        }
         assert.ok(ssim > 0.93, `${testCase.name}: SSIM against the source is ${ssim}`)
         detail = `, SSIM ${ssim.toFixed(3)}`
       }
@@ -426,7 +528,9 @@ async function run({ label, launch, ignoredErrors }) {
     }
     // Blurs the browser draws on a 2D canvas: WebKit has no canvas filters for them.
     let started = Date.now()
-    const mask = await browser.evaluate(frameRow({ project: featheredMask(), media: [], frame: 10 }))
+    const mask = await browser.evaluate(
+      frameRow({ project: featheredMask(), media: [], frame: 10 }),
+    )
     // A hard edge steps from black to white across a pixel or two; a 12 px feather ramps over dozens.
     const ramped = mask.filter((luma) => luma > 16 && luma < 239).length
     assert.ok(ramped >= 20, `Feathered mask: ${ramped} px between black and white`)
