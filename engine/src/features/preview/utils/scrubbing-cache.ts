@@ -16,6 +16,8 @@ import {
   isFrameInRanges,
   type FrameInvalidationRequest,
 } from '@/shared/utils/frame-invalidation'
+import { uploadExternalImage } from '@/infrastructure/gpu-media/external-image-upload'
+import { isSoftwareAdapter } from '@/infrastructure/gpu-shared/software-adapter'
 
 // ---------------------------------------------------------------------------
 // Tier 1 — VRAM GPU Texture Cache
@@ -33,10 +35,20 @@ interface EvictionHint {
   direction: -1 | 0 | 1
 }
 
+export function resolveScrubbingVramBudgetBytes(deviceMemoryGb?: number): number {
+  if (!deviceMemoryGb || !Number.isFinite(deviceMemoryGb)) {
+    return 256_000_000
+  }
+  if (deviceMemoryGb <= 4) return 128_000_000
+  if (deviceMemoryGb <= 8) return 256_000_000
+  return 512_000_000
+}
+
 class GpuTextureCache {
   private cache = new Map<number, GpuCacheEntry>()
   private readonly configuredMaxFrames: number
   private maxFrames: number
+  private vramBudgetBytes = 0
   private device: GPUDevice | null = null
   private texW = 0
   private texH = 0
@@ -58,19 +70,38 @@ class GpuTextureCache {
     this.device = device
     this.texW = width
     this.texH = height
-    // Adaptive VRAM budget based on detected device memory.
-    // navigator.deviceMemory (GB, rounded) is available in Chromium — use as proxy
-    // for GPU memory on integrated GPUs. Fall back to conservative 500MB.
-    const deviceMemoryGb = (navigator as { deviceMemory?: number }).deviceMemory
-    const vramBudgetBytes =
-      deviceMemoryGb !== undefined
-        ? Math.min(deviceMemoryGb * 0.125, 1) * 1_000_000_000 // 12.5% of system RAM, max 1GB
-        : 500_000_000 // conservative default (~500MB)
-    const bytesPerFrame = width * height * 4
-    this.maxFrames = Math.max(
-      1,
-      Math.min(this.configuredMaxFrames, Math.floor(vramBudgetBytes / bytesPerFrame)),
+
+    // Software adapters (SwiftShader/WARP/llvmpipe) rasterize on CPU; skip Tier 1 VRAM cache.
+    const info = (device.adapterInfo ?? {}) as GPUAdapterInfo
+    if (isSoftwareAdapter(info)) {
+      this.vramBudgetBytes = 0
+      this.maxFrames = 0
+      return
+    }
+    const maxDim = device.limits?.maxTextureDimension2D
+    if (typeof maxDim === 'number' && maxDim > 0 && (width > maxDim || height > maxDim)) {
+      this.vramBudgetBytes = 0
+      this.maxFrames = 0
+      return
+    }
+
+    const deviceMemoryGb =
+      typeof navigator === 'undefined'
+        ? undefined
+        : (navigator as { deviceMemory?: number }).deviceMemory
+    this.vramBudgetBytes = resolveScrubbingVramBudgetBytes(deviceMemoryGb)
+    const bytesPerFrame = Math.max(1, width * height * 4)
+    this.maxFrames = Math.min(
+      this.configuredMaxFrames,
+      Math.floor(this.vramBudgetBytes / bytesPerFrame),
     )
+
+    void device.lost?.then(() => {
+      if (this.device === device) {
+        this.clear()
+        this.device = null
+      }
+    })
   }
 
   get(frame: number): GpuCacheEntry | undefined {
@@ -83,7 +114,7 @@ class GpuTextureCache {
   }
 
   put(frame: number, source: ImageBitmap | OffscreenCanvas): GpuCacheEntry | null {
-    if (!this.device || this.texW < 2 || this.texH < 2) return null
+    if (!this.device || this.maxFrames <= 0 || this.texW < 2 || this.texH < 2) return null
 
     // Already cached
     if (this.cache.has(frame)) {
@@ -109,11 +140,7 @@ class GpuTextureCache {
           GPUTextureUsage.COPY_DST |
           GPUTextureUsage.RENDER_ATTACHMENT,
       })
-      this.device.queue.copyExternalImageToTexture(
-        { source, flipY: false },
-        { texture },
-        { width: this.texW, height: this.texH },
-      )
+      uploadExternalImage(this.device, source, texture, { width: this.texW, height: this.texH })
       const view = texture.createView()
       const entry: GpuCacheEntry = { texture, view }
       this.cache.set(frame, entry)
@@ -121,6 +148,15 @@ class GpuTextureCache {
     } catch {
       return null
     }
+  }
+
+  get vramBytes(): number {
+    if (this.texW < 1 || this.texH < 1) return 0
+    return this.cache.size * this.texW * this.texH * 4
+  }
+
+  get budgetBytes(): number {
+    return this.vramBudgetBytes
   }
 
   /**
@@ -384,6 +420,8 @@ export interface ScrubbingCacheStats {
   tier2Hits: number
   tier3Hits: number
   misses: number
+  vramBytes: number
+  vramBudgetBytes: number
   tier3Bytes: number
   tier3BudgetBytes: number
   pendingRamFrames: number
@@ -682,6 +720,8 @@ export class ScrubbingCache {
       tier2Hits: this._tier2Hits,
       tier3Hits: this._tier3Hits,
       misses: this._misses,
+      vramBytes: this.tier1.vramBytes,
+      vramBudgetBytes: this.tier1.budgetBytes,
       tier3Bytes: this.tier3.bytes,
       tier3BudgetBytes: this.tier3.budgetBytes,
       pendingRamFrames: this.pendingRamFrames.size,

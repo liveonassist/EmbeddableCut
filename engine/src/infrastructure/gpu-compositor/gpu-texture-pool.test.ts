@@ -1,7 +1,11 @@
 // @vitest-environment node
 
 import { describe, expect, it, vi } from 'vite-plus/test'
-import { GpuTexturePool, resolveGpuTexturePoolBudgetBytes } from './gpu-texture-pool'
+import {
+  GpuTexturePool,
+  getGlobalGpuTexturePoolStats,
+  resolveGpuTexturePoolBudgetBytes,
+} from './gpu-texture-pool'
 
 function createMockDevice() {
   const textures: Array<GPUTexture & { destroy: ReturnType<typeof vi.fn> }> = []
@@ -58,5 +62,32 @@ describe('GpuTexturePool budgets', () => {
 
     pool.release(second)
     expect(pool.getStats()).toMatchObject({ entries: 1, inUse: 0, bytes: 64 })
+    pool.destroy()
+  })
+
+  it('tracks aggregate stats across live pools and drops disposed pools', () => {
+    const { device } = createMockDevice()
+    const baseline = getGlobalGpuTexturePoolStats()
+    const poolA = new GpuTexturePool(device, 1, { maxBytes: 1024 })
+    const poolB = new GpuTexturePool(device, 1, { maxBytes: 2048 })
+
+    poolA.acquire(4, 4) // 64 bytes
+    poolB.acquire(8, 8) // 256 bytes
+
+    expect(getGlobalGpuTexturePoolStats()).toEqual({
+      bytes: baseline.bytes + 320,
+      budgetBytes: baseline.budgetBytes + 3072,
+      poolCount: baseline.poolCount + 2,
+    })
+
+    poolA.destroy()
+    expect(getGlobalGpuTexturePoolStats()).toEqual({
+      bytes: baseline.bytes + 256,
+      budgetBytes: baseline.budgetBytes + 2048,
+      poolCount: baseline.poolCount + 1,
+    })
+
+    poolB.destroy()
+    expect(getGlobalGpuTexturePoolStats()).toEqual(baseline)
   })
 })

@@ -58,6 +58,18 @@ function poolKeyToString(width: number, height: number, format: GPUTextureFormat
 }
 
 export class GpuTexturePool {
+  private static readonly livePools = new Set<GpuTexturePool>()
+
+  static getGlobalStats(): { bytes: number; budgetBytes: number; poolCount: number } {
+    let bytes = 0
+    let budgetBytes = 0
+    for (const pool of GpuTexturePool.livePools) {
+      bytes += pool.currentBytes
+      budgetBytes += pool.maxBytes
+    }
+    return { bytes, budgetBytes, poolCount: GpuTexturePool.livePools.size }
+  }
+
   private device: GPUDevice
   private pools = new Map<string, PoolEntry[]>()
   private usage: GPUTextureUsageFlags
@@ -81,6 +93,7 @@ export class GpuTexturePool {
     this.usage = usage
     this.maxBytes = Math.max(1, options.maxBytes ?? getDefaultTexturePoolBudgetBytes())
     this.maxIdlePerKey = Math.max(1, options.maxIdlePerKey ?? DEFAULT_MAX_IDLE_PER_KEY)
+    GpuTexturePool.livePools.add(this)
   }
 
   acquire(width: number, height: number, format: GPUTextureFormat = 'rgba8unorm'): GPUTexture {
@@ -133,6 +146,7 @@ export class GpuTexturePool {
   }
 
   destroy(): void {
+    GpuTexturePool.livePools.delete(this)
     for (const entries of this.pools.values()) {
       for (const entry of entries) {
         entry.texture.destroy()
@@ -213,4 +227,12 @@ export class GpuTexturePool {
     this.currentBytes = Math.max(0, this.currentBytes - entry.bytes)
     if (entries.length === 0) this.pools.delete(key)
   }
+}
+
+export function getGlobalGpuTexturePoolStats(): {
+  bytes: number
+  budgetBytes: number
+  poolCount: number
+} {
+  return GpuTexturePool.getGlobalStats()
 }

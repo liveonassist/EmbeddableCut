@@ -1,7 +1,11 @@
 // @vitest-environment node
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
-import { resolveScrubbingRamBudgetBytes, ScrubbingCache } from './scrubbing-cache'
+import {
+  resolveScrubbingRamBudgetBytes,
+  resolveScrubbingVramBudgetBytes,
+  ScrubbingCache,
+} from './scrubbing-cache'
 
 type ClosableFrame = ImageBitmap & {
   close: ReturnType<typeof vi.fn>
@@ -288,5 +292,82 @@ describe('ScrubbingCache frame invalidation', () => {
     expect(cache.getFrame(10)).toBeNull()
     expect(untouchedFrame.close).not.toHaveBeenCalled()
     expect(cache.getFrame(20)).toBe(untouchedFrame)
+  })
+})
+
+describe('ScrubbingCache GPU VRAM hardening', () => {
+  it('bounds VRAM budget conservatively for shared-memory GPUs', () => {
+    expect(resolveScrubbingVramBudgetBytes()).toBe(256_000_000)
+    expect(resolveScrubbingVramBudgetBytes(4)).toBe(128_000_000)
+    expect(resolveScrubbingVramBudgetBytes(8)).toBe(256_000_000)
+    expect(resolveScrubbingVramBudgetBytes(16)).toBe(512_000_000)
+  })
+
+  it('skips Tier 1 GPU texture caching on software adapters such as Windows WARP', () => {
+    const { device } = installMockWebGpu()
+    Object.assign(device, {
+      adapterInfo: {
+        vendor: 'microsoft',
+        architecture: 'warp',
+        description: 'Microsoft Basic Render Driver',
+      },
+    })
+    const cache = new ScrubbingCache()
+    cache.setGpuDevice(device, 320, 180)
+
+    const canvas = { width: 320, height: 180 } as OffscreenCanvas
+    cache.cacheFrame(1, canvas, true)
+
+    expect(cache.getStats()).toMatchObject({
+      tier1Size: 0,
+      vramBytes: 0,
+      vramBudgetBytes: 0,
+    })
+  })
+
+  it('skips Tier 1 GPU caching when frame dimensions exceed device maxTextureDimension2D', () => {
+    const { device } = installMockWebGpu()
+    Object.assign(device, {
+      adapterInfo: { vendor: 'nvidia', description: 'RTX 4090' },
+      limits: { maxTextureDimension2D: 1024 },
+    })
+    const cache = new ScrubbingCache()
+    cache.setGpuDevice(device, 2048, 1080)
+
+    cache.cacheFrame(1, { width: 2048, height: 1080 } as OffscreenCanvas, true)
+
+    expect(cache.getStats()).toMatchObject({
+      tier1Size: 0,
+      vramBudgetBytes: 0,
+    })
+  })
+
+  it('flushes Tier 1 GPU textures immediately when the device is lost', async () => {
+    const { device, texture } = installMockWebGpu()
+    let resolveLost!: () => void
+    Object.assign(device, {
+      adapterInfo: { vendor: 'intel', description: 'Intel(R) UHD Graphics' },
+      limits: { maxTextureDimension2D: 16384 },
+      lost: new Promise<GPUDeviceLostInfo>((resolve) => {
+        resolveLost = () => resolve({ reason: 'unknown', message: 'TDR' } as GPUDeviceLostInfo)
+      }),
+    })
+    const cache = new ScrubbingCache()
+    cache.setGpuDevice(device, 320, 180)
+    cache.cacheFrame(4, { width: 320, height: 180 } as OffscreenCanvas, true)
+
+    expect(cache.getStats()).toMatchObject({
+      tier1Size: 1,
+      vramBytes: 320 * 180 * 4,
+    })
+
+    resolveLost()
+    await Promise.resolve()
+
+    expect(texture.destroy).toHaveBeenCalledTimes(1)
+    expect(cache.getStats()).toMatchObject({
+      tier1Size: 0,
+      vramBytes: 0,
+    })
   })
 })

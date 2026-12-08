@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { GPU_EFFECT_REGISTRY } from './registry'
 import { EffectsPipeline } from './effects-pipeline'
+import {
+  getGpuRuntimeStatus,
+  resetGpuRuntimeStatus,
+  setGpuSafeMode,
+} from '@/infrastructure/gpu-shared/gpu-status'
 import type { GpuEffectInstance } from './types'
 
 const originalShaderStage = globalThis.GPUShaderStage
@@ -10,6 +15,8 @@ const originalGpuDescriptor = Object.getOwnPropertyDescriptor(navigator, 'gpu')
 
 afterEach(() => {
   vi.restoreAllMocks()
+  EffectsPipeline.resetCachedDevice()
+  resetGpuRuntimeStatus()
   Object.assign(globalThis, {
     GPUShaderStage: originalShaderStage,
     GPUBufferUsage: originalBufferUsage,
@@ -258,5 +265,172 @@ describe('EffectsPipeline data textures', () => {
 
     expect(inferno).not.toBe(viridis)
     expect(writeTexture).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('EffectsPipeline device lifecycle and GPU status', () => {
+  function setupGpuNavigator(adapter: Partial<GPUAdapter> | null) {
+    Object.defineProperty(navigator, 'gpu', {
+      configurable: true,
+      value: {
+        getPreferredCanvasFormat: () => 'rgba8unorm',
+        requestAdapter: vi.fn(async () => adapter as GPUAdapter | null),
+      },
+    })
+  }
+
+  function createFakeDevice(info: Partial<GPUAdapterInfo> = {}) {
+    let resolveLost!: (value: GPUDeviceLostInfo) => void
+    const lost = new Promise<GPUDeviceLostInfo>((resolve) => {
+      resolveLost = resolve
+    })
+    const listeners = new Map<string, Set<(event: unknown) => void>>()
+    const destroy = vi.fn(() => {
+      resolveLost({ reason: 'destroyed', message: '' } as GPUDeviceLostInfo)
+    })
+    const device = {
+      adapterInfo: {
+        vendor: 'nvidia',
+        architecture: 'ada',
+        device: '0x2684',
+        description: 'NVIDIA RTX 4090',
+        ...info,
+      },
+      limits: {
+        maxTextureDimension2D: 16384,
+        maxBufferSize: 1073741824,
+        maxStorageBufferBindingSize: 134217728,
+      },
+      lost,
+      destroy,
+      addEventListener: vi.fn((type: string, handler: (event: unknown) => void) => {
+        let set = listeners.get(type)
+        if (!set) {
+          set = new Set()
+          listeners.set(type, set)
+        }
+        set.add(handler)
+      }),
+    } as unknown as GPUDevice
+    return {
+      device,
+      destroy,
+      triggerLost: (lostInfo: Partial<GPUDeviceLostInfo>) =>
+        resolveLost({ reason: 'unknown', message: 'TDR reset', ...lostInfo } as GPUDeviceLostInfo),
+      emitUncapturedError: (error: unknown) => {
+        for (const handler of listeners.get('uncapturederror') ?? []) {
+          handler({ error })
+        }
+      },
+    }
+  }
+
+  it('refuses device creation in safe mode and reports safe-mode fallback', async () => {
+    const requestAdapter = vi.fn()
+    Object.defineProperty(navigator, 'gpu', {
+      configurable: true,
+      value: { requestAdapter },
+    })
+    setGpuSafeMode(true)
+
+    const result = await EffectsPipeline.requestCachedDevice()
+    expect(result).toBeNull()
+    expect(requestAdapter).not.toHaveBeenCalled()
+    expect(getGpuRuntimeStatus()).toMatchObject({
+      safeMode: true,
+      path: 'canvas2d',
+      fallbackReason: 'safe-mode',
+    })
+  })
+
+  it('tracks device loss (TDR) and uncaptured OOM errors without treating resetCachedDevice as TDR', async () => {
+    const fake = createFakeDevice()
+    setupGpuNavigator({
+      info: fake.device.adapterInfo,
+      requestDevice: vi.fn(async () => fake.device),
+    })
+
+    // Mock OffscreenCanvas so gpuCanvasReachesCanvas2d succeeds cleanly in jsdom.
+    const OriginalOffscreen = globalThis.OffscreenCanvas
+    globalThis.OffscreenCanvas = class {
+      getContext(kind: string) {
+        if (kind === 'webgpu') {
+          return {
+            configure: vi.fn(),
+            getCurrentTexture: () => ({ createView: () => ({}) }),
+          }
+        }
+        return {
+          drawImage: vi.fn(),
+          getImageData: () => ({ data: new Uint8ClampedArray([255, 0, 0, 255]) }),
+        }
+      }
+    } as unknown as typeof OffscreenCanvas
+
+    try {
+      // Enhance device mock with encoder/queue needed by gpuCanvasReachesCanvas2d.
+      Object.assign(fake.device, {
+        createCommandEncoder: () => ({
+          beginRenderPass: () => ({ end: vi.fn() }),
+          finish: () => ({}),
+        }),
+        queue: { submit: vi.fn() },
+      })
+
+      const acquired = await EffectsPipeline.requestCachedDevice()
+      expect(acquired).toBe(fake.device)
+      expect(getGpuRuntimeStatus()).toMatchObject({
+        path: 'webgpu',
+        software: false,
+        fallbackReason: null,
+      })
+
+      // Intentional reset should NOT increment deviceLostCount.
+      EffectsPipeline.resetCachedDevice()
+      await Promise.resolve()
+      expect(fake.destroy).toHaveBeenCalledTimes(1)
+      expect(getGpuRuntimeStatus().deviceLostCount).toBe(0)
+
+      // Acquire a second device and simulate an OOM error followed by TDR device loss.
+      const tdrFake = createFakeDevice({
+        vendor: 'microsoft',
+        description: 'Microsoft Basic Render Driver',
+      })
+      Object.assign(tdrFake.device, {
+        createCommandEncoder: () => ({
+          beginRenderPass: () => ({ end: vi.fn() }),
+          finish: () => ({}),
+        }),
+        queue: { submit: vi.fn() },
+      })
+      setupGpuNavigator({
+        info: tdrFake.device.adapterInfo,
+        requestDevice: vi.fn(async () => tdrFake.device),
+      })
+
+      const second = await EffectsPipeline.requestCachedDevice()
+      expect(second).toBe(tdrFake.device)
+      expect(getGpuRuntimeStatus()).toMatchObject({
+        path: 'webgpu',
+        software: true,
+        fallbackReason: 'software-adapter',
+      })
+
+      tdrFake.emitUncapturedError({ message: 'Out of memory allocating texture' })
+      expect(getGpuRuntimeStatus()).toMatchObject({
+        uncapturedErrorCount: 1,
+        oomErrorCount: 1,
+      })
+
+      tdrFake.triggerLost({ reason: 'unknown', message: 'Device removed (DXGI_ERROR_DEVICE_HUNG)' })
+      await Promise.resolve()
+      expect(getGpuRuntimeStatus()).toMatchObject({
+        path: 'canvas2d',
+        fallbackReason: 'device-lost',
+        deviceLostCount: 1,
+      })
+    } finally {
+      globalThis.OffscreenCanvas = OriginalOffscreen
+    }
   })
 })

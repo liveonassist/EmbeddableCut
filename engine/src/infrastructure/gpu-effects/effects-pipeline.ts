@@ -12,8 +12,17 @@ import {
   configureGpuCanvas,
   gpuReadbackPolicy,
   gpuReadbackWorks,
+  readsBack,
   setReadbackDevice,
 } from '@/infrastructure/gpu-shared/gpu-readback'
+import {
+  isGpuSafeMode,
+  recordGpuError,
+  updateGpuRuntimeStatus,
+  type GpuAdapterSummary,
+  type GpuLimitsSummary,
+} from '@/infrastructure/gpu-shared/gpu-status'
+import { isSoftwareAdapter } from '@/infrastructure/gpu-shared/software-adapter'
 import type {
   EffectDataTexturePayload,
   EffectDataTextureSpec,
@@ -293,35 +302,151 @@ export class EffectsPipeline {
   // EffectsPipeline instances skip the device request entirely.
   private static _cachedDevice: GPUDevice | null = null
   private static _devicePromise: Promise<GPUDevice | null> | null = null
+  private static readonly _intentionalDestroy = new WeakSet<GPUDevice>()
+
+  private static extractAdapterSummary(
+    adapter: GPUAdapter,
+    device: GPUDevice,
+  ): { info: GPUAdapterInfo; summary: GpuAdapterSummary } {
+    const info = (adapter.info ?? device.adapterInfo ?? {}) as GPUAdapterInfo
+    return {
+      info,
+      summary: {
+        vendor: info.vendor ?? '',
+        architecture: info.architecture ?? '',
+        device: info.device ?? '',
+        description: info.description ?? '',
+      },
+    }
+  }
+
+  private static extractLimitsSummary(device: GPUDevice): GpuLimitsSummary | null {
+    const limits = device.limits
+    if (!limits) return null
+    return {
+      maxTextureDimension2D: limits.maxTextureDimension2D ?? 0,
+      maxBufferSize: limits.maxBufferSize ?? 0,
+      maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize ?? 0,
+    }
+  }
+
+  static resetCachedDevice(): void {
+    const device = EffectsPipeline._cachedDevice
+    EffectsPipeline._cachedDevice = null
+    EffectsPipeline._devicePromise = null
+    if (device) {
+      EffectsPipeline._intentionalDestroy.add(device)
+      try {
+        device.destroy()
+      } catch {
+        // Ignore already-destroyed devices.
+      }
+    }
+    updateGpuRuntimeStatus({
+      path: isGpuSafeMode() ? 'canvas2d' : 'unknown',
+      fallbackReason: isGpuSafeMode() ? 'safe-mode' : null,
+    })
+  }
 
   static async requestCachedDevice(): Promise<GPUDevice | null> {
+    if (isGpuSafeMode()) {
+      updateGpuRuntimeStatus({ path: 'canvas2d', software: false, fallbackReason: 'safe-mode' })
+      return null
+    }
     if (EffectsPipeline._cachedDevice) return EffectsPipeline._cachedDevice
     if (EffectsPipeline._devicePromise) return EffectsPipeline._devicePromise
     EffectsPipeline._devicePromise = (async () => {
-      if (typeof navigator === 'undefined' || !navigator.gpu) return null
+      if (typeof navigator === 'undefined' || !navigator.gpu) {
+        updateGpuRuntimeStatus({ path: 'canvas2d', software: false, fallbackReason: 'no-api' })
+        return null
+      }
       try {
         const adapter = await navigator.gpu.requestAdapter()
-        if (!adapter) return null
+        if (!adapter) {
+          updateGpuRuntimeStatus({
+            path: 'canvas2d',
+            software: false,
+            adapter: null,
+            limits: null,
+            fallbackReason: 'no-adapter',
+          })
+          return null
+        }
         const device = await adapter.requestDevice()
+        const { info, summary: adapterSummary } = EffectsPipeline.extractAdapterSummary(
+          adapter,
+          device,
+        )
+        const software = isSoftwareAdapter(info)
+        const limits = EffectsPipeline.extractLimitsSummary(device)
         // EmbeddableCut: where a WebGPU canvas drawn into a 2D one comes out
         // blank, read the output back through a buffer if the host allows it.
         const policy = gpuReadbackPolicy()
         if (policy === 'always' || !(await gpuCanvasReachesCanvas2d(device))) {
           if (policy === 'never' || !(await gpuReadbackWorks(device))) {
             getLogger().warn('WebGPU output does not reach 2D canvases here; using Canvas2D')
+            EffectsPipeline._intentionalDestroy.add(device)
             device.destroy()
+            updateGpuRuntimeStatus({
+              path: 'canvas2d',
+              software,
+              adapter: adapterSummary,
+              limits,
+              fallbackReason: 'canvas2d-interop-failed',
+            })
             return null
           }
           setReadbackDevice(device)
         }
+        if (isGpuSafeMode()) {
+          EffectsPipeline._intentionalDestroy.add(device)
+          device.destroy()
+          updateGpuRuntimeStatus({
+            path: 'canvas2d',
+            software: false,
+            fallbackReason: 'safe-mode',
+          })
+          return null
+        }
         EffectsPipeline._cachedDevice = device
-        device.lost.then(() => {
+        updateGpuRuntimeStatus({
+          path: readsBack(device) ? 'webgpu-readback' : 'webgpu',
+          software,
+          adapter: adapterSummary,
+          limits,
+          fallbackReason: software ? 'software-adapter' : null,
+        })
+        device.addEventListener?.('uncapturederror', (event) => {
+          const gpuError = (event as GPUUncapturedErrorEvent).error
+          const message = gpuError?.message ?? String(gpuError ?? 'Unknown WebGPU error')
+          const errorName = gpuError?.constructor?.name ?? ''
+          const isOom = errorName === 'GPUOutOfMemoryError' || /out of memory|oom/i.test(message)
+          recordGpuError({
+            kind: 'uncaptured-error',
+            reason: isOom ? 'out-of-memory' : errorName || 'validation',
+            message,
+            isOom,
+          })
+        })
+        void device.lost?.then((lostInfo) => {
           if (EffectsPipeline._cachedDevice === device) {
             EffectsPipeline._cachedDevice = null
           }
+          if (EffectsPipeline._intentionalDestroy.has(device) || lostInfo?.reason === 'destroyed') {
+            return
+          }
+          const reason = lostInfo?.reason ?? 'unknown'
+          const message = lostInfo?.message || 'GPU device lost'
+          getLogger().warn('WebGPU device lost; falling back to Canvas2D', { reason, message })
+          recordGpuError({ kind: 'device-lost', reason, message })
+          updateGpuRuntimeStatus({ path: 'canvas2d', fallbackReason: 'device-lost' })
         })
         return device
       } catch {
+        updateGpuRuntimeStatus({
+          path: 'canvas2d',
+          fallbackReason: 'device-request-failed',
+        })
         return null
       } finally {
         EffectsPipeline._devicePromise = null
