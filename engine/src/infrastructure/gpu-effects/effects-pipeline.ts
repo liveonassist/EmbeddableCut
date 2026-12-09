@@ -34,6 +34,7 @@ import {
   noteGpuDeviceGone,
   noteGpuDeviceReady,
 } from '@/infrastructure/gpu-shared/gpu-device-lifecycle'
+import { readGpuRenderer } from '@/infrastructure/gpu-shared/gpu-identity'
 import { toast } from '@/shared/notifications'
 import { isSoftwareAdapter } from '@/infrastructure/gpu-shared/software-adapter'
 import type {
@@ -332,6 +333,7 @@ export class EffectsPipeline {
   private static extractAdapterSummary(
     adapter: GPUAdapter,
     device: GPUDevice,
+    preference: GpuPreference,
   ): { info: GPUAdapterInfo; summary: GpuAdapterSummary } {
     const info = (adapter.info ?? device.adapterInfo ?? {}) as GPUAdapterInfo
     return {
@@ -341,6 +343,8 @@ export class EffectsPipeline {
         architecture: info.architecture ?? '',
         device: info.device ?? '',
         description: info.description ?? '',
+        // EmbeddableCut: WebGL names the part where WebGPU doesn't (gpu-identity.ts).
+        renderer: readGpuRenderer(preference === 'default' ? undefined : preference),
       },
     }
   }
@@ -473,6 +477,7 @@ export class EffectsPipeline {
         const { info, summary: adapterSummary } = EffectsPipeline.extractAdapterSummary(
           adapter,
           device,
+          preference,
         )
         const software = isSoftwareAdapter(info)
         const limits = EffectsPipeline.extractLimitsSummary(device)

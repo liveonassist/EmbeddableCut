@@ -84,8 +84,11 @@ describe('GPU selection', () => {
     const state = await resolveGpuSelection()
 
     expect(chooser).toHaveBeenCalledWith([
-      expect.objectContaining({ preference: 'low-power', adapter: INTEL }),
-      expect.objectContaining({ preference: 'high-performance', adapter: NVIDIA }),
+      expect.objectContaining({ preference: 'low-power', adapter: expect.objectContaining(INTEL) }),
+      expect.objectContaining({
+        preference: 'high-performance',
+        adapter: expect.objectContaining(NVIDIA),
+      }),
     ])
     expect(state).toMatchObject({ mode: 'host', preference: 'low-power', pending: null })
     expect(state.userCanChoose).toBe(false)

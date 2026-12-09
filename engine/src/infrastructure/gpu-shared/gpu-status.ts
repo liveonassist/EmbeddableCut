@@ -24,6 +24,12 @@ export interface GpuAdapterSummary {
   architecture: string
   device: string
   description: string
+  /**
+   * WebGL's renderer string for the same power preference, which names the
+   * part where WebGPU doesn't (`gpu-identity.ts`). Absent or empty where
+   * hidden.
+   */
+  renderer?: string
 }
 
 export interface GpuLimitsSummary {

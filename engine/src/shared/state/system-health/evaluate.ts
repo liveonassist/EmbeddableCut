@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { looksIntegrated } from '@/infrastructure/gpu-shared/gpu-adapter-choice'
+import { gpuDisplayName, mayHaveFasterGpu } from '@/infrastructure/gpu-shared/gpu-identity'
 import type { GpuRuntimeStatus } from '@/infrastructure/gpu-shared/gpu-status'
 import type { NetworkStats } from '@/infrastructure/remote-media/network-scheduler'
 import type { PreviewQuality } from '@/shared/state/playback'
@@ -173,10 +173,7 @@ export function evaluateSystemHealth(
 
   // --- GPU / VRAM ---
   const gpuStatus = input.gpu.status
-  const adapterLabel =
-    gpuStatus.adapter?.description ||
-    [gpuStatus.adapter?.vendor, gpuStatus.adapter?.architecture].filter(Boolean).join(' ') ||
-    'Unknown GPU'
+  const adapterLabel = (gpuStatus.adapter && gpuDisplayName(gpuStatus.adapter)) || 'Unknown GPU'
 
   if (gpuStatus.safeMode) {
     pushIssue({
@@ -276,7 +273,7 @@ export function evaluateSystemHealth(
     gpuStatus.path !== 'canvas2d' &&
     !gpuStatus.software &&
     gpuStatus.adapter &&
-    looksIntegrated(gpuStatus.adapter)
+    mayHaveFasterGpu(gpuStatus.adapter)
   ) {
     pushIssue({
       code: 'integrated-gpu',

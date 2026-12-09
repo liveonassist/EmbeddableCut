@@ -15,6 +15,7 @@
  */
 
 import { isSoftwareAdapter } from './software-adapter'
+import { looksIntegrated, readGpuRenderer } from './gpu-identity'
 import { updateGpuRuntimeStatus, type GpuAdapterSummary } from './gpu-status'
 
 export type GpuPowerPreference = 'low-power' | 'high-performance'
@@ -28,7 +29,7 @@ export interface GpuAdapterOption {
   adapter: GpuAdapterSummary
   /** Rasterizes on the CPU (SwiftShader, WARP, llvmpipe). */
   software: boolean
-  /** Looks like an integrated GPU: Intel's other than Arc. False when unknown. */
+  /** An integrated GPU, by `classifyGpu`. False when unknown. */
   integrated: boolean
 }
 
@@ -148,26 +149,25 @@ function publish(): void {
   }
 }
 
-/** Whether an adapter looks integrated, from what the browser tells of it. */
-export function looksIntegrated(adapter: GpuAdapterSummary): boolean {
-  // Chrome names Intel's discrete parts `gen-12hp` (Alchemist) and `xe-2hpg`
-  // (Battlemage); its integrated ones `gen-*lp`, `xe-lpg`, `xe-2lpg` and older
-  // generations. AMD's APUs share architectures with its discrete cards.
-  return adapter.vendor.toLowerCase() === 'intel' && !/hp/i.test(adapter.architecture)
-}
-
-function summarize(adapter: GPUAdapter): GpuAdapterSummary {
+function summarize(adapter: GPUAdapter, preference: GpuPowerPreference): GpuAdapterSummary {
   const info = (adapter.info ?? {}) as Partial<GPUAdapterInfo>
   return {
     vendor: info.vendor ?? '',
     architecture: info.architecture ?? '',
     device: info.device ?? '',
     description: info.description ?? '',
+    renderer: readGpuRenderer(preference),
   }
 }
 
 function adapterKey(adapter: GpuAdapterSummary): string {
-  return [adapter.vendor, adapter.architecture, adapter.device, adapter.description].join('|')
+  return [
+    adapter.vendor,
+    adapter.architecture,
+    adapter.device,
+    adapter.description,
+    adapter.renderer ?? '',
+  ].join('|')
 }
 
 function optionsKey(list: readonly GpuAdapterOption[]): string {
@@ -186,7 +186,7 @@ async function probeAdapters(): Promise<GpuAdapterOption[]> {
       adapter = null
     }
     if (!adapter) continue
-    const summary = summarize(adapter)
+    const summary = summarize(adapter, preference)
     const key = adapterKey(summary)
     // Two adapters the browser describes identically, or not at all, can't be
     // told apart, so there's nothing to choose between.
@@ -198,7 +198,7 @@ async function probeAdapters(): Promise<GpuAdapterOption[]> {
       integrated: looksIntegrated(summary),
     })
   }
-  if (found.length > 1 && found.every((option) => adapterKey(option.adapter) === '|||')) {
+  if (found.length > 1 && found.every((option) => /^\|*$/.test(adapterKey(option.adapter)))) {
     return found.slice(0, 1)
   }
   return found
