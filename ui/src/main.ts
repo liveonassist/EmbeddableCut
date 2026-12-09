@@ -268,8 +268,16 @@ window.addEventListener('vite:preloadError', (event) => {
 // should survive refresh/reload.
 // The browser tears down workers/resources on navigation anyway.
 
+// The bootstrap imports this module dynamically, which the page's load event
+// doesn't wait for: by now it has usually fired, and a listener alone never
+// registered the service worker.
+function afterPageLoad(run: () => void) {
+  if (document.readyState === 'complete') run()
+  else window.addEventListener('load', run, { once: true })
+}
+
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
+  afterPageLoad(() => {
     navigator.serviceWorker
       .register('/sw.js')
       .then((registration) => {
