@@ -56,7 +56,7 @@ interface SharedEffectPipelineState {
   colorBatchPipeline: GPURenderPipeline | null
   colorBatchBindGroupLayout: GPUBindGroupLayout | null
 }
-import { GPU_EFFECT_REGISTRY, getGpuEffect } from './registry'
+import { getGpuEffect } from './registry'
 
 function getLogger() {
   return createLogger('EffectsPipeline')
@@ -492,13 +492,9 @@ export class EffectsPipeline {
     this.createImportExternalPipeline()
     this.createColorBatchPipeline()
 
-    for (const [id, effect] of GPU_EFFECT_REGISTRY) {
-      if (effect.compute) {
-        this.createComputeEffectPipeline(id, effect)
-      } else {
-        this.createEffectPipeline(id, effect)
-      }
-    }
+    // Effect pipelines compile on first use (ensureEffectPipeline): a project
+    // uses a few of the registry's effects, and compiling all of them held the
+    // first frame back behind dozens of shader compiles.
     EffectsPipeline.sharedPipelineState.set(this.device, {
       pipelines: new Map(this.pipelines),
       bindGroupLayouts: new Map(this.bindGroupLayouts),
@@ -605,24 +601,27 @@ export class EffectsPipeline {
     }
   }
 
-  /**
-   * Compiles an effect registered after this device's pipelines were built
-   * (an SDK extension), and shares it with the device's other renderers.
-   */
+  /** Compiles an effect on its first use, and shares it with the device's other renderers. */
   private ensureEffectPipeline(id: string, effect: GpuEffectDefinition): void {
     if (effect.compute ? this.computePipelines.has(id) : this.pipelines.has(id)) return
-    if (effect.compute) this.createComputeEffectPipeline(id, effect)
-    else this.createEffectPipeline(id, effect)
     const shared = EffectsPipeline.sharedPipelineState.get(this.device)
+    const compiled = effect.compute ? shared?.computePipelines.has(id) : shared?.pipelines.has(id)
+    if (!compiled) {
+      if (effect.compute) this.createComputeEffectPipeline(id, effect)
+      else this.createEffectPipeline(id, effect)
+    }
     if (!shared) return
-    for (const [from, to] of [
+    for (const [own, common] of [
       [this.pipelines, shared.pipelines],
       [this.bindGroupLayouts, shared.bindGroupLayouts],
       [this.computePipelines, shared.computePipelines],
       [this.computeBindGroupLayouts, shared.computeBindGroupLayouts],
     ] as const) {
-      const entry = (from as Map<string, unknown>).get(id)
-      if (entry) (to as Map<string, unknown>).set(id, entry)
+      const entry =
+        (own as Map<string, unknown>).get(id) ?? (common as Map<string, unknown>).get(id)
+      if (!entry) continue
+      ;(own as Map<string, unknown>).set(id, entry)
+      ;(common as Map<string, unknown>).set(id, entry)
     }
   }
 

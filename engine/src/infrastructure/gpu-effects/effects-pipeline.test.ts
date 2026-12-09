@@ -30,7 +30,7 @@ afterEach(() => {
 })
 
 describe('EffectsPipeline device ownership', () => {
-  it('reuses immutable compiled pipelines across renderer sessions on one device', async () => {
+  it('compiles effects on first use and shares them across sessions on one device', async () => {
     Object.assign(globalThis, {
       GPUShaderStage: { FRAGMENT: 1, COMPUTE: 2 },
       GPUBufferUsage: { UNIFORM: 1, COPY_DST: 2 },
@@ -51,29 +51,36 @@ describe('EffectsPipeline device ownership', () => {
       createBuffer: vi.fn(() => ({ destroy: vi.fn(), size: 16 })),
     } as unknown as GPUDevice
     const Pipeline = EffectsPipeline as unknown as new (device: GPUDevice) => EffectsPipeline
-    const initialize = (pipeline: EffectsPipeline) =>
-      (
-        pipeline as unknown as {
-          createPipelines(): Promise<void>
-        }
-      ).createPipelines()
+    const internals = (pipeline: EffectsPipeline) =>
+      pipeline as unknown as {
+        createPipelines(): Promise<void>
+        ensureEffectPipeline(id: string, effect: unknown): void
+        pipelines: Map<string, GPURenderPipeline>
+        computePipelines: Map<string, GPUComputePipeline>
+      }
+    const effects = [...GPU_EFFECT_REGISTRY]
+    const [fragmentId, fragmentEffect] = effects.find(([, effect]) => !effect.compute)!
+    const [computeId, computeEffect] = effects.find(([, effect]) => effect.compute)!
 
     const first = new Pipeline(device)
-    await initialize(first)
-    const renderPipelineCount = createRenderPipeline.mock.calls.length
-    const computePipelineCount = createComputePipeline.mock.calls.length
-    expect(renderPipelineCount + computePipelineCount).toBeGreaterThanOrEqual(
-      GPU_EFFECT_REGISTRY.size,
-    )
-
     const second = new Pipeline(device)
-    await initialize(second)
-    expect(createRenderPipeline).toHaveBeenCalledTimes(renderPipelineCount)
-    expect(createComputePipeline).toHaveBeenCalledTimes(computePipelineCount)
+    await internals(first).createPipelines()
+    await internals(second).createPipelines()
+    // Only the utility pipelines compile up front, once per device.
+    const utilityPipelineCount = createRenderPipeline.mock.calls.length
+    expect(utilityPipelineCount).toBeLessThan(GPU_EFFECT_REGISTRY.size)
+    expect(createComputePipeline).not.toHaveBeenCalled()
+
+    for (const pipeline of [first, second]) {
+      internals(pipeline).ensureEffectPipeline(fragmentId, fragmentEffect)
+      internals(pipeline).ensureEffectPipeline(computeId, computeEffect)
+    }
+    expect(createRenderPipeline).toHaveBeenCalledTimes(utilityPipelineCount + 1)
+    expect(createComputePipeline).toHaveBeenCalledTimes(1)
 
     first.destroy()
-    const secondState = second as unknown as { pipelines: Map<string, GPURenderPipeline> }
-    expect(secondState.pipelines.size).toBeGreaterThan(0)
+    expect(internals(second).pipelines.has(fragmentId)).toBe(true)
+    expect(internals(second).computePipelines.has(computeId)).toBe(true)
   })
 })
 

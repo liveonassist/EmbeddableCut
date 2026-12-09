@@ -14,7 +14,7 @@ afterEach(() => {
 })
 
 describe('TransitionPipeline device ownership', () => {
-  it('reuses immutable compiled pipelines across renderer sessions on one device', () => {
+  it('compiles a transition on first use and shares it across sessions on one device', () => {
     Object.assign(globalThis, { GPUShaderStage: { FRAGMENT: 1 } })
     const createRenderPipeline = vi.fn(() => ({}))
     const device = {
@@ -27,20 +27,24 @@ describe('TransitionPipeline device ownership', () => {
       createRenderPipeline,
     } as unknown as GPUDevice
     const Pipeline = TransitionPipeline as unknown as new (device: GPUDevice) => TransitionPipeline
-    const initialize = (pipeline: TransitionPipeline) =>
-      (pipeline as unknown as { init(): void }).init()
+    const internals = (pipeline: TransitionPipeline) =>
+      pipeline as unknown as {
+        init(): void
+        ensureTransitionPipeline(id: string, def: unknown): unknown
+      }
+    const [transitionId, definition] = GPU_TRANSITION_REGISTRY.entries().next().value!
 
     const first = new Pipeline(device)
-    initialize(first)
-    expect(createRenderPipeline).toHaveBeenCalledTimes(GPU_TRANSITION_REGISTRY.size)
-
     const second = new Pipeline(device)
-    initialize(second)
-    expect(createRenderPipeline).toHaveBeenCalledTimes(GPU_TRANSITION_REGISTRY.size)
+    internals(first).init()
+    internals(second).init()
+    expect(createRenderPipeline).not.toHaveBeenCalled()
 
-    const transitionId = GPU_TRANSITION_REGISTRY.keys().next().value
-    expect(transitionId).toBeDefined()
+    expect(internals(first).ensureTransitionPipeline(transitionId, definition)).toBeDefined()
+    expect(internals(second).ensureTransitionPipeline(transitionId, definition)).toBeDefined()
+    expect(createRenderPipeline).toHaveBeenCalledTimes(1)
+
     first.destroy()
-    expect(second.has(transitionId!)).toBe(true)
+    expect(second.has(transitionId)).toBe(true)
   })
 })

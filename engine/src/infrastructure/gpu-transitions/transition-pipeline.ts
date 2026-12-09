@@ -1,7 +1,7 @@
 import { createLogger } from '@/shared/logging/logger'
 import { TRANSITION_COMMON_WGSL } from './common'
 import type { GpuTransitionDefinition } from './types'
-import { GPU_TRANSITION_REGISTRY, getGpuTransition } from './registry'
+import { getGpuTransition } from './registry'
 import { configureGpuCanvas, copyImageToTexture } from '@/infrastructure/gpu-shared/gpu-readback'
 import { encodeAlphaConversion } from '@/infrastructure/gpu-shared/alpha-convert'
 
@@ -73,25 +73,24 @@ export class TransitionPipeline {
       return
     }
 
-    for (const [id, def] of GPU_TRANSITION_REGISTRY) {
-      this.createTransitionPipeline(id, def)
-    }
-
-    TransitionPipeline.sharedPipelines.set(this.device, new Map(this.pipelines))
+    // Transition pipelines compile on first use (ensureTransitionPipeline).
+    TransitionPipeline.sharedPipelines.set(this.device, new Map())
     this.initialized = true
   }
 
-  /**
-   * The pipeline for `id`, compiling one registered after this device's
-   * pipelines were built (an SDK extension) and sharing it with the device's
-   * other sessions.
-   */
+  /** The pipeline for `id`, compiled on first use and shared with the device's other sessions. */
   private ensureTransitionPipeline(id: string, def: GpuTransitionDefinition) {
     const existing = this.pipelines.get(id)
     if (existing) return existing
+    const shared = TransitionPipeline.sharedPipelines.get(this.device)
+    const compiled = shared?.get(id)
+    if (compiled) {
+      this.pipelines.set(id, compiled)
+      return compiled
+    }
     this.createTransitionPipeline(id, def)
     const created = this.pipelines.get(id)
-    if (created) TransitionPipeline.sharedPipelines.get(this.device)?.set(id, created)
+    if (created) shared?.set(id, created)
     return created
   }
 
@@ -103,7 +102,7 @@ export class TransitionPipeline {
         code: shaderCode,
       })
 
-      // Log shader compilation errors (one-time at init, not per-frame)
+      // Log shader compilation errors (once per pipeline, not per frame)
       shaderModule
         .getCompilationInfo()
         .then((info) => {
@@ -359,7 +358,7 @@ export class TransitionPipeline {
     direction?: string,
     properties?: Record<string, unknown>,
   ): OffscreenCanvas | null {
-    if (!this.pipelines.has(transitionId) || !getGpuTransition(transitionId)) return null
+    if (!getGpuTransition(transitionId)) return null
     if (width < 2 || height < 2) return null
 
     if (!this.uploadInputs(leftCanvas, rightCanvas, width, height)) return null
@@ -410,7 +409,7 @@ export class TransitionPipeline {
     direction?: string,
     properties?: Record<string, unknown>,
   ): boolean {
-    if (!this.pipelines.has(transitionId) || !getGpuTransition(transitionId)) return false
+    if (!getGpuTransition(transitionId)) return false
     if (width < 2 || height < 2) return false
     if (outputTexture.width !== width || outputTexture.height !== height) return false
 
@@ -500,7 +499,7 @@ export class TransitionPipeline {
     return true
   }
 
-  /** Whether this pipeline can render `transitionId`: compiled, or registered since and compiled on first use. */
+  /** Whether this pipeline can render `transitionId`, compiling it on first use. */
   has(transitionId: string): boolean {
     return this.pipelines.has(transitionId) || Boolean(getGpuTransition(transitionId))
   }
