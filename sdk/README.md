@@ -81,6 +81,23 @@ const editor = await createEditor({
 - A refused edit leaves no undo step. In the UI it raises a `notification`; in `apply` it throws `EDIT_REFUSED` with the protected items as `details`, and the ops after it don't run. `setGuards(guards | null)` replaces the guards.
 - Trimming, splitting (the left half keeps its id) or cutting a range out of an item doesn't remove it; deleting its media does, and is refused with it.
 
+## The GPU
+
+The editor keeps one WebGPU device for the page; the preview, effects, transitions and scopes share it. `editor.gpu.status()` says what it runs on and what happened to it: the adapter, the path (`webgpu` or `canvas2d`), the selection, device losses and recoveries, whether preview decoders opened in hardware, and how frames reach the GPU. The `gpu` event sends it on every change, `gpuDevice` when a device goes or a new one is ready.
+
+- **A lost device recovers.** When the browser loses it (a driver reset, a GPU process crash), the preview draws on the 2D canvas, a new device is requested after a second, and everything rebuilds on it. After four losses in two minutes the editor stops (`recovery: 'exhausted'`) until `editor.gpu.reset()`.
+- **Which GPU.** Browsers can't list GPUs: the editor can ask for a `low-power` or a `high-performance` one, and Chrome on Windows ignores that and uses the GPU Windows gave Chrome. Where the two requests get different GPUs, the default (`ask`) has the editor UI ask the user once and keep the answer; a host without the UI hears `gpuChoice` and calls `editor.gpu.choose(preference)`.
+- **The host can decide instead**, with `gpu.selection`: `'default'` or a fixed preference never asks, and a function picks among the GPUs offered. `editor.gpu.select()` changes it later, moving to the other GPU if that changes the request.
+- **Advice.** Where the preview struggles on an integrated GPU, system health says how to move the browser to a faster one (Windows' graphics settings, where the editor can't). `gpu.advice: false` turns it off.
+
+```ts
+const editor = await createEditor({
+  // Always the discrete GPU where the browser lets us choose; no question, no advice.
+  gpu: { selection: (offered) => (offered.length > 1 ? 'high-performance' : 'default'), advice: false },
+})
+editor.on('gpuDevice', (change) => change.kind === 'gone' && change.cause === 'lost' && report(editor.gpu.status()))
+```
+
 ## Extensions
 
 ```ts

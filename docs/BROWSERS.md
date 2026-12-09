@@ -43,6 +43,15 @@ Firefox's `copyExternalImageToTexture` refuses `<video>` elements and `VideoFram
 
 Mozilla's open work here is Linux-only (external textures over DMA-buf, bug 2008705); its patch for copying frames (bug 1922100) would still read them back. Nothing better is coming for Windows and macOS.
 
+### Which GPU
+
+WebGPU can't list a computer's GPUs: a page asks for a `low-power` or a `high-performance` adapter and gets what the browser decides (`infrastructure/gpu-shared/gpu-adapter-choice.ts`).
+
+- **Chrome on Windows ignores the preference** ([crbug 369219127](https://issues.chromium.org/issues/369219127)) and logs a warning when given one: every page runs on the GPU Windows gave Chrome, usually the integrated one on a laptop. Only the user can change it, in Settings › System › Display › Graphics or `chrome://flags/#force-high-performance-gpu`, with a restart. The editor's integrated-GPU advice says so.
+- **Where the preference is honoured** (Chrome on a dual-GPU Mac), the two requests return different adapters, and the editor offers the choice.
+- The editor requests the browser's default unless a choice says otherwise, so Windows Chrome logs nothing, and probes both preferences only when it may have to ask.
+- Decoding stays on whatever GPU the browser decodes on; choosing the other for rendering can add a copy between GPUs per frame.
+
 ### HEVC
 
 Firefox's WebCodecs has no HEVC; its `<video>` plays it through the OS. Shipping a software HEVC decoder would carry HEVC's patent licensing, so the engine decodes it through the media element instead (`infrastructure/browser/media-element-video-decoder.ts`), as a mediabunny decoder on the main thread:

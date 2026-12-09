@@ -16,6 +16,7 @@ npx vp test run   # jsdom; uses the engine's test setup
 - `src/editor.ts` — `Editor` and `createEditor`: projects (`createProject`, `loadDocument`, `toDocument`), the timeline (`apply`, undo, redo), playback, `renderFrame` and `export`, events, `dispose`.
 - `src/extensions.ts` — `Extension`, `ExtensionHost` (transactional install over the engine's registries), `requirementsOf`.
 - `src/media.ts` — `MediaApi`, `MediaProvider`, `MediaSourcePolicy`.
+- `src/gpu.ts` — `GpuApi`: the GPU's status, selection policy (`GpuOptions`) and reset, and the `gpu`, `gpuDevice` and `gpuChoice` events.
 - `src/network.ts` — `NetworkApi`: the host's priority rules over the engine's network scheduler, removed on `dispose()`.
 - `src/errors.ts` — `EditorError` and its stable codes. `SchemaError` (from the engine) covers documents.
 - `src/index.ts` — the public API. Anything not exported from it is internal.
