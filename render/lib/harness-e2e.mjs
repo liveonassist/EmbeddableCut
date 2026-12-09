@@ -160,74 +160,21 @@ async function probe(filePath) {
   return JSON.parse(stdout).streams
 }
 
-/** Mean SSIM of a render against the first frames of its source. */
+/**
+ * SSIM of a render against the first frames of its source: the mean, and each
+ * frame's. Frames pair by index: WebM rounds timestamps to milliseconds, so
+ * pairing by time scores every third frame against its neighbor.
+ */
 async function ssimAgainst(render, source) {
-  const { stderr } = await execFileAsync('ffmpeg', [
-    ...['-v', 'info', '-i', render, '-i', source, '-lavfi'],
-    `[1:v]trim=end_frame=${FRAMES},setpts=PTS-STARTPTS,format=yuv420p[s];[0:v]format=yuv420p,setpts=PTS-STARTPTS[r];[r][s]ssim`,
-    ...['-f', 'null', '-'],
-  ])
-  return Number(/All:([\d.]+)/.exec(stderr)?.[1] ?? 0)
-}
-
-async function runShiftedSsim(render, source, { renderStart = 0, sourceStart = 0 }) {
-  const end = FRAMES - Math.max(renderStart, sourceStart)
-  const { stderr } = await execFileAsync('ffmpeg', [
-    ...['-v', 'info', '-i', render, '-i', source, '-lavfi'],
-    `[1:v]trim=start_frame=${sourceStart}:end_frame=${sourceStart + end},setpts=PTS-STARTPTS,format=yuv420p[s];[0:v]trim=start_frame=${renderStart}:end_frame=${renderStart + end},setpts=PTS-STARTPTS,format=yuv420p[r];[r][s]ssim`,
-    ...['-f', 'null', '-'],
-  ])
-  return Number(/All:([\d.]+)/.exec(stderr)?.[1] ?? 0)
-}
-
-async function ssimDiagnostics(render, source) {
+  const byIndex = `settb=1/${FPS},setpts=N,format=yuv420p`
   const { stdout, stderr } = await execFileAsync('ffmpeg', [
     ...['-v', 'info', '-i', render, '-i', source, '-lavfi'],
-    `[1:v]trim=end_frame=${FRAMES},setpts=PTS-STARTPTS,format=yuv420p[s];[0:v]format=yuv420p,setpts=PTS-STARTPTS[r];[r][s]ssim=stats_file=-`,
+    `[1:v]trim=end_frame=${FRAMES},${byIndex}[s];[0:v]${byIndex}[r];[r][s]ssim=stats_file=-`,
     ...['-f', 'null', '-'],
   ])
-  const summary = /SSIM Y:([\d.]+)[^U]*U:([\d.]+)[^V]*V:([\d.]+)[^A]*All:([\d.]+)/.exec(stderr)
-  const frames = stdout
-    .split(/\r?\n/)
-    .map((line) => /^n:(\d+)\s+Y:([\d.]+)\s+U:([\d.]+)\s+V:([\d.]+)\s+All:([\d.]+)/.exec(line))
-    .filter(Boolean)
-    .map((m) => ({
-      frame: Number(m[1]),
-      y: Number(m[2]),
-      u: Number(m[3]),
-      v: Number(m[4]),
-      all: Number(m[5]),
-    }))
-  const sorted = [...frames].sort((a, b) => a.all - b.all)
-  const mid = Math.floor(sorted.length / 2)
-  const median =
-    sorted.length === 0
-      ? 0
-      : sorted.length % 2 === 1
-        ? sorted[mid].all
-        : (sorted[mid - 1].all + sorted[mid].all) / 2
-  const [shiftPlus1, shiftMinus1] = await Promise.all([
-    runShiftedSsim(render, source, { renderStart: 0, sourceStart: 1 }),
-    runShiftedSsim(render, source, { renderStart: 1, sourceStart: 0 }),
-  ])
   return {
-    channels: summary
-      ? {
-          y: Number(summary[1]),
-          u: Number(summary[2]),
-          v: Number(summary[3]),
-          all: Number(summary[4]),
-        }
-      : null,
-    perFrame: {
-      count: frames.length,
-      min: sorted[0]?.all ?? 0,
-      median,
-      max: sorted.at(-1)?.all ?? 0,
-      worst5: sorted.slice(0, 5),
-    },
-    shiftPlus1Source: shiftPlus1,
-    shiftMinus1Render: shiftMinus1,
+    mean: Number(/All:([\d.]+)/.exec(stderr)?.[1] ?? 0),
+    frames: [...stdout.matchAll(/^n:\d+ .*All:([\d.]+)/gm)].map((match) => Number(match[1])),
   }
 }
 
@@ -516,13 +463,16 @@ async function run({ label, launch, ignoredErrors }) {
       }
       let detail = ''
       if (testCase.source) {
-        const ssim = await ssimAgainst(output, testCase.source)
-        if (ssim <= 0.93) {
-          const diagnostics = await ssimDiagnostics(output, testCase.source)
-          console.error(`  ! ${testCase.name} SSIM diagnostics:`, JSON.stringify(diagnostics))
-        }
-        assert.ok(ssim > 0.93, `${testCase.name}: SSIM against the source is ${ssim}`)
-        detail = `, SSIM ${ssim.toFixed(3)}`
+        const { mean, frames } = await ssimAgainst(output, testCase.source)
+        const worst = Math.min(...frames)
+        // Every frame, since one wrong picture barely moves the mean. The floor is
+        // above what a neighboring frame scores (0.93) and below what the softest
+        // encoder here does (0.96, WebKit's VP9 on macOS).
+        assert.ok(
+          worst > 0.945,
+          `${testCase.name}: SSIM against the source, by frame: ${frames.join(' ')}`,
+        )
+        detail = `, SSIM ${mean.toFixed(3)}, worst frame ${worst.toFixed(3)}`
       }
       console.log(`  ✓ ${testCase.name} (${Date.now() - started} ms${detail})`)
     }
