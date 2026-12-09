@@ -207,6 +207,11 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
       )
     }
 
+    // Decoded channels are copied into buffers reused across samples, grown as
+    // needed: a fresh array per channel per sample was ~340k for an hour of stereo.
+    const channelData: Float32Array[] = []
+    let lastProgress = 20
+
     // Process samples
     for await (const sample of sink.samples(decodeStartTime + origin, decodeEndTime + origin)) {
       try {
@@ -235,11 +240,13 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
           ? (sampleData.timestamp as number) - origin
           : processedEndTimeSec
         const channelsToCopy = stereo ? Math.min(2, channelCount) : channelCount
-        const channelData: Float32Array[] = []
         for (let c = 0; c < channelsToCopy; c++) {
-          const ch = new Float32Array(frameCount)
+          let ch = channelData[c]
+          if (!ch || ch.length < frameCount) {
+            ch = new Float32Array(frameCount)
+            channelData[c] = ch
+          }
           sample.copyTo(ch, { planeIndex: c, format: 'f32-planar' })
-          channelData.push(ch)
         }
 
         for (let i = 0; i < frameCount; i++) {
@@ -303,7 +310,12 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
               ((processedEndTimeSec - decodeStartTime) / Math.max(decodeDuration, 0.001)) * 60,
             ),
           )
-        self.postMessage({ type: 'progress', requestId, progress } as WaveformProgressResponse)
+        // Only when it moves: every sample (an AAC packet is 21 ms) woke the
+        // main thread, ~170k times for an hour, for 61 distinct values.
+        if (progress !== lastProgress) {
+          lastProgress = progress
+          self.postMessage({ type: 'progress', requestId, progress } as WaveformProgressResponse)
+        }
       } finally {
         // Always close the sample to prevent resource leaks
         sample.close()
