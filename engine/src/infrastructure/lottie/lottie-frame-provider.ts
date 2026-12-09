@@ -12,7 +12,7 @@
  *
  * Preview uses {@link LottieRenderer} directly against a visible canvas.
  */
-import { DotLottie } from '@lottiefiles/dotlottie-web'
+import type { DotLottie } from '@lottiefiles/dotlottie-web'
 import { isLiveObjectUrl } from '@/infrastructure/browser/object-url-registry'
 import type { LottieSlotValue } from './lottie-slots'
 // Bundle the WASM alongside the app so it resolves without the default CDN.
@@ -25,13 +25,25 @@ import { createLogger } from '@/shared/logging/logger'
 
 const log = createLogger('lottie-provider')
 
-let wasmConfigured = false
+let dotLottieClass: Promise<typeof DotLottie> | null = null
 
-/** Point dotlottie at the bundled WASM (idempotent). Call before any DotLottie. */
-function ensureLottieWasm(): void {
-  if (wasmConfigured) return
-  DotLottie.setWasmUrl(wasmUrl)
-  wasmConfigured = true
+/**
+ * dotlottie-web, pointed at the bundled WASM. Imported on the first Lottie
+ * rendered: the editor and its renderer import this module, and most projects
+ * have no Lottie to spend its 330 KB on.
+ */
+function loadDotLottie(): Promise<typeof DotLottie> {
+  if (!dotLottieClass) {
+    dotLottieClass = import('@lottiefiles/dotlottie-web').then(({ DotLottie }) => {
+      DotLottie.setWasmUrl(wasmUrl)
+      return DotLottie
+    })
+    // A failed fetch is retried by the next renderer.
+    dotLottieClass.catch(() => {
+      dotLottieClass = null
+    })
+  }
+  return dotLottieClass
 }
 
 /**
@@ -124,45 +136,56 @@ export function mapTimelineFrameToLottieFrame({
   return Math.max(segStart, Math.min(frame, segEnd))
 }
 
+interface LottieRendererConfig {
+  canvas: HTMLCanvasElement | OffscreenCanvas
+  /** Blob/URL to the animation file. */
+  src?: string
+  /** Raw animation JSON string. */
+  data?: string
+  /**
+   * dotLottie theme rule JSON (`{ rules: [...] }`) applied via `setThemeData`
+   * once the animation loads — recolors/retexts the animation's slots.
+   */
+  themeData?: string
+  /**
+   * Scalar/vector slot overrides applied natively (`setScalarSlot` /
+   * `setVectorSlot`) once the animation loads, after the theme so an explicit
+   * override wins. Keyed by slot id.
+   */
+  slots?: Record<string, LottieSlotValue>
+  /**
+   * Track the canvas's display size and re-render crisply on resize. Enable
+   * for a visible preview canvas; leave off (default) for a fixed-size
+   * OffscreenCanvas (export), which has no client size to observe.
+   */
+  autoResize?: boolean
+}
+
 /**
  * A single Lottie animation bound to a canvas, seekable frame-by-frame.
  * Rendering is synchronous once {@link ready} resolves.
  */
 export class LottieRenderer {
-  private readonly dotLottie: DotLottie
+  private dotLottie: DotLottie | null = null
   private readonly _canvas: HTMLCanvasElement | OffscreenCanvas
   private _ready: Promise<void>
   private _loaded = false
   private _destroyed = false
 
-  constructor(config: {
-    canvas: HTMLCanvasElement | OffscreenCanvas
-    /** Blob/URL to the animation file. */
-    src?: string
-    /** Raw animation JSON string. */
-    data?: string
-    /**
-     * dotLottie theme rule JSON (`{ rules: [...] }`) applied via `setThemeData`
-     * once the animation loads — recolors/retexts the animation's slots.
-     */
-    themeData?: string
-    /**
-     * Scalar/vector slot overrides applied natively (`setScalarSlot` /
-     * `setVectorSlot`) once the animation loads, after the theme so an explicit
-     * override wins. Keyed by slot id.
-     */
-    slots?: Record<string, LottieSlotValue>
-    /**
-     * Track the canvas's display size and re-render crisply on resize. Enable
-     * for a visible preview canvas; leave off (default) for a fixed-size
-     * OffscreenCanvas (export), which has no client size to observe.
-     */
-    autoResize?: boolean
-  }) {
-    ensureLottieWasm()
+  constructor(config: LottieRendererConfig) {
     this._canvas = config.canvas
+    this._ready = loadDotLottie().then(
+      (DotLottieClass) => (this._destroyed ? undefined : this.load(DotLottieClass, config)),
+      (error: unknown) => {
+        // Resolve so callers don't hang; renders no-op.
+        log.warn('lottie runtime failed to load', error)
+      },
+    )
+  }
+
+  private load(DotLottieClass: typeof DotLottie, config: LottieRendererConfig): Promise<void> {
     const autoResize = config.autoResize ?? false
-    this.dotLottie = new DotLottie({
+    const dotLottie = new DotLottieClass({
       canvas: config.canvas,
       src: config.src,
       data: config.data,
@@ -176,29 +199,30 @@ export class LottieRenderer {
         freezeOnOffscreen: false,
       },
     })
+    this.dotLottie = dotLottie
 
-    this._ready = new Promise<void>((resolve) => {
+    return new Promise<void>((resolve) => {
       const onLoad = () => {
         this._loaded = true
         // Apply the theme + slot overrides to the loaded animation before the
         // first render; the external setFrame that follows draws them.
         if (config.themeData) {
           try {
-            this.dotLottie.setThemeData(config.themeData)
+            dotLottie.setThemeData(config.themeData)
           } catch {
             // ignore a malformed/unsupported theme — render stays as-authored
           }
         }
-        this.applySlots(config.slots)
+        this.applySlots(dotLottie, config.slots)
         resolve()
       }
       // Guard against a load that already completed synchronously.
-      if (this.dotLottie.isLoaded) {
+      if (dotLottie.isLoaded) {
         onLoad()
         return
       }
-      this.dotLottie.addEventListener('load', onLoad)
-      this.dotLottie.addEventListener('loadError', () => {
+      dotLottie.addEventListener('load', onLoad)
+      dotLottie.addEventListener('loadError', () => {
         log.warn('lottie load failed', { src: config.src })
         resolve() // resolve so callers don't hang; renders no-op
       })
@@ -218,12 +242,12 @@ export class LottieRenderer {
   }
 
   get totalFrames(): number {
-    return this.dotLottie.totalFrames || 1
+    return this.dotLottie?.totalFrames || 1
   }
 
   /** Seconds for one full playthrough at native speed. */
   get duration(): number {
-    return this.dotLottie.duration || this.totalFrames / 30
+    return this.dotLottie?.duration || this.totalFrames / 30
   }
 
   get frameRate(): number {
@@ -235,17 +259,20 @@ export class LottieRenderer {
    * Apply scalar/vector slot overrides via dotlottie's native setters, routing
    * each by the slot's declared type. Unknown ids / type mismatches are ignored.
    */
-  private applySlots(slots: Record<string, LottieSlotValue> | undefined): void {
+  private applySlots(
+    dotLottie: DotLottie,
+    slots: Record<string, LottieSlotValue> | undefined,
+  ): void {
     if (!slots) return
     for (const [id, value] of Object.entries(slots)) {
       try {
         // `getSlotType` reports position slots as 'vector'; `setVectorSlot`
         // handles both.
-        const type = this.dotLottie.getSlotType(id)
+        const type = dotLottie.getSlotType(id)
         if (type === 'scalar' && typeof value === 'number') {
-          this.dotLottie.setScalarSlot(id, value)
+          dotLottie.setScalarSlot(id, value)
         } else if (type === 'vector' && Array.isArray(value)) {
-          this.dotLottie.setVectorSlot(id, value)
+          dotLottie.setVectorSlot(id, value)
         }
       } catch {
         // ignore a single bad slot — the rest still apply
@@ -256,14 +283,14 @@ export class LottieRenderer {
   /** Render a specific Lottie frame synchronously into the bound canvas. */
   renderFrame(lottieFrame: number): void {
     if (this._destroyed || !this._loaded) return
-    this.dotLottie.setFrame(lottieFrame)
+    this.dotLottie?.setFrame(lottieFrame)
   }
 
   destroy(): void {
     if (this._destroyed) return
     this._destroyed = true
     try {
-      this.dotLottie.destroy()
+      this.dotLottie?.destroy()
     } catch {
       // ignore teardown races
     }
