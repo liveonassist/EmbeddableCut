@@ -75,6 +75,14 @@ import type { GpuEffectsPolicy } from '@embeddablecut/engine/headless/gpu-effect
 import { abortableStep, throwIfRenderAborted } from '@embeddablecut/engine/headless/render-abort'
 import { readBundle, writeBundle } from './bundle'
 import { NetworkApi, type NetworkOptions } from './network'
+import {
+  GpuApi,
+  assertGpuSelection,
+  type GpuAdapterOption,
+  type GpuDeviceChange,
+  type GpuOptions,
+  type GpuStatus,
+} from './gpu'
 import { EditorError } from './errors'
 import { Emitter } from './events'
 import { ExtensionHost, requirementsOf, type Extension } from './extensions'
@@ -153,6 +161,8 @@ export interface EditorOptions {
   guards?: EditGuards
   /** How reads of URL media share the network; see {@link NetworkApi}. */
   network?: NetworkOptions
+  /** Which GPU the editor renders on, and whether to advise the user about it; see {@link GpuApi}. */
+  gpu?: GpuOptions
 }
 
 /** A wire edit operation: `op` names a built-in or extension op, the rest are its fields. */
@@ -265,6 +275,18 @@ export interface EditorEvents extends Record<string, unknown> {
   playback: { frame: number; playing: boolean }
   /** Overall system health, domain status, or active issues changed. */
   health: SystemHealthSnapshot
+  /** The GPU's status changed: its adapter, path, selection, losses, decoders or uploads. */
+  gpu: GpuStatus
+  /**
+   * The GPU device went (`lost` by the browser, or `released` for a reset or
+   * a move to another GPU), or a new one is `ready`.
+   */
+  gpuDevice: GpuDeviceChange
+  /**
+   * The browser offers two GPUs and the selection is `ask`. The editor UI asks
+   * the user itself; a host without it asks, then calls `editor.gpu.choose`.
+   */
+  gpuChoice: GpuAdapterOption[]
   /** A notice for the user, which a host without the editor UI shows itself. */
   notification: EngineNotification
 }
@@ -291,6 +313,7 @@ export class Editor {
   readonly extensions = new ExtensionHost()
   readonly media: MediaApi
   readonly network: NetworkApi
+  readonly gpu: GpuApi
 
   private readonly events = new Emitter<EditorEvents>()
   private readonly teardown: Array<() => void> = []
@@ -325,6 +348,15 @@ export class Editor {
     )
     this.network = new NetworkApi(options.network)
     this.teardown.push(() => this.network.dispose())
+    this.gpu = new GpuApi(options.gpu)
+    this.teardown.push(
+      this.gpu.watch({
+        status: (status) => this.events.emit('gpu', status),
+        device: (change) => this.events.emit('gpuDevice', change),
+        choice: (offered) => this.events.emit('gpuChoice', offered),
+      }),
+      () => this.gpu.dispose(),
+    )
     setMediaAcceptPolicy(options.media?.accept ?? null)
     this.teardown.push(() => {
       setMediaAcceptPolicy(null)
@@ -1080,6 +1112,8 @@ export async function createEditor(options: EditorOptions = {}): Promise<Editor>
       'An editor is already live in this page. Dispose it first, or mount editors in iframes to run several.',
     )
   }
+  // Refused before the editor installs anything engine-wide.
+  if (options.gpu?.selection !== undefined) assertGpuSelection(options.gpu.selection)
   const editor = new Editor(options)
   activeEditor = editor
   try {

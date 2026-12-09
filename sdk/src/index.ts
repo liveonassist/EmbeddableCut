@@ -57,6 +57,27 @@ export {
   type UrlMedia,
 } from './media'
 export {
+  GpuApi,
+  type GpuAdapterOption,
+  type GpuAdapterSummary,
+  type GpuChooser,
+  type GpuDecodeTelemetry,
+  type GpuDeviceChange,
+  type GpuDeviceGoneCause,
+  type GpuErrorEvent,
+  type GpuFallbackReason,
+  type GpuFrameUploadPath,
+  type GpuLimitsSummary,
+  type GpuOptions,
+  type GpuPath,
+  type GpuPowerPreference,
+  type GpuPreference,
+  type GpuRecoveryState,
+  type GpuSelection,
+  type GpuSelectionState,
+  type GpuStatus,
+} from './gpu'
+export {
   NetworkApi,
   type NetworkOptions,
   type NetworkPriority,

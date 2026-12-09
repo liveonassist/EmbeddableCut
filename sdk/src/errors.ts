@@ -32,6 +32,8 @@ export type EditorErrorCode =
   | 'SETTING_INVALID'
   /** A network rule names a priority or purpose the editor doesn't know. */
   | 'NETWORK_RULE_INVALID'
+  /** A GPU selection or choice the editor doesn't know, or one the selection doesn't allow. */
+  | 'GPU_SELECTION_INVALID'
   /** The file isn't a project bundle or document, or is damaged. */
   | 'BUNDLE_INVALID'
 

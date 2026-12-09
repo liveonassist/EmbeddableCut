@@ -578,6 +578,27 @@
       ]
     },
     {
+      "path": "sdk/src/gpu.ts",
+      "reason": "Public SDK API: hosts call it; nothing inside the repository has to.",
+      "members": [
+        {
+          "parentName": "GpuApi",
+          "memberName": "options",
+          "kind": "class_method"
+        },
+        {
+          "parentName": "GpuApi",
+          "memberName": "ask",
+          "kind": "class_method"
+        },
+        {
+          "parentName": "GpuApi",
+          "memberName": "reset",
+          "kind": "class_method"
+        }
+      ]
+    },
+    {
       "path": "sdk/src/network.ts",
       "reason": "Public SDK API: hosts call it; nothing inside the repository has to.",
       "members": [
