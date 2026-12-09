@@ -58,7 +58,7 @@ Every message carries `"protocol": "embeddablecut.bridge"` and `"version": 1`.
 | `playback.state` | — | `frame`, `playing` |
 | `media.list` | — | asset records |
 | `media.addUrl` | `url`, `fileName?`, `mimeType?`, `key?`, `expiresAt?`, `fetchable?` | the new asset record |
-| `render.frame` | `frame?`, `atSeconds?`, `width?`, `height?`, `format?`, `quality?` | a binary result |
+| `render.frame` | `frame?`, `atSeconds?`, `width?`, `height?`, `format?`, `quality?`, `gpuEffects?` (as `render.export`) | a binary result |
 | `render.export` | `settings?`, `inFrame?`, `outFrame?`, `gpuEffects?`: `"require"` (the default) or `"skip-if-unavailable"` ([`sdk/README.md`](../sdk/README.md#exporting)) | a binary result with `durationSeconds`, `settings`, `warnings` |
 | `settings.setPolicy` | `policy`: `{ "values"?, "locked"?, "hidden"? }` (setting keys), or `null` | `null` |
 | `ui.setTheme` | `theme`: `"dark"`, `"light"`, `"system"`, or `{ "mode", "tokens" }` | `null` |

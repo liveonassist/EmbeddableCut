@@ -10,143 +10,164 @@
  * not when the SDK's does.
  */
 
-import type { PlatformSupport } from '@embeddablecut/engine/infrastructure/browser/platform-support'
-import type { GpuEffectsPolicy } from '@embeddablecut/engine/headless/gpu-effects-policy'
-import type { WorkspaceKind } from '../editor'
+import type { PlatformSupport } from "@embeddablecut/engine/infrastructure/browser/platform-support";
+import type { GpuEffectsPolicy } from "@embeddablecut/engine/headless/gpu-effects-policy";
+import type { WorkspaceKind } from "../editor";
 
-export const BRIDGE_PROTOCOL = 'embeddablecut.bridge'
-export const BRIDGE_VERSION = 1
+export const BRIDGE_PROTOCOL = "embeddablecut.bridge";
+export const BRIDGE_VERSION = 1;
 
 /** Every method a host can call, and what it takes and returns. */
 export interface BridgeMethods {
   /** Versions and capabilities, so a host can check what it's talking to. */
-  'editor.describe': {
-    params: undefined
+  "editor.describe": {
+    params: undefined;
     result: {
-      sdkVersion: string
-      bridgeVersion: number
-      schemaVersions: Record<string, unknown>
-      operations: string[]
+      sdkVersion: string;
+      bridgeVersion: number;
+      schemaVersions: Record<string, unknown>;
+      operations: string[];
       /** What the editor's browser supports (`getPlatformSupport`). */
-      platform: PlatformSupport
-      workspace: WorkspaceKind
-    }
-  }
+      platform: PlatformSupport;
+      workspace: WorkspaceKind;
+    };
+  };
   /** `Editor.storagePersisted`. */
-  'editor.storagePersisted': { params: undefined; result: boolean | null }
+  "editor.storagePersisted": { params: undefined; result: boolean | null };
   /** `Editor.requestPersistentStorage`: Firefox asks the user, so call it from a gesture. */
-  'editor.requestPersistentStorage': { params: undefined; result: boolean }
-  'project.create': {
+  "editor.requestPersistentStorage": { params: undefined; result: boolean };
+  "project.create": {
     params: {
-      name: string
-      width?: number
-      height?: number
-      fps?: number
-      backgroundColor?: string
-    }
-    result: ProjectSummary
-  }
+      name: string;
+      width?: number;
+      height?: number;
+      fps?: number;
+      backgroundColor?: string;
+    };
+    result: ProjectSummary;
+  };
   /** A project document, as JSON. */
-  'project.load': {
-    params: { document: unknown }
-    result: { project: ProjectSummary; migrated: boolean; warnings: unknown[] }
-  }
-  'project.open': { params: { projectId: string; allowUpgrade?: boolean }; result: ProjectSummary }
-  'project.toDocument': { params: undefined; result: unknown }
+  "project.load": {
+    params: { document: unknown };
+    result: { project: ProjectSummary; migrated: boolean; warnings: unknown[] };
+  };
+  "project.open": {
+    params: { projectId: string; allowUpgrade?: boolean };
+    result: ProjectSummary;
+  };
+  "project.toDocument": { params: undefined; result: unknown };
   /** `Editor.updateProject`: the project's name, canvas, frame rate and background. */
-  'project.update': {
+  "project.update": {
     params: {
-      name?: string
-      width?: number
-      height?: number
-      fps?: number
-      backgroundColor?: string
-      framing?: 'fit' | 'fill' | 'keep'
-    }
-    result: ProjectSummary
-  }
+      name?: string;
+      width?: number;
+      height?: number;
+      fps?: number;
+      backgroundColor?: string;
+      framing?: "fit" | "fill" | "keep";
+    };
+    result: ProjectSummary;
+  };
   /** The project and its local media as one file (`Editor.toBundle`). */
-  'project.toBundle': { params: undefined; result: BinaryResult }
-  'project.isDirty': { params: undefined; result: boolean }
-  'project.markSaved': { params: undefined; result: null }
-  'timeline.zoomToFit': { params: undefined; result: null }
-  'project.save': { params: undefined; result: null }
-  'project.close': { params: undefined; result: null }
-  'timeline.apply': {
-    params: { operations: Array<Record<string, unknown> & { op: string }> }
-    result: Array<{ op: string; callerId?: string; detail?: unknown }>
-  }
-  'timeline.undo': { params: undefined; result: null }
-  'timeline.redo': { params: undefined; result: null }
-  'timeline.get': { params: undefined; result: unknown }
-  'playback.play': { params: undefined; result: null }
-  'playback.pause': { params: undefined; result: null }
-  'playback.seek': { params: { frame: number }; result: null }
-  'playback.state': { params: undefined; result: { frame: number; playing: boolean } }
-  'media.list': { params: undefined; result: unknown[] }
-  'media.addUrl': {
+  "project.toBundle": { params: undefined; result: BinaryResult };
+  "project.isDirty": { params: undefined; result: boolean };
+  "project.markSaved": { params: undefined; result: null };
+  "timeline.zoomToFit": { params: undefined; result: null };
+  "project.save": { params: undefined; result: null };
+  "project.close": { params: undefined; result: null };
+  "timeline.apply": {
+    params: { operations: Array<Record<string, unknown> & { op: string }> };
+    result: Array<{ op: string; callerId?: string; detail?: unknown }>;
+  };
+  "timeline.undo": { params: undefined; result: null };
+  "timeline.redo": { params: undefined; result: null };
+  "timeline.get": { params: undefined; result: unknown };
+  "playback.play": { params: undefined; result: null };
+  "playback.pause": { params: undefined; result: null };
+  "playback.seek": { params: { frame: number }; result: null };
+  "playback.state": {
+    params: undefined;
+    result: { frame: number; playing: boolean };
+  };
+  "media.list": { params: undefined; result: unknown[] };
+  "media.addUrl": {
     params: {
-      url: string
-      fileName?: string
-      mimeType?: string
-      key?: string
-      expiresAt?: number
-      fetchable?: boolean
-    }
-    result: unknown
-  }
-  'render.frame': {
+      url: string;
+      fileName?: string;
+      mimeType?: string;
+      key?: string;
+      expiresAt?: number;
+      fetchable?: boolean;
+    };
+    result: unknown;
+  };
+  "render.frame": {
     params: {
-      frame?: number
-      atSeconds?: number
-      width?: number
-      height?: number
-      format?: string
-      quality?: number
-    }
-    result: BinaryResult
-  }
-  'render.export': {
+      frame?: number;
+      atSeconds?: number;
+      width?: number;
+      height?: number;
+      format?: string;
+      quality?: number;
+      gpuEffects?: GpuEffectsPolicy;
+    };
+    result: BinaryResult;
+  };
+  "render.export": {
     params: {
-      settings?: Record<string, unknown>
-      inFrame?: number
-      outFrame?: number
-      gpuEffects?: GpuEffectsPolicy
-    }
-    result: BinaryResult & { durationSeconds: number; settings: unknown; warnings: unknown[] }
-  }
+      settings?: Record<string, unknown>;
+      inFrame?: number;
+      outFrame?: number;
+      gpuEffects?: GpuEffectsPolicy;
+    };
+    result: BinaryResult & {
+      durationSeconds: number;
+      settings: unknown;
+      warnings: unknown[];
+    };
+  };
   /** Replaces the editor's settings policy (`EditorOptions.settings`); `null` removes it. */
-  'settings.setPolicy': {
+  "settings.setPolicy": {
     params: {
-      policy: { values?: Record<string, unknown>; locked?: string[]; hidden?: string[] } | null
-    }
-    result: null
-  }
+      policy: {
+        values?: Record<string, unknown>;
+        locked?: string[];
+        hidden?: string[];
+      } | null;
+    };
+    result: null;
+  };
   /** Editor UI only: switch the theme by preset name, or override tokens. */
-  'ui.setTheme': { params: { theme: string | Record<string, string> }; result: null }
+  "ui.setTheme": {
+    params: { theme: string | Record<string, string> };
+    result: null;
+  };
   /** Editor UI only: hide (`false`) or lock (`'locked'`) built-in features by id; replaces the last set. */
-  'ui.setFeatures': { params: { features: Record<string, boolean | 'locked'> }; result: null }
+  "ui.setFeatures": {
+    params: { features: Record<string, boolean | "locked"> };
+    result: null;
+  };
   /**
    * Editor UI only: the actions the host takes over, replacing the last set.
    * Each then reaches the host as an `action` event, and waits for its
    * `ui.completeAction`.
    */
-  'ui.setActions': { params: { actions: BridgeActions }; result: null }
+  "ui.setActions": { params: { actions: BridgeActions }; result: null };
   /**
    * Editor UI only: opens the media sidebar on a tab, a built-in one's id or a
    * contributed panel's; `false` when no tab the user could open has that id.
    */
-  'ui.openPanel': { params: { id: string }; result: boolean }
+  "ui.openPanel": { params: { id: string }; result: boolean };
   /** Runs the editor's own behavior for a waiting action, as `runDefault()` does in the page. */
-  'ui.runDefaultAction': { params: { id: number }; result: null }
+  "ui.runDefaultAction": { params: { id: number }; result: null };
   /** Ends a waiting action; an `error` is shown to the user as its failure. */
-  'ui.completeAction': { params: { id: number; error?: string }; result: null }
+  "ui.completeAction": { params: { id: number; error?: string }; result: null };
 }
 
 /** What the host calls an action where the editor offers it: a label, and a Lucide `icon` name. */
 export interface BridgeActionLabel {
-  label?: string
-  icon?: string
+  label?: string;
+  icon?: string;
 }
 
 /**
@@ -154,38 +175,38 @@ export interface BridgeActionLabel {
  * `true`, or what to call it.
  */
 export interface BridgeActions {
-  save?: boolean | BridgeActionLabel
+  save?: boolean | BridgeActionLabel;
   /** Offered beside Save only when taken, so it needs a `label`. */
-  saveAs?: BridgeActionLabel & { label: string }
-  exportVideo?: boolean | BridgeActionLabel
-  exportBundle?: boolean | BridgeActionLabel
+  saveAs?: BridgeActionLabel & { label: string };
+  exportVideo?: boolean | BridgeActionLabel;
+  exportBundle?: boolean | BridgeActionLabel;
   /** The export dialog's Download. */
-  deliver?: boolean | BridgeActionLabel
-  help?: boolean | BridgeActionLabel
+  deliver?: boolean | BridgeActionLabel;
+  help?: boolean | BridgeActionLabel;
 }
 
-export type BridgeActionName = keyof BridgeActions
+export type BridgeActionName = keyof BridgeActions;
 
 /** The payload of an `action` event. */
 export interface BridgeActionEvent {
   /** Names the action in `ui.runDefaultAction` and `ui.completeAction`. */
-  id: number
-  action: BridgeActionName
+  id: number;
+  action: BridgeActionName;
   /** `save`'s: `user`, `auto`, `leave` or `export`. */
-  trigger?: string
+  trigger?: string;
   /** `deliver`'s: the rendered file. */
-  file?: BinaryResult & { subtitles?: { fileName: string; content: string } }
+  file?: BinaryResult & { subtitles?: { fileName: string; content: string } };
 }
 
-export type BridgeMethod = keyof BridgeMethods
+export type BridgeMethod = keyof BridgeMethods;
 
 export interface ProjectSummary {
-  id: string
-  name: string
-  width: number
-  height: number
-  fps: number
-  backgroundColor: string
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  fps: number;
+  backgroundColor: string;
 }
 
 /**
@@ -195,15 +216,15 @@ export interface ProjectSummary {
  * says so.
  */
 export interface BinaryResult {
-  mimeType: string
-  fileName?: string
+  mimeType: string;
+  fileName?: string;
   /** Absent when the bytes went another way (`ref`). */
-  data?: Blob | string
-  encoding?: 'base64'
+  data?: Blob | string;
+  encoding?: "base64";
   /** Names bytes the transport delivered itself (`BridgeTransport.sendBinary`). */
-  ref?: string
+  ref?: string;
   /** Their size in bytes, given with `ref`. */
-  size?: number
+  size?: number;
 }
 
 /**
@@ -211,78 +232,78 @@ export interface BinaryResult {
  * calls, and `action` for an action the host took over.
  */
 export type BridgeEvent =
-  | 'ready'
-  | 'project'
-  | 'projectChange'
-  | 'change'
-  | 'dirty'
-  | 'playback'
-  | 'notification'
-  | 'action'
+  | "ready"
+  | "project"
+  | "projectChange"
+  | "change"
+  | "dirty"
+  | "playback"
+  | "notification"
+  | "action";
 
 interface Envelope {
-  protocol: typeof BRIDGE_PROTOCOL
-  version: number
+  protocol: typeof BRIDGE_PROTOCOL;
+  version: number;
 }
 
 export interface BridgeRequest extends Envelope {
-  id: number
-  method: BridgeMethod
-  params?: unknown
+  id: number;
+  method: BridgeMethod;
+  params?: unknown;
 }
 
 export type BridgeResponse = Envelope & { id: number } & (
     | { ok: true; result: unknown }
     | { ok: false; error: { code: string; message: string; details?: unknown } }
-  )
+  );
 
 export interface BridgeEventMessage extends Envelope {
-  event: BridgeEvent
-  payload?: unknown
+  event: BridgeEvent;
+  payload?: unknown;
 }
 
-export type BridgeMessage = BridgeRequest | BridgeResponse | BridgeEventMessage
+export type BridgeMessage = BridgeRequest | BridgeResponse | BridgeEventMessage;
 
 /** Sends and receives bridge messages; a port carries objects, a string channel JSON. */
 export interface BridgeTransport {
   /** Whether `data` in binary results must be base64 (true for string channels). */
-  readonly textOnly: boolean
+  readonly textOnly: boolean;
   /**
    * Hands bytes to the host some other way than in the message, and returns
    * what the result carries instead of `data`. A native shell's string channel
    * can't take a video as base64: its page sends the bytes to the shell's
    * loopback server, and the result names the upload (`ref`).
    */
-  sendBinary?(blob: Blob, fileName?: string): Promise<BinaryResult>
-  send(message: BridgeMessage, transfer?: Transferable[]): void
-  onMessage(listener: (message: BridgeMessage) => void): () => void
-  close?(): void
+  sendBinary?(blob: Blob, fileName?: string): Promise<BinaryResult>;
+  send(message: BridgeMessage, transfer?: Transferable[]): void;
+  onMessage(listener: (message: BridgeMessage) => void): () => void;
+  close?(): void;
 }
 
 export function isBridgeMessage(value: unknown): value is BridgeMessage {
   return (
-    typeof value === 'object' &&
+    typeof value === "object" &&
     value !== null &&
     (value as Envelope).protocol === BRIDGE_PROTOCOL &&
-    typeof (value as Envelope).version === 'number'
-  )
+    typeof (value as Envelope).version === "number"
+  );
 }
 
 /** A transport over a `MessagePort`: structured clone, transferable buffers. */
 export function portTransport(port: MessagePort): BridgeTransport {
-  port.start()
+  port.start();
   return {
     textOnly: false,
     send: (message, transfer = []) => port.postMessage(message, transfer),
     onMessage(listener) {
       const handle = (event: MessageEvent) => {
-        if (isBridgeMessage(event.data)) listener(event.data)
-      }
-      port.addEventListener('message', handle)
-      return () => port.removeEventListener('message', handle)
+        if (isBridgeMessage(event.data)) listener(event.data);
+      };
+      port.addEventListener("message", handle);
+      return () => port.removeEventListener("message", handle);
     },
     close: () => port.close(),
-  }
+  };
 }
 
 /**
@@ -300,28 +321,28 @@ export function stringTransport(
     onMessage(listener) {
       return subscribe((json) => {
         try {
-          const message: unknown = JSON.parse(json)
-          if (isBridgeMessage(message)) listener(message)
+          const message: unknown = JSON.parse(json);
+          if (isBridgeMessage(message)) listener(message);
         } catch {
           // Not ours.
         }
-      })
+      });
     },
-  }
+  };
 }
 
 export function toBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer)
-  let binary = ''
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   }
-  return btoa(binary)
+  return btoa(binary);
 }
 
 export function fromBase64(text: string): ArrayBuffer {
-  const binary = atob(text)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return bytes.buffer
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
 }
