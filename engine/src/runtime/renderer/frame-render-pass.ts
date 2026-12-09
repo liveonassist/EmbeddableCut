@@ -617,7 +617,6 @@ export class FrameRenderPass {
         activeMasks,
         contentCanvas,
         contentCtx,
-        itemRenderContext,
         canvasPool,
         getCurrentItem,
         getEffectiveBlendMode,

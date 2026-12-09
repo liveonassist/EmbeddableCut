@@ -11,7 +11,7 @@ import { copyImageToTexture, readGpuCanvas } from '@/infrastructure/gpu-shared/g
 import { applyMasks, type MaskCanvasSettings, type PreparedMask } from './canvas-masks'
 import type { ActiveTransition } from './canvas-transitions'
 import type { CanvasPool } from './canvas-pool'
-import type { CanvasSettings, ItemRenderContext } from './canvas-item-renderer'
+import type { CanvasSettings } from './canvas-item-renderer'
 import type { GpuPipelineManager } from './gpu-pipeline-manager'
 import type { RenderedTaskResult } from './frame-mask-helpers'
 
@@ -30,7 +30,6 @@ export interface FrameCompositingDeps {
   activeMasks: PreparedMask[]
   contentCanvas: OffscreenCanvas
   contentCtx: OffscreenCanvasRenderingContext2D
-  itemRenderContext: ItemRenderContext
   canvasPool: CanvasPool
   getCurrentItem: <TItem extends TimelineItem>(item: TItem) => TItem
   getEffectiveBlendMode: (item: TimelineItem) => TimelineItem['blendMode']
@@ -564,7 +563,6 @@ export async function compositeFrameResults(deps: FrameCompositingDeps): Promise
     activeMasks,
     contentCanvas,
     contentCtx,
-    itemRenderContext,
     canvasPool,
     getCurrentItem,
     getEffectiveBlendMode,
@@ -613,7 +611,10 @@ export async function compositeFrameResults(deps: FrameCompositingDeps): Promise
       })
 
       if (compositedToGpuCanvas) {
-        await itemRenderContext.gpuPipeline?.waitForSubmittedWork()
+        // No wait for the queue: the caller's drawImage stalls for the GPU
+        // itself, and awaiting onSubmittedWorkDone stalled every frame and
+        // crossed a task boundary, where the browser may present and discard
+        // the canvas's texture before Canvas2D reads it (see FrameRenderPass.run).
         // EmbeddableCut: a read-back canvas holds its pixels once read.
         const read = readGpuCanvas(gpuCompositeOutput.canvas)
         if (read) await read
