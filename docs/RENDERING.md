@@ -10,6 +10,8 @@ An SDK export and a server render call the same functions (`renderProject` and `
 
 Without WebGPU, a render of a project with GPU effects fails rather than drop them. `renderProject` and `renderTimeline` take `gpuEffects: 'skip-if-unavailable'` to render without them instead, as the editor's preview does in such a browser, with a `WEBGPU_EFFECTS_SKIPPED` warning; the SDK's `export()` and the bridge's `render.export` pass it through. The CLI and the HTTP API don't offer it.
 
+`renderProject` and `renderTimeline` take a `signal` (an `AbortSignal`) that cancels the render: it rejects with a `DOMException` named `AbortError`, at once between the steps that prepare it (fonts, codec and GPU checks, media URLs), and before the next frame once it renders. An aborted signal starts nothing. The encoder, the decoders and the partial file are released, and the editor's own state (its compositions, media library and GPU device) is left as it was. The SDK's `export({ signal })` passes it through, and the bridge cancels a `render.export` with `request.cancel` ([`BRIDGE.md`](BRIDGE.md#cancelling-a-request)). The CLI cancels on a signal of its own ([below](#the-cli)).
+
 ## The CLI
 
 `render/render.mjs` (`embeddablecut-render`, and the container's entry point) renders one project to one file. It's a tool for a host's own service to run, the way a renderer CLI is: the service queues jobs, fetches inputs, uploads results and retries; the CLI renders. From the repo root, after `just web build`:

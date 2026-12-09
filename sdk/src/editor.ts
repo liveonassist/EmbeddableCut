@@ -72,6 +72,7 @@ import {
   type HeadlessRenderWarning,
 } from '@embeddablecut/engine/headless/main'
 import type { GpuEffectsPolicy } from '@embeddablecut/engine/headless/gpu-effects-policy'
+import { abortableStep, throwIfRenderAborted } from '@embeddablecut/engine/headless/render-abort'
 import { readBundle, writeBundle } from './bundle'
 import { NetworkApi, type NetworkOptions } from './network'
 import { EditorError } from './errors'
@@ -228,6 +229,13 @@ export interface ExportRequest {
    * preview shows it, with a `WEBGPU_EFFECTS_SKIPPED` warning.
    */
   gpuEffects?: GpuEffectsPolicy
+  /**
+   * Cancels the export, which then rejects with a `DOMException` named
+   * `AbortError`: at once while it prepares, before the next frame while it
+   * renders. An aborted signal starts nothing. A cancelled export releases its
+   * encoder, decoders and partial file, and leaves the editor as it was.
+   */
+  signal?: AbortSignal
   onProgress?: (progress: RenderProgress) => void
 }
 
@@ -898,6 +906,8 @@ export class Editor {
 
   /** Exports the loaded project in the browser, as the editor's export dialog does. */
   async export(request: ExportRequest = {}): Promise<ExportResult> {
+    const { signal } = request
+    throwIfRenderAborted(signal)
     const document = this.toDocument()
     const { width, height, fps } = document.project.metadata
     const settings: ExportSettings = {
@@ -912,11 +922,12 @@ export class Editor {
     let output: { blob: Blob; fileName: string } | null = null
     const summary = await renderProject({
       project: document.project as unknown as Project,
-      media: await this.renderSources(document),
+      media: await abortableStep(signal, () => this.renderSources(document)),
       settings,
       inPoint: request.inFrame ?? null,
       outPoint: request.outFrame ?? null,
       gpuEffects: request.gpuEffects,
+      signal,
       onProgress: request.onProgress ?? (() => {}),
       liveCompositions: true,
       deliver: (blob, fileName) => {

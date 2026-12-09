@@ -287,6 +287,103 @@ async function main() {
       delete globalThis.__embeddablecutSupportedCodecsOverride
     })
 
+    console.log('\nCancellation:')
+    const cancellation = await page.evaluate(
+      async (input) => {
+        const failureOf = async (render) => {
+          try {
+            await render()
+            return 'resolved'
+          } catch (error) {
+            return error?.name ?? String(error)
+          }
+        }
+        const exportFiles = async () => {
+          const root = await navigator.storage.getDirectory()
+          const dir = await root.getDirectoryHandle('embeddablecut-export-output', { create: true })
+          const names = []
+          for await (const name of dir.keys()) names.push(name)
+          return names.length
+        }
+        const filesBefore = await exportFiles()
+
+        let earlyProgress = 0
+        const early = await failureOf(() =>
+          window.embeddablecut.renderProject({
+            ...input,
+            signal: AbortSignal.abort(),
+            onProgress: () => earlyProgress++,
+            deliver: () => {},
+          }),
+        )
+
+        const controller = new AbortController()
+        let abortedAt = -1
+        let lastFrame = -1
+        const midRender = await failureOf(() =>
+          window.embeddablecut.renderProject({
+            ...input,
+            signal: controller.signal,
+            deliver: () => {},
+            onProgress: (progress) => {
+              if (progress.phase !== 'rendering') return
+              lastFrame = Math.max(lastFrame, progress.currentFrame ?? 0)
+              if (abortedAt < 0 && lastFrame >= 10) {
+                abortedAt = lastFrame
+                controller.abort()
+              }
+            },
+          }),
+        )
+        const filesAfterAbort = await exportFiles()
+
+        let deliveredBytes = 0
+        const after = await window.embeddablecut.renderProject({
+          ...input,
+          deliver: (blob) => (deliveredBytes = blob.size),
+        })
+        return {
+          early,
+          earlyProgress,
+          midRender,
+          abortedAt,
+          lastFrame,
+          leftoverFiles: filesAfterAbort - filesBefore,
+          afterOk: after.ok,
+          deliveredBytes,
+        }
+      },
+      {
+        project: SAMPLE_PROJECT,
+        settings: textProjectRenderSettings(SAMPLE_PROJECT),
+      },
+    )
+    check(
+      'an aborted signal refuses the render before it starts',
+      cancellation.early === 'AbortError' && cancellation.earlyProgress === 0,
+      JSON.stringify(cancellation),
+    )
+    check(
+      'aborting mid-render rejects with AbortError',
+      cancellation.midRender === 'AbortError',
+      cancellation.midRender,
+    )
+    check(
+      'aborting mid-render stops within the frames in flight',
+      cancellation.abortedAt >= 10 && cancellation.lastFrame - cancellation.abortedAt <= 3,
+      `aborted at ${cancellation.abortedAt}, last frame ${cancellation.lastFrame}`,
+    )
+    check(
+      'a cancelled render leaves no partial file behind',
+      cancellation.leftoverFiles === 0,
+      `${cancellation.leftoverFiles} new file(s)`,
+    )
+    check(
+      'a render after a cancelled one succeeds',
+      cancellation.afterOk === true && cancellation.deliveredBytes > 1000,
+      `${cancellation.deliveredBytes} bytes`,
+    )
+
     // --- Edit path ---
     console.log('\nEdit:')
     const edit = await page.evaluate((input) => window.embeddablecut.editProject(input), {

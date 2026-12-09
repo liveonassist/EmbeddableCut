@@ -47,7 +47,15 @@ editor.dispose()
 
 ## Exporting
 
-`export({ settings, inFrame, outFrame, onProgress })` renders the project in the browser with the same code as a server render, and returns the file with the settings it used and its `warnings`: machine-readable degradations such as `CODEC_FALLBACK`.
+`export({ settings, inFrame, outFrame, onProgress, signal })` renders the project in the browser with the same code as a server render, and returns the file with the settings it used and its `warnings`: machine-readable degradations such as `CODEC_FALLBACK`.
+
+An `AbortSignal` cancels an export, for one the user called off or a short trial export a host runs in the background. The export then rejects with a `DOMException` named `AbortError`: at once while it prepares (fonts, the GPU check, resolving media), before the next frame while it renders. A signal already aborted starts nothing. A cancelled export releases its encoder, decoders and partial file, and leaves the editor as it was: playback, `renderFrame` and the next export work as before.
+
+```ts
+const controller = new AbortController()
+const probe = editor.export({ inFrame: 0, outFrame: 60, signal: controller.signal })
+controller.abort() // probe rejects with an AbortError
+```
 
 GPU effects need WebGPU, which some browsers lack (Firefox on Linux and Intel Macs, [`docs/BROWSERS.md`](../docs/BROWSERS.md)). There the preview draws the project without them, but an export refuses it rather than drop them unannounced. A host that wants the export to match the preview passes `gpuEffects: 'skip-if-unavailable'`: the effects are left out, and `warnings` carries `WEBGPU_EFFECTS_SKIPPED` for the host to tell the user. Transitions fall back to Canvas2D either way, with `WEBGPU_TRANSITION_FALLBACK`. `renderFrame` takes the same option, so a still matches the preview too.
 

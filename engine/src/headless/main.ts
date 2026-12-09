@@ -63,6 +63,7 @@ import {
   type SubComposition,
 } from '@/features/export/deps/timeline-compositions'
 import { seedMediaLibrary } from './seed-media'
+import { abortableStep, throwIfRenderAborted } from './render-abort'
 import { gpuFallbackFindings, type GpuEffectsPolicy } from './gpu-effects-policy'
 import {
   buildMediaMetadataMap,
@@ -273,6 +274,12 @@ export interface HeadlessTimelineInput {
    * `'require'` (the default) refuses the render.
    */
   gpuEffects?: GpuEffectsPolicy
+  /**
+   * EmbeddableCut: cancels the render. It rejects with an `AbortError`
+   * `DOMException` as soon as it can: at once while it prepares, before the
+   * next frame while it renders. An aborted signal starts nothing.
+   */
+  signal?: AbortSignal
   /** Defaults to the driver's `__embeddablecutProgress` binding. */
   onProgress?: ProgressSink
   /** Defaults to a download the driver catches. */
@@ -311,8 +318,9 @@ export interface HeadlessProjectInput {
    * live (an SDK render); read them rather than overwrite the editor's.
    */
   liveCompositions?: boolean
-  /** EmbeddableCut: as `HeadlessTimelineInput.gpuEffects`. */
+  /** EmbeddableCut: as `HeadlessTimelineInput.gpuEffects` and `signal`. */
   gpuEffects?: GpuEffectsPolicy
+  signal?: AbortSignal
   onProgress?: ProgressSink
   deliver?: RenderDelivery
   /** EmbeddableCut: as `HeadlessRenderInput.output` and `videoFrames`. */
@@ -659,7 +667,9 @@ export async function renderTimeline(input: HeadlessTimelineInput): Promise<Head
     compositions = [],
     media,
     settings: requestedSettings,
+    signal,
   } = input
+  throwIfRenderAborted(signal)
 
   log.info('Headless render starting', {
     mode: requestedSettings.mode,
@@ -682,14 +692,15 @@ export async function renderTimeline(input: HeadlessTimelineInput): Promise<Head
   // Seed media metadata so codec lookups resolve (enables AC-3/E-AC-3 audio).
   seedMediaLibrary(media)
 
-  const { settings, warnings } = await adaptVideoSettings(requestedSettings, !input.videoFrames)
+  const { settings, warnings } = await abortableStep(signal, () =>
+    adaptVideoSettings(requestedSettings, !input.videoFrames),
+  )
 
   // Load-time validation: caller-collected findings (project normalization)
   // plus source-overrun checks. Logged always; fatal before render in --strict.
   const mediaById = buildMediaMetadataMap(media)
-  warnings.unshift(
-    ...runLoadValidation(input, items, compositions, fps, mediaById, await detectWebGpu()),
-  )
+  const gpuAvailable = await abortableStep(signal, detectWebGpu)
+  warnings.unshift(...runLoadValidation(input, items, compositions, fps, mediaById, gpuAvailable))
 
   const composition: CompositionInputProps = convertTimelineToComposition(
     tracks,
@@ -706,22 +717,33 @@ export async function renderTimeline(input: HeadlessTimelineInput): Promise<Head
     masterBusDb,
   )
 
-  warnings.push(...(await prepareFonts(composition.tracks)))
+  warnings.push(...(await abortableStep(signal, () => prepareFonts(composition.tracks))))
 
   // Fail loudly if the project needs WebGPU (effects) but it isn't available.
-  warnings.push(...(await assertGpuForComposition(composition, compositions, input.gpuEffects)))
+  warnings.push(
+    ...(await abortableStep(signal, () =>
+      assertGpuForComposition(composition, compositions, input.gpuEffects),
+    )),
+  )
 
   // Resolve top-level media (mediaId -> seeded blob URL). Export never uses proxies.
-  composition.tracks = await resolveMediaUrls(composition.tracks, { useProxy: false })
+  composition.tracks = await abortableStep(signal, () =>
+    resolveMediaUrls(composition.tracks, { useProxy: false }),
+  )
 
   // Silent-failure guard: items with audio present but zero audible segments in
   // the final mix is almost always an authoring/engine bug, not intent. (In
   // audio-only mode renderAudioOnly additionally throws on an empty mix.)
-  warnings.push(...(await collectSilentMixWarnings(composition, mediaById, input.strict)))
+  warnings.push(
+    ...(await abortableStep(signal, () =>
+      collectSilentMixWarnings(composition, mediaById, input.strict),
+    )),
+  )
 
   const engineOptions = {
     settings,
     composition,
+    signal,
     onProgress: input.onProgress ?? reportProgress,
     output: input.output,
     videoFrames: input.videoFrames,
@@ -812,6 +834,7 @@ export async function renderProject(input: HeadlessProjectInput): Promise<Headle
     validationWarnings: projectWarningsToHeadless(projectWarnings),
     liveCompositions: input.liveCompositions,
     gpuEffects: input.gpuEffects,
+    signal: input.signal,
     onProgress: input.onProgress,
     deliver: input.deliver,
     output: input.output,

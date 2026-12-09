@@ -25,6 +25,20 @@ export class BridgeError extends Error {
   }
 }
 
+export interface CallOptions {
+  /**
+   * Cancels the call: it rejects at once with a `DOMException` named
+   * `AbortError`, and the guest is asked to stop it (`request.cancel`). Only a
+   * method that can stop does, `render.export` among them; any other runs to
+   * its end, and its answer is dropped.
+   */
+  signal?: AbortSignal
+}
+
+type CallArgs<M extends BridgeMethod> = BridgeMethods[M]['params'] extends undefined
+  ? [params?: undefined, options?: CallOptions]
+  : [params: BridgeMethods[M]['params'], options?: CallOptions]
+
 /**
  * An editor in another page or process, driven over a bridge transport. Every
  * method is the remote `Editor`'s, made asynchronous.
@@ -79,20 +93,37 @@ export class RemoteEditor {
 
   async call<M extends BridgeMethod>(
     method: M,
-    ...params: BridgeMethods[M]['params'] extends undefined ? [] : [BridgeMethods[M]['params']]
+    ...[params, options]: CallArgs<M>
   ): Promise<BridgeMethods[M]['result']> {
+    const signal = options?.signal
+    if (signal?.aborted) throw callCancelled()
     await this.ready
+    if (signal?.aborted) throw callCancelled()
     const id = this.nextId++
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
-      this.transport.send({
-        protocol: BRIDGE_PROTOCOL,
-        version: BRIDGE_VERSION,
-        id,
-        method,
-        params: params[0],
+      const onAbort = () => {
+        if (!this.pending.delete(id)) return
+        reject(callCancelled())
+        // Its answer, and the cancelled call's own, match nothing pending.
+        this.send(this.nextId++, 'request.cancel', { id })
+      }
+      this.pending.set(id, {
+        resolve: (value) => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve(value as BridgeMethods[M]['result'])
+        },
+        reject: (error) => {
+          signal?.removeEventListener('abort', onAbort)
+          reject(error)
+        },
       })
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.send(id, method, params)
     })
+  }
+
+  private send(id: number, method: BridgeMethod, params: unknown): void {
+    this.transport.send({ protocol: BRIDGE_PROTOCOL, version: BRIDGE_VERSION, id, method, params })
   }
 
   /** A binary result as a Blob, whichever transport carried it. */
@@ -111,6 +142,10 @@ export class RemoteEditor {
     this.pending.clear()
     this.transport.close?.()
   }
+}
+
+function callCancelled(): DOMException {
+  return new DOMException('The call was cancelled', 'AbortError')
 }
 
 /**

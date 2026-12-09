@@ -130,6 +130,29 @@ describe('editor', () => {
     expect(changes).toBe(0)
   })
 
+  it('stops an export its signal cancels, before it renders anything', async () => {
+    const e = await newEditor()
+    await e.createProject({ name: 'Demo' })
+    e.apply([
+      { op: 'addTrack', kind: 'video' },
+      { op: 'addText', text: 'Probe', durationInFrames: 30 },
+    ])
+    const onProgress = vi.fn()
+
+    const early = await e
+      .export({ signal: AbortSignal.abort(), onProgress })
+      .catch((error: unknown) => error)
+    const controller = new AbortController()
+    // jsdom has no encoder, so an export that got as far as rendering would
+    // fail on its codec instead.
+    const preparing = e.export({ signal: controller.signal, onProgress }).catch((error) => error)
+    controller.abort()
+
+    expect((early as Error).name).toBe('AbortError')
+    expect(((await preparing) as Error).name).toBe('AbortError')
+    expect(onProgress).not.toHaveBeenCalled()
+  })
+
   it('reloads its own documents without loss', async () => {
     const first = await newEditor()
     await first.createProject({ name: 'Round trip' })

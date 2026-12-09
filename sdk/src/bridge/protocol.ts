@@ -107,6 +107,7 @@ export interface BridgeMethods {
     }
     result: BinaryResult
   }
+  /** Cancellable: `request.cancel`, or a `signal` in `RemoteEditor.call`. */
   'render.export': {
     params: {
       settings?: Record<string, unknown>
@@ -116,6 +117,12 @@ export interface BridgeMethods {
     }
     result: BinaryResult & { durationSeconds: number; settings: unknown; warnings: unknown[] }
   }
+  /**
+   * Asks the guest to stop the host's request `id`, which then fails with
+   * `ABORTED`. Answered `null` whether or not that request could stop or was
+   * still running: only those marked cancellable stop.
+   */
+  'request.cancel': { params: { id: number }; result: null }
   /** Replaces the editor's settings policy (`EditorOptions.settings`); `null` removes it. */
   'settings.setPolicy': {
     params: {

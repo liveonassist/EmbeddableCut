@@ -22,4 +22,4 @@ export {
   type ActionDispatch,
   type ServeBridgeOptions,
 } from './guest'
-export { BridgeError, RemoteEditor, connectToFrame } from './host'
+export { BridgeError, RemoteEditor, connectToFrame, type CallOptions } from './host'

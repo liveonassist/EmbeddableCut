@@ -143,13 +143,18 @@ function connect(page) {
         })
       })
     },
-    call(method, params) {
+    /** Sends a request; its `id` is what `request.cancel` names. */
+    start(method, params) {
       const id = nextId++
       const message = { protocol: 'embeddablecut.bridge', version: 1, id, method, params }
-      return new Promise((resolve, reject) => {
+      const result = new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject })
         void page.evaluate((json) => window.embeddableCutBridge.receive(json), JSON.stringify(message))
       })
+      return { id, result }
+    },
+    call(method, params) {
+      return this.start(method, params).result
     },
   }
 }
@@ -278,6 +283,50 @@ async function main() {
     const frame = await bridge.call('render.frame', { frame: 15, format: 'image/png' })
     assert.equal(shell.take(frame.ref).subarray(1, 4).toString(), 'PNG')
     console.log('✓ render.frame arrives through the sink')
+
+    // A title over the clip, a minute long: rendered frame by frame, not
+    // remuxed, and long enough to still be rendering when the cancel lands.
+    await bridge.call('timeline.apply', {
+      operations: [
+        { op: 'addTrack', kind: 'video' },
+        { op: 'addText', text: 'Cancelled', durationInFrames: FPS * 60 },
+      ],
+    })
+    const cancelled = bridge.start('render.exportWithProgress', {})
+    const reached = await bridge.next(
+      'exportProgress',
+      (progress) => progress.phase === 'rendering' && progress.currentFrame >= 10,
+    )
+    assert.equal(await bridge.call('request.cancel', { id: cancelled.id }), null)
+    const cancelError = await cancelled.result.then(
+      () => null,
+      (error) => error,
+    )
+    assert.equal(
+      cancelError?.code,
+      'ABORTED',
+      `the cancelled export fails: ${cancelError?.message}`,
+    )
+    console.log(`✓ request.cancel stops an export mid-render (at frame ${reached.currentFrame})`)
+
+    const after = await bridge.call('render.exportWithProgress', { inFrame: 0, outFrame: FPS })
+    fs.writeFileSync(path.join(tempDir, 'after-cancel.mp4'), shell.take(after.ref))
+    const { stdout: afterDuration } = await execFileAsync('ffprobe', [
+      ...['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0'],
+      path.join(tempDir, 'after-cancel.mp4'),
+    ])
+    assert.ok(
+      Math.abs(Number(afterDuration) - 1) < 0.2,
+      `the next export renders (${afterDuration.trim()} s)`,
+    )
+    const frameAfter = await bridge.call('render.frame', { frame: 15, format: 'image/png' })
+    assert.equal(shell.take(frameAfter.ref).subarray(1, 4).toString(), 'PNG')
+    await bridge.call('playback.play')
+    assert.equal((await bridge.call('playback.state')).playing, true)
+    await bridge.call('playback.pause')
+    await bridge.call('playback.seek', { frame: 30 })
+    assert.deepEqual(await bridge.call('playback.state'), { frame: 30, playing: false })
+    console.log('✓ after a cancelled export the editor exports, grabs frames and plays')
   } finally {
     await browser.close()
     shell.server.close()

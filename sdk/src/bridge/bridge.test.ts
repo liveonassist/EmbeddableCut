@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { createEditor, type Editor } from '../editor'
 import { serveBridge, type ActionDispatch } from './guest'
-import { BridgeError, RemoteEditor } from './host'
+import { BridgeError, RemoteEditor, type CallOptions } from './host'
 import { fromBase64, portTransport, stringTransport, toBase64 } from './protocol'
 
 let editor: Editor | null = null
@@ -104,6 +104,67 @@ describe('bridge', () => {
     expect(await call('shell.echo', { a: 1 })).toEqual({ a: 1 })
     expect(await call('editor.describe')).toMatchObject({ bridgeVersion: 1 })
     expect(await call('shell.refuse').catch((e: BridgeError) => e.code)).toBe('SHELL_REFUSED')
+    remote.close()
+  })
+
+  it('cancels a running request when the host aborts its call', async () => {
+    editor = await createEditor()
+    const channel = new MessageChannel()
+    const remote = new RemoteEditor(portTransport(channel.port2))
+    let started: () => void = () => {}
+    const running = new Promise<void>((resolve) => (started = resolve))
+    const guestAborted = new Promise<string>((resolve) => {
+      stop = serveBridge(editor!, portTransport(channel.port1), {
+        methods: {
+          'shell.wait': (_params, signal) =>
+            new Promise((_, reject) => {
+              started()
+              signal.addEventListener('abort', () => {
+                resolve('aborted')
+                reject(new DOMException('Stopped', 'AbortError'))
+              })
+            }),
+        },
+      })
+    })
+    await remote.whenReady()
+    const call = remote.call.bind(remote) as (
+      method: string,
+      params?: unknown,
+      options?: CallOptions,
+    ) => Promise<unknown>
+    const controller = new AbortController()
+
+    const result = call('shell.wait', {}, { signal: controller.signal }).catch((e: Error) => e)
+    await running
+    controller.abort()
+
+    expect(((await result) as Error).name).toBe('AbortError')
+    expect(await guestAborted).toBe('aborted')
+    // The bridge still answers, and a signal aborted first sends nothing.
+    expect(await call('editor.describe')).toMatchObject({ bridgeVersion: 1 })
+    const early = await call('shell.wait', {}, { signal: AbortSignal.abort() }).catch(
+      (e: Error) => e,
+    )
+    expect((early as Error).name).toBe('AbortError')
+    remote.close()
+  })
+
+  it("reports a guest's own AbortError as ABORTED", async () => {
+    editor = await createEditor()
+    const channel = new MessageChannel()
+    const remote = new RemoteEditor(portTransport(channel.port2))
+    stop = serveBridge(editor, portTransport(channel.port1), {
+      methods: {
+        'shell.stopped': () => {
+          throw new DOMException('Render cancelled', 'AbortError')
+        },
+      },
+    })
+    await remote.whenReady()
+    const call = remote.call.bind(remote) as (method: string) => Promise<unknown>
+
+    expect(await call('shell.stopped').catch((e: BridgeError) => e.code)).toBe('ABORTED')
     remote.close()
   })
 

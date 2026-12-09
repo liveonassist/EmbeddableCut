@@ -963,6 +963,9 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
         onFrameProgress: reportFrameProgress,
       })
     }
+    // Cancelled after the last frame, the file isn't finalized: the catch
+    // below cancels and discards it, as an abort between frames does.
+    if (signal?.aborted) throw new DOMException('Render cancelled', 'AbortError')
 
     await videoSink?.close()
 

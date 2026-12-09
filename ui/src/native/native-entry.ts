@@ -172,12 +172,13 @@ async function start(): Promise<void> {
         const { mediaId, pixelsPerSecond } = params as { mediaId: string; pixelsPerSecond: number }
         return readWaveform(mediaId, pixelsPerSecond, sendToShell)
       },
-      'render.exportWithProgress': async (params) => {
+      'render.exportWithProgress': async (params, signal) => {
         const { settings, inFrame, outFrame } = (params ?? {}) as Omit<ExportRequest, 'onProgress'>
         const result = await editor.export({
           settings,
           inFrame,
           outFrame,
+          signal,
           onProgress: (progress) => emit('exportProgress', progress),
         })
         return {

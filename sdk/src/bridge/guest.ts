@@ -22,9 +22,11 @@ import {
   type BridgeTransport,
 } from './protocol'
 
+/** `signal` aborts when the host cancels the request (`request.cancel`) or disconnects. */
 type Handlers = {
   [M in BridgeMethod]: (
     params: BridgeMethods[M]['params'],
+    signal: AbortSignal,
   ) => Promise<BridgeMethods[M]['result']> | BridgeMethods[M]['result']
 }
 
@@ -50,9 +52,10 @@ export interface ServeBridgeOptions {
   /**
    * Methods a particular guest adds beside the editor's (a native shell's
    * page, say). They can't replace the editor's own, and they answer like any
-   * other: an error with a `code` keeps it.
+   * other: an error with a `code` keeps it. One that can stop takes `signal`,
+   * which aborts when the host cancels the request.
    */
-  methods?: Record<string, (params: unknown) => unknown>
+  methods?: Record<string, (params: unknown, signal: AbortSignal) => unknown>
 }
 
 /**
@@ -93,6 +96,9 @@ export function serveBridge(
     transport.send({ protocol: BRIDGE_PROTOCOL, version: BRIDGE_VERSION, event: 'action', payload })
     return done
   }
+  // The host's requests still running, by id, so `request.cancel` can stop them.
+  const running = new Map<number, AbortController>()
+
   const waitingAction = (id: number) => {
     const waiting = waitingActions.get(id)
     if (!waiting) throw new EditorError('OPERATION_FAILED', `No action ${id} is waiting`)
@@ -163,12 +169,13 @@ export function serveBridge(
     'media.list': () => editor.media.list(),
     'media.addUrl': (params) => editor.media.addUrl(params),
     'render.frame': async (params) => binary(await editor.renderFrame(params as FrameRequest)),
-    'render.export': async ({ settings, inFrame, outFrame, gpuEffects }) => {
+    'render.export': async ({ settings, inFrame, outFrame, gpuEffects }, signal) => {
       const result = await editor.export({
         settings: settings as ExportRequest['settings'],
         inFrame,
         outFrame,
         gpuEffects,
+        signal,
       })
       return {
         ...(await binary(result.blob, result.fileName)),
@@ -176,6 +183,10 @@ export function serveBridge(
         settings: result.settings,
         warnings: result.warnings,
       }
+    },
+    'request.cancel': ({ id }) => {
+      running.get(id)?.abort()
+      return null
     },
     'settings.setPolicy': ({ policy }) => {
       editor.setSettingsPolicy(policy as Parameters<Editor['setSettingsPolicy']>[0])
@@ -232,7 +243,7 @@ export function serveBridge(
       return
     }
     const handler = Object.hasOwn(handlers, request.method)
-      ? (handlers[request.method] as (params: unknown) => unknown)
+      ? (handlers[request.method] as (params: unknown, signal: AbortSignal) => unknown)
       : options.methods && Object.hasOwn(options.methods, request.method)
         ? options.methods[request.method]!
         : null
@@ -244,8 +255,10 @@ export function serveBridge(
       })
       return
     }
+    const controller = new AbortController()
+    running.set(request.id, controller)
     try {
-      const result = await handler(request.params)
+      const result = await handler(request.params, controller.signal)
       transport.send({ ...reply, ok: true, result: result ?? null })
     } catch (error) {
       const code = (error as { code?: unknown }).code
@@ -253,7 +266,12 @@ export function serveBridge(
         ...reply,
         ok: false,
         error: {
-          code: typeof code === 'string' ? code : 'ERROR',
+          code:
+            (error as { name?: unknown }).name === 'AbortError'
+              ? 'ABORTED'
+              : typeof code === 'string'
+                ? code
+                : 'ERROR',
           message: error instanceof Error ? error.message : String(error),
           ...((error as { details?: unknown }).details === undefined
             ? {}
@@ -263,6 +281,8 @@ export function serveBridge(
             : { details: (error as { issues?: unknown }).issues }),
         },
       })
+    } finally {
+      if (running.get(request.id) === controller) running.delete(request.id)
     }
   }
 
@@ -285,6 +305,9 @@ export function serveBridge(
     for (const waiting of waitingActions.values())
       waiting.reject(new Error('The host disconnected'))
     waitingActions.clear()
+    // Nobody is left to take what they'd answer.
+    for (const controller of running.values()) controller.abort()
+    running.clear()
     transport.close?.()
   }
 }

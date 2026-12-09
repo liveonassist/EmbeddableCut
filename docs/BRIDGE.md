@@ -31,7 +31,7 @@ Every message carries `"protocol": "embeddablecut.bridge"` and `"version": 1`.
 { "protocol": "embeddablecut.bridge", "version": 1, "event": "playback", "payload": { "frame": 120, "playing": true } }
 ```
 
-`id` is the host's to choose; responses can arrive out of order. A request in another protocol version is answered with `BRIDGE_VERSION`, an unknown method with `UNKNOWN_METHOD`. Every other error code is the editor's own: `EditorError` codes (`NO_PROJECT`, `EXTENSION_MISSING`, `MEDIA_SOURCE_DISABLED`, …) and `SchemaError` codes (`SCHEMA_INVALID`, `SCHEMA_TOO_NEW`, …).
+`id` is the host's to choose; responses can arrive out of order. A request in another protocol version is answered with `BRIDGE_VERSION`, an unknown method with `UNKNOWN_METHOD`. A request cancelled with `request.cancel` fails with `ABORTED` ([below](#cancelling-a-request)). Every other error code is the editor's own: `EditorError` codes (`NO_PROJECT`, `EXTENSION_MISSING`, `MEDIA_SOURCE_DISABLED`, …) and `SchemaError` codes (`SCHEMA_INVALID`, `SCHEMA_TOO_NEW`, …).
 
 ### Methods
 
@@ -59,7 +59,8 @@ Every message carries `"protocol": "embeddablecut.bridge"` and `"version": 1`.
 | `media.list` | — | asset records |
 | `media.addUrl` | `url`, `fileName?`, `mimeType?`, `key?`, `expiresAt?`, `fetchable?` | the new asset record |
 | `render.frame` | `frame?`, `atSeconds?`, `width?`, `height?`, `format?`, `quality?`, `gpuEffects?` (as `render.export`) | a binary result |
-| `render.export` | `settings?`, `inFrame?`, `outFrame?`, `gpuEffects?`: `"require"` (the default) or `"skip-if-unavailable"` ([`sdk/README.md`](../sdk/README.md#exporting)) | a binary result with `durationSeconds`, `settings`, `warnings` |
+| `render.export` | `settings?`, `inFrame?`, `outFrame?`, `gpuEffects?`: `"require"` (the default) or `"skip-if-unavailable"` ([`sdk/README.md`](../sdk/README.md#exporting)). Cancellable ([below](#cancelling-a-request)) | a binary result with `durationSeconds`, `settings`, `warnings` |
+| `request.cancel` | `id` of a request the host sent | `null`, whether or not that request could stop |
 | `settings.setPolicy` | `policy`: `{ "values"?, "locked"?, "hidden"? }` (setting keys), or `null` | `null` |
 | `ui.setTheme` | `theme`: `"dark"`, `"light"`, `"system"`, or `{ "mode", "tokens" }` | `null` |
 | `ui.setFeatures` | `features`: `{ "<feature id>": true \| false \| "locked" }`, replacing the last set ([EMBEDDING.md](EMBEDDING.md#hiding-and-locking-features)) | `null` |
@@ -69,6 +70,21 @@ Every message carries `"protocol": "embeddablecut.bridge"` and `"version": 1`.
 | `ui.completeAction` | `id` of a waiting action, `error?` | `null` |
 
 A **binary result** is `{ "mimeType", "fileName"?, "data", "encoding"? }`. Over a port `data` is a `Blob`, which a port carries by reference so the file is never read into memory; over strings it's base64 and `encoding` is `"base64"`. A transport with a channel of its own for bytes (`BridgeTransport.sendBinary`) sends them there instead, and the result carries `ref` and `size` in place of `data`: the native page uploads them to its shell's loopback server, since base64 through a web view's string channel stalls both sides on anything the size of a video.
+
+### Cancelling a request
+
+`request.cancel` with a request's `id` stops it, if it can stop: `render.export` and `render.exportWithProgress` can. The cancelled request then fails with `ABORTED`, having released what it held, and the editor carries on as before; one that can't stop runs to its end and answers as usual. A host that disconnects cancels whatever it left running.
+
+```jsonc
+// host → editor
+{ "protocol": "embeddablecut.bridge", "version": 1, "id": 9, "method": "render.export", "params": { "inFrame": 0, "outFrame": 60 } }
+{ "protocol": "embeddablecut.bridge", "version": 1, "id": 10, "method": "request.cancel", "params": { "id": 9 } }
+// editor → host
+{ "protocol": "embeddablecut.bridge", "version": 1, "id": 10, "ok": true, "result": null }
+{ "protocol": "embeddablecut.bridge", "version": 1, "id": 9, "ok": false, "error": { "code": "ABORTED", "message": "Render cancelled" } }
+```
+
+`RemoteEditor.call` does this for a `signal`: `framed.editor.call('render.export', { inFrame: 0, outFrame: 60 }, { signal })` rejects with an `AbortError` as soon as the signal aborts, and sends `request.cancel`.
 
 ### Native shells
 
@@ -81,7 +97,7 @@ The page native shells load (`native.html`, `ui/src/native/`) serves the methods
 | `media.addDeviceFiles` | `files`: `{ id, fileName, mimeType? }` the shell serves at `/files/<id>`, added as URL media keyed `device:<id>` |
 | `media.followFilmstrip`, `media.unfollowFilmstrip` | `filmstrip` events with new frames packed into one upload |
 | `media.waveform` | `mediaId`, `pixelsPerSecond`: peaks as float32, uploaded |
-| `render.exportWithProgress` | `render.export`, with `exportProgress` events |
+| `render.exportWithProgress` | `render.export`, with `exportProgress` events. Cancellable |
 
 ### Events
 
