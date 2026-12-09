@@ -68,6 +68,13 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
+  // Vite's /assets/ files are named by their content hash, so a cached one is
+  // never stale: revalidating refetched and rewrote every chunk on each load.
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(cacheFirst(request))
+    return
+  }
+
   event.respondWith(staleWhileRevalidate(request))
 })
 
@@ -91,18 +98,24 @@ async function networkFirstWithOfflineFallback(request) {
   }
 }
 
+async function cacheFirst(request) {
+  const cache = await caches.open(CACHE_VERSION)
+  const cachedResponse = await cache.match(request)
+  if (cachedResponse) {
+    return cachedResponse
+  }
+  const response = await fetch(request)
+  storeRuntimeResponse(cache, request, response)
+  return response
+}
+
 async function staleWhileRevalidate(request) {
   const cache = await caches.open(CACHE_VERSION)
   const cachedResponse = await cache.match(request)
 
   const fetchPromise = fetch(request)
     .then((response) => {
-      if (response.ok) {
-        cache
-          .put(request, response.clone())
-          .then(() => trimRuntimeCache(cache))
-          .catch(() => {})
-      }
+      storeRuntimeResponse(cache, request, response)
       return response
     })
     .catch((error) => {
@@ -113,6 +126,16 @@ async function staleWhileRevalidate(request) {
     })
 
   return cachedResponse ?? fetchPromise
+}
+
+function storeRuntimeResponse(cache, request, response) {
+  if (!response.ok) {
+    return
+  }
+  cache
+    .put(request, response.clone())
+    .then(() => trimRuntimeCache(cache))
+    .catch(() => {})
 }
 
 async function trimRuntimeCache(cache) {
