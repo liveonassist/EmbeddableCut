@@ -15,102 +15,82 @@
  * engine's sub-composition media lookup resolve without the workspace/storage
  * layer being present.
  */
-import type { Project } from "@/types/project";
-import type {
-  ProjectMarker,
-  TimelineTrack,
-  TimelineItem,
-  TextItem,
-} from "@/types/timeline";
-import type { Transition } from "@/types/transition";
-import type { ItemKeyframes } from "@/types/keyframe";
-import type { AudioEqSettings } from "@/types/audio";
-import type { CompositionInputProps } from "@/types/export";
-import type { MediaMetadata } from "@/types/storage";
-import type { ItemEffect } from "@/types/effects";
+import type { Project } from '@/types/project'
+import type { ProjectMarker, TimelineTrack, TimelineItem, TextItem } from '@/types/timeline'
+import type { Transition } from '@/types/transition'
+import type { ItemKeyframes } from '@/types/keyframe'
+import type { AudioEqSettings } from '@/types/audio'
+import type { CompositionInputProps } from '@/types/export'
+import type { MediaMetadata } from '@/types/storage'
+import type { ItemEffect } from '@/types/effects'
 
-import { createLogger } from "@/shared/logging/logger";
-import {
-  CURRENT_SCHEMA_VERSION,
-  migrateProject,
-} from "@/shared/projects/migrations";
-import type { ProjectWarning } from "@/shared/projects/migrations";
+import { createLogger } from '@/shared/logging/logger'
+import { CURRENT_SCHEMA_VERSION, migrateProject } from '@/shared/projects/migrations'
+import type { ProjectWarning } from '@/shared/projects/migrations'
 import {
   DEFAULT_PROJECT_FPS,
   DEFAULT_PROJECT_HEIGHT,
   DEFAULT_PROJECT_WIDTH,
-} from "@/shared/projects/defaults";
-import { validateProject } from "@/features/project-bundle/schemas/project-schema";
-import { mediaProcessorService } from "@/features/media-library/services/media-processor-service";
-import {
-  getMimeType,
-  validateMediaFileContent,
-} from "@/features/media-library/utils/validation";
-import { convertTimelineToComposition } from "@/features/export/utils/timeline-to-composition";
+} from '@/shared/projects/defaults'
+import { validateProject } from '@/features/project-bundle/schemas/project-schema'
+import { mediaProcessorService } from '@/features/media-library/services/media-processor-service'
+import { getMimeType, validateMediaFileContent } from '@/features/media-library/utils/validation'
+import { convertTimelineToComposition } from '@/features/export/utils/timeline-to-composition'
 import {
   renderComposition,
   renderAudioOnly,
   renderSingleFrame,
-} from "@/runtime/renderer/canvas-render-orchestrator";
-import {
-  getAnimatedTransform,
-  buildKeyframesMap,
-} from "@/runtime/renderer/canvas-keyframes";
+} from '@/runtime/renderer/canvas-render-orchestrator'
+import { getAnimatedTransform, buildKeyframesMap } from '@/runtime/renderer/canvas-keyframes'
 import type {
   ClientExportSettings,
   ComposeOn,
   RenderProgress,
-} from "@/runtime/renderer/client-renderer";
+} from '@/runtime/renderer/client-renderer'
 import {
   getSupportedCodecs,
   selectFallbackVideoCodec,
   getPreferredContainerForCodec,
   getDefaultAudioCodec,
-} from "@/runtime/renderer/client-renderer";
-import type { ClientVideoContainer } from "@/runtime/renderer/client-renderer";
-import { resolveMediaUrls } from "@/features/media-library/utils/media-resolver";
-import { blobUrlManager } from "@/infrastructure/browser/blob-url-manager";
-import { EffectsPipeline } from "@/infrastructure/gpu-effects/effects-pipeline";
-import { convertProjectFrameRate } from "@/features/timeline/utils/convert-frame-rate";
+} from '@/runtime/renderer/client-renderer'
+import type { ClientVideoContainer } from '@/runtime/renderer/client-renderer'
+import { resolveMediaUrls } from '@/features/media-library/utils/media-resolver'
+import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
+import { EffectsPipeline } from '@/infrastructure/gpu-effects/effects-pipeline'
+import { convertProjectFrameRate } from '@/features/timeline/utils/convert-frame-rate'
 import {
   useCompositionsStore,
   type SubComposition,
-} from "@/features/export/deps/timeline-compositions";
-import { seedMediaLibrary } from "./seed-media";
-import {
-  gpuFallbackFindings,
-  type GpuEffectsPolicy,
-} from "./gpu-effects-policy";
+} from '@/features/export/deps/timeline-compositions'
+import { seedMediaLibrary } from './seed-media'
+import { gpuFallbackFindings, type GpuEffectsPolicy } from './gpu-effects-policy'
 import {
   buildMediaMetadataMap,
   collectSourceRangeFindings,
   collectTransitionFindings,
   collectTransformParentFindings,
   hasAudioCapableItems,
-} from "./validation";
-import { hasAudioContent } from "@/runtime/renderer/canvas-audio";
+} from './validation'
+import { hasAudioContent } from '@/runtime/renderer/canvas-audio'
 // EmbeddableCut: a server render takes its bytes as they're encoded.
-import type { ExportOutputStream } from "@/runtime/renderer/export-output-target";
-import type { ExportVideoFrameSink } from "@/runtime/renderer/canvas-render-orchestrator";
-import { ensureFontsLoaded } from "@/shared/typography/font-loader";
+import type { ExportOutputStream } from '@/runtime/renderer/export-output-target'
+import type { ExportVideoFrameSink } from '@/runtime/renderer/canvas-render-orchestrator'
+import { ensureFontsLoaded } from '@/shared/typography/font-loader'
 import {
   collectVisibleTextFontFamilies,
   resolveTrackRenderState,
-} from "@/runtime/composition-runtime/utils/scene-assembly";
-import { expandTextTransformToFitContent } from "@/runtime/composition-runtime/utils/text-layout";
-import {
-  layoutTextBlock,
-  lineInkWidth,
-} from "@/shared/typography/text-block-layout";
-import { createCanvasTextMeasurer } from "@/shared/typography/text-measurer";
-import { resolveAnimatedTextItem } from "@/features/keyframes/utils/animated-text-item";
+} from '@/runtime/composition-runtime/utils/scene-assembly'
+import { expandTextTransformToFitContent } from '@/runtime/composition-runtime/utils/text-layout'
+import { layoutTextBlock, lineInkWidth } from '@/shared/typography/text-block-layout'
+import { createCanvasTextMeasurer } from '@/shared/typography/text-measurer'
+import { resolveAnimatedTextItem } from '@/features/keyframes/utils/animated-text-item'
 
-const log = createLogger("Headless");
+const log = createLogger('Headless')
 
 // Weights spanning the families the montage uses (medium 500 / bold 700 / heavy 800)
 // plus 400/600 for safety. The editor preloads fonts via React preview mounts; the
 // headless harness mounts none of those, so we must load fonts explicitly here.
-const HEADLESS_FONT_WEIGHTS = [400, 500, 600, 700, 800];
+const HEADLESS_FONT_WEIGHTS = [400, 500, 600, 700, 800]
 
 /**
  * Block until the requested families are actually being APPLIED by the canvas
@@ -138,51 +118,44 @@ async function awaitFontsApplied(
   weights: readonly number[],
   timeoutMs = 8000,
 ): Promise<string[]> {
-  const unresolved: string[] = [];
-  if (families.length === 0 || typeof document === "undefined")
-    return unresolved;
+  const unresolved: string[] = []
+  if (families.length === 0 || typeof document === 'undefined') return unresolved
 
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return unresolved;
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return unresolved
 
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + timeoutMs
   const measure = (font: string): number => {
-    ctx.font = font;
-    return ctx.measureText(PROBE).width;
-  };
+    ctx.font = font
+    return ctx.measureText(PROBE).width
+  }
 
   // EmbeddableCut: every face waits on one shared tick, not one after another
   // (60ms each at least), and a face once applied is not checked again.
-  const pending = new Map<
-    string,
-    { family: string; weight: number; streak: number }
-  >();
+  const pending = new Map<string, { family: string; weight: number; streak: number }>()
   for (const family of new Set(families)) {
-    const bare = family.replace(/^["']|["']$/g, "");
+    const bare = family.replace(/^["']|["']$/g, '')
     for (const weight of weights) {
-      const key = `${bare}:${weight}`;
-      if (!appliedFaces.has(key))
-        pending.set(key, { family: bare, weight, streak: 0 });
+      const key = `${bare}:${weight}`
+      if (!appliedFaces.has(key)) pending.set(key, { family: bare, weight, streak: 0 })
     }
   }
-  if (pending.size === 0) return unresolved;
-  await waitForFacesApplied(measure, pending, deadline);
-  unresolved.push(...pending.keys());
+  if (pending.size === 0) return unresolved
+  await waitForFacesApplied(measure, pending, deadline)
+  unresolved.push(...pending.keys())
   // Let the compositor settle one frame before the first rasterisation.
-  await new Promise((resolve) =>
-    requestAnimationFrame(() => resolve(undefined)),
-  );
-  return unresolved;
+  await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
+  return unresolved
 }
 
 /** Faces `waitForFacesApplied` saw applied; a loaded face stays applied. */
-const appliedFaces = new Set<string>();
+const appliedFaces = new Set<string>()
 
 // Glyph-rich probe: Latin + Cyrillic + digits, so a family that only ships a
 // partial subset cannot pass on a handful of shared glyphs.
-const PROBE = "HAMBURGEFONTSIVЖЯЦЩ0123456789";
-const GENERICS = ["monospace", "serif"] as const;
+const PROBE = 'HAMBURGEFONTSIVЖЯЦЩ0123456789'
+const GENERICS = ['monospace', 'serif'] as const
 
 /**
  * Removes each family+weight from `pending` once it measurably differs from
@@ -199,7 +172,7 @@ async function waitForFacesApplied(
   pending: Map<string, { family: string; weight: number; streak: number }>,
   deadline: number,
 ): Promise<void> {
-  const STABLE_PASSES = 2;
+  const STABLE_PASSES = 2
   // A family still falling back measures identically to the generic it is stacked
   // on. Differing from BOTH generics means the face is really in use.
   const isApplied = (family: string, weight: number): boolean =>
@@ -207,18 +180,18 @@ async function waitForFacesApplied(
       (generic) =>
         measure(`${weight} 100px "${family}", ${generic}`) !==
         measure(`${weight} 100px ${generic}`),
-    );
+    )
 
   for (;;) {
     for (const [key, face] of pending) {
-      face.streak = isApplied(face.family, face.weight) ? face.streak + 1 : 0;
+      face.streak = isApplied(face.family, face.weight) ? face.streak + 1 : 0
       if (face.streak >= STABLE_PASSES) {
-        pending.delete(key);
-        appliedFaces.add(key);
+        pending.delete(key)
+        appliedFaces.add(key)
       }
     }
-    if (pending.size === 0 || Date.now() >= deadline) return;
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    if (pending.size === 0 || Date.now() >= deadline) return
+    await new Promise((resolve) => setTimeout(resolve, 60))
   }
 }
 
@@ -231,159 +204,157 @@ async function waitForFacesApplied(
  * the fallback family, which is precisely the silent failure being fixed here.
  */
 async function prepareFonts(
-  tracks: CompositionInputProps["tracks"],
+  tracks: CompositionInputProps['tracks'],
 ): Promise<HeadlessRenderWarning[]> {
-  const families = collectVisibleTextFontFamilies(tracks);
+  const families = collectVisibleTextFontFamilies(tracks)
   // Without this the Canvas text renderer draws with an unregistered family and
   // Chrome silently falls back to a generic sans-serif. No-ops offline.
-  await ensureFontsLoaded(families, HEADLESS_FONT_WEIGHTS);
-  const unresolved = await awaitFontsApplied(families, HEADLESS_FONT_WEIGHTS);
-  if (unresolved.length === 0) return [];
+  await ensureFontsLoaded(families, HEADLESS_FONT_WEIGHTS)
+  const unresolved = await awaitFontsApplied(families, HEADLESS_FONT_WEIGHTS)
+  if (unresolved.length === 0) return []
   return [
     {
-      code: "FONTS_NOT_APPLIED",
+      code: 'FONTS_NOT_APPLIED',
       message:
-        `Fonts never became active within the budget: ${unresolved.join(", ")} — ` +
-        "text is rasterised with a fallback family and its geometry will not match dumpLayout",
+        `Fonts never became active within the budget: ${unresolved.join(', ')} — ` +
+        'text is rasterised with a fallback family and its geometry will not match dumpLayout',
       details: { unresolved },
     },
-  ];
+  ]
 }
 
 /** Receives render progress; the harness forwards it to the Node driver. */
-export type ProgressSink = (progress: RenderProgress) => void;
+export type ProgressSink = (progress: RenderProgress) => void
 
 /** Takes a finished render; the harness hands it to the driver as a download. */
-export type RenderDelivery = (blob: Blob, fileName: string) => void;
+export type RenderDelivery = (blob: Blob, fileName: string) => void
 
 export interface HeadlessMediaSource {
-  mediaId: string;
+  mediaId: string
   /** Same-origin (or CORS+CORP) URL the harness can fetch the full media bytes from. */
-  url: string;
+  url: string
   /**
    * The media's MediaMetadata (from the workspace `media/<id>/metadata.json`).
    * Seeded into the media-library store so codec lookups work — notably so
    * AC-3/E-AC-3 audio triggers the @mediabunny/ac3 decoder during export.
    */
-  metadata?: MediaMetadata;
+  metadata?: MediaMetadata
 }
 
 /** Render from already-extracted timeline data (no Project schema required). */
 export interface HeadlessTimelineInput {
-  tracks: TimelineTrack[];
-  items: TimelineItem[];
-  transitions?: Transition[];
-  fps: number;
-  width: number;
-  height: number;
-  inPoint?: number | null;
-  outPoint?: number | null;
-  keyframes?: ItemKeyframes[];
-  backgroundColor?: string;
-  busAudioEq?: AudioEqSettings;
-  masterBusDb?: number;
-  compositions?: SubComposition[];
-  media?: HeadlessMediaSource[];
-  settings: ClientExportSettings;
-  outputFileName?: string;
+  tracks: TimelineTrack[]
+  items: TimelineItem[]
+  transitions?: Transition[]
+  fps: number
+  width: number
+  height: number
+  inPoint?: number | null
+  outPoint?: number | null
+  keyframes?: ItemKeyframes[]
+  backgroundColor?: string
+  busAudioEq?: AudioEqSettings
+  masterBusDb?: number
+  compositions?: SubComposition[]
+  media?: HeadlessMediaSource[]
+  settings: ClientExportSettings
+  outputFileName?: string
   /** Fail before rendering if any validation warning was collected. */
-  strict?: boolean;
+  strict?: boolean
   /** Load-time validation findings collected by the caller (renderProject). */
-  validationWarnings?: HeadlessRenderWarning[];
+  validationWarnings?: HeadlessRenderWarning[]
   /**
    * EmbeddableCut: the compositions store already holds these compositions,
    * live (an SDK render); read them rather than overwrite the editor's.
    */
-  liveCompositions?: boolean;
+  liveCompositions?: boolean
   /**
    * EmbeddableCut: what to do with GPU effects where WebGPU is unavailable;
    * `'require'` (the default) refuses the render.
    */
-  gpuEffects?: GpuEffectsPolicy;
+  gpuEffects?: GpuEffectsPolicy
   /** Defaults to the driver's `__embeddablecutProgress` binding. */
-  onProgress?: ProgressSink;
+  onProgress?: ProgressSink
   /** Defaults to a download the driver catches. */
-  deliver?: RenderDelivery;
+  deliver?: RenderDelivery
   /**
    * EmbeddableCut: takes the encoded bytes as they're written, at their
    * offsets, in place of `deliver`, so the file is never whole in memory.
    */
-  output?: ExportOutputStream;
+  output?: ExportOutputStream
   /**
    * EmbeddableCut: takes the video frames in place of the browser's encoder,
    * for a driver that encodes them itself; the file then holds the rest.
    */
-  videoFrames?: ExportVideoFrameSink;
+  videoFrames?: ExportVideoFrameSink
 }
 
 /** Render a full Project object (runs migrations, then extracts the timeline). */
 export interface HeadlessProjectInput {
-  project: Project;
-  settings: ClientExportSettings;
-  media?: HeadlessMediaSource[];
+  project: Project
+  settings: ClientExportSettings
+  media?: HeadlessMediaSource[]
   /** When true (default), ignore the project's in/out points and render everything. */
-  renderWholeProject?: boolean;
+  renderWholeProject?: boolean
   /**
    * Explicit render range in project frames. When provided, overrides both the
    * project's stored in/out points and renderWholeProject. Useful for rendering
    * a slice of a long project from the CLI.
    */
-  inPoint?: number | null;
-  outPoint?: number | null;
-  outputFileName?: string;
+  inPoint?: number | null
+  outPoint?: number | null
+  outputFileName?: string
   /** Fail before rendering if any validation warning was collected. */
-  strict?: boolean;
+  strict?: boolean
   /**
    * EmbeddableCut: the compositions store already holds these compositions,
    * live (an SDK render); read them rather than overwrite the editor's.
    */
-  liveCompositions?: boolean;
+  liveCompositions?: boolean
   /** EmbeddableCut: as `HeadlessTimelineInput.gpuEffects`. */
-  gpuEffects?: GpuEffectsPolicy;
-  onProgress?: ProgressSink;
-  deliver?: RenderDelivery;
+  gpuEffects?: GpuEffectsPolicy
+  onProgress?: ProgressSink
+  deliver?: RenderDelivery
   /** EmbeddableCut: as `HeadlessRenderInput.output` and `videoFrames`. */
-  output?: ExportOutputStream;
-  videoFrames?: ExportVideoFrameSink;
+  output?: ExportOutputStream
+  videoFrames?: ExportVideoFrameSink
 }
 
 export interface HeadlessRenderSummary {
-  ok: true;
-  mimeType: string;
-  fileSize: number;
-  durationSeconds: number;
-  fileName: string;
+  ok: true
+  mimeType: string
+  fileSize: number
+  durationSeconds: number
+  fileName: string
   /** Settings actually used after browser capability adaptation. */
-  effectiveSettings: ClientExportSettings;
+  effectiveSettings: ClientExportSettings
   /** Non-fatal, machine-readable render degradations. */
-  warnings: HeadlessRenderWarning[];
+  warnings: HeadlessRenderWarning[]
 }
 
 export interface HeadlessRenderWarning {
   code:
-    | "CODEC_FALLBACK"
-    | "WEBGPU_TRANSITION_FALLBACK"
-    | "WEBGPU_EFFECTS_SKIPPED"
-    | "FONTS_NOT_APPLIED"
-    | "NO_AUDIO_IN_MIX"
-    | ProjectWarning["code"]
-    | "SOURCE_RANGE_EXCEEDED"
-    | "TRANSITION_CLIP_NOT_FOUND"
-    | "TRANSITION_CROSS_TRACK"
-    | "TRANSITION_NOT_ADJACENT"
-    | "TRANSITION_MISSING_PRESENTATION"
-    | "TRANSITION_INVALID_DIRECTION"
-    | "TRANSITION_UNSUPPORTED_PRESENTATION"
-    | "TRANSFORM_PARENT_NOT_FOUND"
-    | "TRANSFORM_PARENT_CYCLE"
-    | "TRANSFORM_PARENT_INVALID_TYPE";
-  message: string;
-  details?: Record<string, unknown>;
+    | 'CODEC_FALLBACK'
+    | 'WEBGPU_TRANSITION_FALLBACK'
+    | 'WEBGPU_EFFECTS_SKIPPED'
+    | 'FONTS_NOT_APPLIED'
+    | 'NO_AUDIO_IN_MIX'
+    | ProjectWarning['code']
+    | 'SOURCE_RANGE_EXCEEDED'
+    | 'TRANSITION_CLIP_NOT_FOUND'
+    | 'TRANSITION_CROSS_TRACK'
+    | 'TRANSITION_NOT_ADJACENT'
+    | 'TRANSITION_MISSING_PRESENTATION'
+    | 'TRANSITION_INVALID_DIRECTION'
+    | 'TRANSITION_UNSUPPORTED_PRESENTATION'
+    | 'TRANSFORM_PARENT_NOT_FOUND'
+    | 'TRANSFORM_PARENT_CYCLE'
+    | 'TRANSFORM_PARENT_INVALID_TYPE'
+  message: string
+  details?: Record<string, unknown>
 }
 
-function projectWarningsToHeadless(
-  warnings: ProjectWarning[],
-): HeadlessRenderWarning[] {
+function projectWarningsToHeadless(warnings: ProjectWarning[]): HeadlessRenderWarning[] {
   return warnings.map((w) => ({
     code: w.code,
     message: w.message,
@@ -392,7 +363,7 @@ function projectWarningsToHeadless(
       ...(w.trackId ? { trackId: w.trackId } : {}),
       ...(w.compositionId ? { compositionId: w.compositionId } : {}),
     },
-  }));
+  }))
 }
 
 /** Source-overrun findings for top-level and sub-composition items. */
@@ -404,27 +375,25 @@ function sourceRangeWarnings(
 ): HeadlessRenderWarning[] {
   const allItems = [
     ...items,
-    ...(compositions ?? []).flatMap(
-      (comp) => (comp.items ?? []) as TimelineItem[],
-    ),
-  ];
+    ...(compositions ?? []).flatMap((comp) => (comp.items ?? []) as TimelineItem[]),
+  ]
   return collectSourceRangeFindings(allItems, mediaById, fps).map((f) => ({
-    code: "SOURCE_RANGE_EXCEEDED" as const,
+    code: 'SOURCE_RANGE_EXCEEDED' as const,
     message:
       `Item "${f.itemId}" needs ${f.neededSeconds.toFixed(2)}s of media "${f.mediaId}" ` +
       `but only ${f.availableSeconds.toFixed(2)}s exist — the tail renders black/silent`,
     details: { ...f },
-  }));
+  }))
 }
 
 const TRANSITION_WARNING_CODES = {
-  clip_not_found: "TRANSITION_CLIP_NOT_FOUND",
-  cross_track: "TRANSITION_CROSS_TRACK",
-  not_adjacent: "TRANSITION_NOT_ADJACENT",
-  missing_presentation: "TRANSITION_MISSING_PRESENTATION",
-  invalid_direction: "TRANSITION_INVALID_DIRECTION",
-  unsupported_presentation: "TRANSITION_UNSUPPORTED_PRESENTATION",
-} as const;
+  clip_not_found: 'TRANSITION_CLIP_NOT_FOUND',
+  cross_track: 'TRANSITION_CROSS_TRACK',
+  not_adjacent: 'TRANSITION_NOT_ADJACENT',
+  missing_presentation: 'TRANSITION_MISSING_PRESENTATION',
+  invalid_direction: 'TRANSITION_INVALID_DIRECTION',
+  unsupported_presentation: 'TRANSITION_UNSUPPORTED_PRESENTATION',
+} as const
 
 /** Transitions that would silently never render (or degrade to a hard cut). */
 function transitionWarnings(
@@ -434,30 +403,26 @@ function transitionWarnings(
   // Canvas2D fallback covers only a handful and the rest become hard cuts.
   options: { gpuAvailable: boolean } = { gpuAvailable: false },
 ): HeadlessRenderWarning[] {
-  return collectTransitionFindings(transitions ?? [], items, options).map(
-    (f) => ({
-      code: TRANSITION_WARNING_CODES[f.kind],
-      message: f.message,
-      details: { transitionId: f.transitionId },
-    }),
-  );
+  return collectTransitionFindings(transitions ?? [], items, options).map((f) => ({
+    code: TRANSITION_WARNING_CODES[f.kind],
+    message: f.message,
+    details: { transitionId: f.transitionId },
+  }))
 }
 
 const TRANSFORM_PARENT_WARNING_CODES = {
-  parent_not_found: "TRANSFORM_PARENT_NOT_FOUND",
-  cycle: "TRANSFORM_PARENT_CYCLE",
-  invalid_type: "TRANSFORM_PARENT_INVALID_TYPE",
-} as const;
+  parent_not_found: 'TRANSFORM_PARENT_NOT_FOUND',
+  cycle: 'TRANSFORM_PARENT_CYCLE',
+  invalid_type: 'TRANSFORM_PARENT_INVALID_TYPE',
+} as const
 
 /** Transform-parent bindings that silently degrade (rig parts render unparented). */
-function transformParentWarnings(
-  items: readonly TimelineItem[],
-): HeadlessRenderWarning[] {
+function transformParentWarnings(items: readonly TimelineItem[]): HeadlessRenderWarning[] {
   return collectTransformParentFindings(items).map((f) => ({
     code: TRANSFORM_PARENT_WARNING_CODES[f.kind],
     message: f.message,
     details: { itemId: f.itemId },
-  }));
+  }))
 }
 
 /**
@@ -469,20 +434,18 @@ async function collectSilentMixWarnings(
   mediaById: Map<string, MediaMetadata>,
   strict: boolean | undefined,
 ): Promise<HeadlessRenderWarning[]> {
-  if (!hasAudioCapableItems(composition.tracks, mediaById)) return [];
-  if (await hasAudioContent(composition)) return [];
+  if (!hasAudioCapableItems(composition.tracks, mediaById)) return []
+  if (await hasAudioContent(composition)) return []
   const warning: HeadlessRenderWarning = {
-    code: "NO_AUDIO_IN_MIX",
+    code: 'NO_AUDIO_IN_MIX',
     message:
-      "Composition contains items with audio, but the final mix has zero audible segments — the output file will have NO audio track",
-  };
-  log.warn(warning.message);
-  if (strict) {
-    throw new Error(
-      `Strict validation failed (render): ${warning.code}: ${warning.message}`,
-    );
+      'Composition contains items with audio, but the final mix has zero audible segments — the output file will have NO audio track',
   }
-  return [warning];
+  log.warn(warning.message)
+  if (strict) {
+    throw new Error(`Strict validation failed (render): ${warning.code}: ${warning.message}`)
+  }
+  return [warning]
 }
 
 /** Merge caller findings with source-overrun checks and report them. */
@@ -499,9 +462,9 @@ function runLoadValidation(
     ...sourceRangeWarnings(items, compositions, mediaById, fps),
     ...transitionWarnings(input.transitions, items, { gpuAvailable }),
     ...transformParentWarnings(items),
-  ];
-  reportValidationWarnings(validationWarnings, input.strict, "render");
-  return validationWarnings;
+  ]
+  reportValidationWarnings(validationWarnings, input.strict, 'render')
+  return validationWarnings
 }
 
 /** Log every validation warning; in strict mode abort before any rendering. */
@@ -511,23 +474,21 @@ function reportValidationWarnings(
   context: string,
 ): void {
   for (const w of warnings) {
-    log.warn(`[validation] ${w.message}`, { code: w.code, ...w.details });
+    log.warn(`[validation] ${w.message}`, { code: w.code, ...w.details })
   }
   if (strict && warnings.length > 0) {
     throw new Error(
       `Strict validation failed (${context}): ${warnings.length} warning(s) — ` +
-        warnings.map((w) => `${w.code}: ${w.message}`).join("; "),
-    );
+        warnings.map((w) => `${w.code}: ${w.message}`).join('; '),
+    )
   }
 }
 
 function reportProgress(progress: RenderProgress): void {
-  const sink = (
-    globalThis as unknown as { __embeddablecutProgress?: ProgressSink }
-  ).__embeddablecutProgress;
-  if (!sink) return;
+  const sink = (globalThis as unknown as { __embeddablecutProgress?: ProgressSink }).__embeddablecutProgress
+  if (!sink) return
   try {
-    sink(progress);
+    sink(progress)
   } catch {
     // The driver-side binding may be torn down mid-render; ignore.
   }
@@ -540,38 +501,35 @@ function reportProgress(progress: RenderProgress): void {
  * so large clips stream instead of being held fully in memory.
  */
 function registerMediaUrls(media: HeadlessMediaSource[] | undefined): void {
-  if (!media?.length) return;
+  if (!media?.length) return
   for (const { mediaId, url, metadata } of media) {
     // URL media resolves through the remote media service once seeded, which
     // reads it through the shared range cache.
-    if (metadata?.storageType === "url") continue;
-    if (blobUrlManager.get(mediaId)) continue;
-    blobUrlManager.registerUrl(mediaId, url);
+    if (metadata?.storageType === 'url') continue
+    if (blobUrlManager.get(mediaId)) continue
+    blobUrlManager.registerUrl(mediaId, url)
   }
 }
 
 function triggerDownload(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = fileName;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = fileName
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
   // Defer revoke so the browser/Playwright has time to start the download.
-  setTimeout(() => URL.revokeObjectURL(url), 120_000);
+  setTimeout(() => URL.revokeObjectURL(url), 120_000)
 }
 
 function defaultFileName(settings: ClientExportSettings): string {
-  return `embeddablecut-export.${settings.container}`;
+  return `embeddablecut-export.${settings.container}`
 }
 
-function effectiveFileName(
-  requested: string | undefined,
-  settings: ClientExportSettings,
-): string {
-  if (!requested) return defaultFileName(settings);
-  return `${requested.replace(/\.[^./\\]+$/, "")}.${settings.container}`;
+function effectiveFileName(requested: string | undefined, settings: ClientExportSettings): string {
+  if (!requested) return defaultFileName(settings)
+  return `${requested.replace(/\.[^./\\]+$/, '')}.${settings.container}`
 }
 
 /**
@@ -582,22 +540,20 @@ function effectiveFileName(
  * stick.
  */
 async function detectWebGpu(): Promise<boolean> {
-  return (await EffectsPipeline.requestCachedDevice()) !== null;
+  return (await EffectsPipeline.requestCachedDevice()) !== null
 }
 
 const hasEnabledEffects = (items: Array<{ effects?: ItemEffect[] }>): boolean =>
-  items.some((item) => item.effects?.some((effect) => effect.enabled));
+  items.some((item) => item.effects?.some((effect) => effect.enabled))
 
 /** Whether the render needs WebGPU: GPU effects have no Canvas2D fallback. */
 function compositionUsesGpuEffects(
   composition: CompositionInputProps,
   compositions: SubComposition[],
 ): boolean {
-  const topLevel = (composition.tracks ?? []).flatMap(
-    (track) => track.items ?? [],
-  );
-  if (hasEnabledEffects(topLevel)) return true;
-  return compositions.some((comp) => hasEnabledEffects(comp.items ?? []));
+  const topLevel = (composition.tracks ?? []).flatMap((track) => track.items ?? [])
+  if (hasEnabledEffects(topLevel)) return true
+  return compositions.some((comp) => hasEnabledEffects(comp.items ?? []))
 }
 
 /**
@@ -614,18 +570,18 @@ async function assertGpuForComposition(
   compositions: SubComposition[],
   policy?: GpuEffectsPolicy,
 ): Promise<HeadlessRenderWarning[]> {
-  const needsGpuEffects = compositionUsesGpuEffects(composition, compositions);
-  const hasTransitions = (composition.transitions?.length ?? 0) > 0;
-  if (!needsGpuEffects && !hasTransitions) return [];
+  const needsGpuEffects = compositionUsesGpuEffects(composition, compositions)
+  const hasTransitions = (composition.transitions?.length ?? 0) > 0
+  if (!needsGpuEffects && !hasTransitions) return []
 
   const warnings = gpuFallbackFindings({
     usesGpuEffects: needsGpuEffects,
     hasTransitions,
     gpuAvailable: await detectWebGpu(),
     policy,
-  });
-  for (const warning of warnings) log.warn(warning.message);
-  return warnings;
+  })
+  for (const warning of warnings) log.warn(warning.message)
+  return warnings
 }
 
 /**
@@ -635,70 +591,58 @@ async function assertGpuForComposition(
 async function adaptVideoSettings(
   requestedSettings: ClientExportSettings,
   encodesVideo: boolean,
-): Promise<{
-  settings: ClientExportSettings;
-  warnings: HeadlessRenderWarning[];
-}> {
-  const settings = structuredClone(requestedSettings);
-  if (settings.mode === "audio") return { settings, warnings: [] };
+): Promise<{ settings: ClientExportSettings; warnings: HeadlessRenderWarning[] }> {
+  const settings = structuredClone(requestedSettings)
+  if (settings.mode === 'audio') return { settings, warnings: [] }
   // EmbeddableCut: frames encoded by the driver don't need the browser's encoder.
   if (!encodesVideo) {
-    settings.audioCodec = getDefaultAudioCodec(settings.container);
-    return { settings, warnings: [] };
+    settings.audioCodec = getDefaultAudioCodec(settings.container)
+    return { settings, warnings: [] }
   }
   const testOverride = (
     globalThis as unknown as {
-      __embeddablecutSupportedCodecsOverride?: Awaited<
-        ReturnType<typeof getSupportedCodecs>
-      >;
+      __embeddablecutSupportedCodecsOverride?: Awaited<ReturnType<typeof getSupportedCodecs>>
     }
-  ).__embeddablecutSupportedCodecsOverride;
+  ).__embeddablecutSupportedCodecsOverride
   const supported =
     testOverride ??
     (await getSupportedCodecs({
       width: settings.resolution.width,
       height: settings.resolution.height,
       bitrate: settings.videoBitrate,
-    }));
+    }))
   if (supported.includes(settings.codec)) {
-    settings.audioCodec = getDefaultAudioCodec(settings.container);
-    return { settings, warnings: [] };
+    settings.audioCodec = getDefaultAudioCodec(settings.container)
+    return { settings, warnings: [] }
   }
 
-  const container = settings.container as ClientVideoContainer;
+  const container = settings.container as ClientVideoContainer
   const fallback =
-    selectFallbackVideoCodec(supported, container) ??
-    selectFallbackVideoCodec(supported);
+    selectFallbackVideoCodec(supported, container) ?? selectFallbackVideoCodec(supported)
   if (!fallback) {
     throw new Error(
-      `No supported video codec available (requested ${settings.codec}; browser supports: ${supported.join(", ") || "none"})`,
-    );
+      `No supported video codec available (requested ${settings.codec}; browser supports: ${supported.join(', ') || 'none'})`,
+    )
   }
-  const requested = settings.codec;
-  const effectiveContainer = getPreferredContainerForCodec(fallback);
+  const requested = settings.codec
+  const effectiveContainer = getPreferredContainerForCodec(fallback)
   const warning: HeadlessRenderWarning = {
-    code: "CODEC_FALLBACK",
+    code: 'CODEC_FALLBACK',
     message: `Requested video codec ${requested} is unsupported; using ${fallback}/${effectiveContainer}`,
-    details: {
-      requestedCodec: requested,
-      effectiveCodec: fallback,
-      effectiveContainer,
-    },
-  };
+    details: { requestedCodec: requested, effectiveCodec: fallback, effectiveContainer },
+  }
   log.warn(warning.message, {
     requested,
     fallback,
     container: effectiveContainer,
-  });
-  settings.codec = fallback;
-  settings.container = effectiveContainer;
-  settings.audioCodec = getDefaultAudioCodec(effectiveContainer);
-  return { settings, warnings: [warning] };
+  })
+  settings.codec = fallback
+  settings.container = effectiveContainer
+  settings.audioCodec = getDefaultAudioCodec(effectiveContainer)
+  return { settings, warnings: [warning] }
 }
 
-export async function renderTimeline(
-  input: HeadlessTimelineInput,
-): Promise<HeadlessRenderSummary> {
+export async function renderTimeline(input: HeadlessTimelineInput): Promise<HeadlessRenderSummary> {
   const {
     tracks,
     items,
@@ -715,9 +659,9 @@ export async function renderTimeline(
     compositions = [],
     media,
     settings: requestedSettings,
-  } = input;
+  } = input
 
-  log.info("Headless render starting", {
+  log.info('Headless render starting', {
     mode: requestedSettings.mode,
     codec: requestedSettings.codec,
     container: requestedSettings.container,
@@ -727,36 +671,25 @@ export async function renderTimeline(
     items: items.length,
     compositions: compositions.length,
     media: media?.length ?? 0,
-  });
+  })
 
   // Seed sub-compositions so the engine can resolve compound clips.
-  if (!input.liveCompositions)
-    useCompositionsStore.getState().setCompositions(compositions);
+  if (!input.liveCompositions) useCompositionsStore.getState().setCompositions(compositions)
 
   // Register media URLs (range-streamed by mediabunny) so resolveMediaUrls()
   // and the engine's sub-comp media lookup resolve without the storage layer.
-  registerMediaUrls(media);
+  registerMediaUrls(media)
   // Seed media metadata so codec lookups resolve (enables AC-3/E-AC-3 audio).
-  seedMediaLibrary(media);
+  seedMediaLibrary(media)
 
-  const { settings, warnings } = await adaptVideoSettings(
-    requestedSettings,
-    !input.videoFrames,
-  );
+  const { settings, warnings } = await adaptVideoSettings(requestedSettings, !input.videoFrames)
 
   // Load-time validation: caller-collected findings (project normalization)
   // plus source-overrun checks. Logged always; fatal before render in --strict.
-  const mediaById = buildMediaMetadataMap(media);
+  const mediaById = buildMediaMetadataMap(media)
   warnings.unshift(
-    ...runLoadValidation(
-      input,
-      items,
-      compositions,
-      fps,
-      mediaById,
-      await detectWebGpu(),
-    ),
-  );
+    ...runLoadValidation(input, items, compositions, fps, mediaById, await detectWebGpu()),
+  )
 
   const composition: CompositionInputProps = convertTimelineToComposition(
     tracks,
@@ -771,30 +704,20 @@ export async function renderTimeline(
     backgroundColor,
     busAudioEq,
     masterBusDb,
-  );
+  )
 
-  warnings.push(...(await prepareFonts(composition.tracks)));
+  warnings.push(...(await prepareFonts(composition.tracks)))
 
   // Fail loudly if the project needs WebGPU (effects) but it isn't available.
-  warnings.push(
-    ...(await assertGpuForComposition(
-      composition,
-      compositions,
-      input.gpuEffects,
-    )),
-  );
+  warnings.push(...(await assertGpuForComposition(composition, compositions, input.gpuEffects)))
 
   // Resolve top-level media (mediaId -> seeded blob URL). Export never uses proxies.
-  composition.tracks = await resolveMediaUrls(composition.tracks, {
-    useProxy: false,
-  });
+  composition.tracks = await resolveMediaUrls(composition.tracks, { useProxy: false })
 
   // Silent-failure guard: items with audio present but zero audible segments in
   // the final mix is almost always an authoring/engine bug, not intent. (In
   // audio-only mode renderAudioOnly additionally throws on an empty mix.)
-  warnings.push(
-    ...(await collectSilentMixWarnings(composition, mediaById, input.strict)),
-  );
+  warnings.push(...(await collectSilentMixWarnings(composition, mediaById, input.strict)))
 
   const engineOptions = {
     settings,
@@ -802,21 +725,21 @@ export async function renderTimeline(
     onProgress: input.onProgress ?? reportProgress,
     output: input.output,
     videoFrames: input.videoFrames,
-  };
+  }
   const result =
-    settings.mode === "audio"
+    settings.mode === 'audio'
       ? await renderAudioOnly(engineOptions)
-      : await renderComposition(engineOptions);
+      : await renderComposition(engineOptions)
 
-  const fileName = effectiveFileName(input.outputFileName, settings);
-  if (!input.output) (input.deliver ?? triggerDownload)(result.blob, fileName);
+  const fileName = effectiveFileName(input.outputFileName, settings)
+  if (!input.output) (input.deliver ?? triggerDownload)(result.blob, fileName)
 
-  log.info("Headless render complete", {
+  log.info('Headless render complete', {
     mimeType: result.mimeType,
     fileSize: result.fileSize,
     durationSeconds: result.duration,
     fileName,
-  });
+  })
 
   return {
     ok: true,
@@ -826,32 +749,23 @@ export async function renderTimeline(
     fileName,
     effectiveSettings: settings,
     warnings,
-  };
+  }
 }
 
-export async function renderProject(
-  input: HeadlessProjectInput,
-): Promise<HeadlessRenderSummary> {
-  const {
-    project: rawProject,
-    settings,
-    media,
-    renderWholeProject = true,
-    outputFileName,
-  } = input;
-  const { project, warnings: projectWarnings } = migrateProject(rawProject);
-  const timeline = project.timeline;
+export async function renderProject(input: HeadlessProjectInput): Promise<HeadlessRenderSummary> {
+  const { project: rawProject, settings, media, renderWholeProject = true, outputFileName } = input
+  const { project, warnings: projectWarnings } = migrateProject(rawProject)
+  const timeline = project.timeline
   if (!timeline) {
-    throw new Error("Project has no timeline to render");
+    throw new Error('Project has no timeline to render')
   }
 
-  const meta = project.metadata;
-  const projectFps = meta?.fps ?? 30;
+  const meta = project.metadata
+  const projectFps = meta?.fps ?? 30
   // EmbeddableCut: the renderer draws at the timeline's rate, so a video at
   // another rate moves the timeline there, every frame count keeping its time.
   // An explicit range is already in the output's frames.
-  const fps =
-    settings.mode === "video" && settings.fps > 0 ? settings.fps : projectFps;
+  const fps = settings.mode === 'video' && settings.fps > 0 ? settings.fps : projectFps
   const { main, compositions } = convertProjectFrameRate(
     {
       items: (timeline.items ?? []) as unknown as TimelineItem[],
@@ -864,18 +778,18 @@ export async function renderProject(
     (timeline.compositions ?? []) as unknown as SubComposition[],
     projectFps,
     fps,
-  );
-  const hasExplicitRange = input.inPoint != null || input.outPoint != null;
+  )
+  const hasExplicitRange = input.inPoint != null || input.outPoint != null
   const inPoint = hasExplicitRange
     ? (input.inPoint ?? null)
     : renderWholeProject
       ? null
-      : main.inPoint;
+      : main.inPoint
   const outPoint = hasExplicitRange
     ? (input.outPoint ?? null)
     : renderWholeProject
       ? null
-      : main.outPoint;
+      : main.outPoint
 
   return renderTimeline({
     tracks: (timeline.tracks ?? []) as unknown as TimelineTrack[],
@@ -902,7 +816,7 @@ export async function renderProject(
     deliver: input.deliver,
     output: input.output,
     videoFrames: input.videoFrames,
-  });
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -911,87 +825,87 @@ export async function renderProject(
 
 /** Grab one frame from a Project as an image (default: full-res PNG). */
 export interface HeadlessFrameInput {
-  project: Project;
-  media?: HeadlessMediaSource[];
+  project: Project
+  media?: HeadlessMediaSource[]
   /** Project-frame index to render. Takes precedence over `atSeconds`. */
-  frame?: number;
+  frame?: number
   /** Time (seconds) to render; converted to a frame with the project fps. */
-  atSeconds?: number;
+  atSeconds?: number
   /** Output size. Defaults to the project resolution (full quality). */
-  width?: number;
-  height?: number;
-  format?: "image/png" | "image/jpeg" | "image/webp";
-  quality?: number;
-  outputFileName?: string;
+  width?: number
+  height?: number
+  format?: 'image/png' | 'image/jpeg' | 'image/webp'
+  quality?: number
+  outputFileName?: string
   /** Fail before rendering if any validation warning was collected. */
-  strict?: boolean;
+  strict?: boolean
   /**
    * EmbeddableCut: the compositions store already holds these compositions,
    * live (an SDK render); read them rather than overwrite the editor's.
    */
-  liveCompositions?: boolean;
+  liveCompositions?: boolean
   /**
    * EmbeddableCut: where the frame is composed, as an export's `composeOn`.
    * `auto` by default, as an export, so the grab shows what an export composes.
    */
-  composeOn?: ComposeOn;
+  composeOn?: ComposeOn
   /**
    * EmbeddableCut: as `HeadlessTimelineInput.gpuEffects`. A grab where WebGPU
    * is unavailable draws what the preview shows, with `WEBGPU_EFFECTS_SKIPPED`.
    */
-  gpuEffects?: GpuEffectsPolicy;
-  deliver?: RenderDelivery;
+  gpuEffects?: GpuEffectsPolicy
+  deliver?: RenderDelivery
 }
 
 export interface HeadlessFrameSummary {
-  ok: true;
-  frame: number;
-  atSeconds: number;
-  width: number;
-  height: number;
-  format: string;
-  fileSize: number;
-  fileName: string;
+  ok: true
+  frame: number
+  atSeconds: number
+  width: number
+  height: number
+  format: string
+  fileSize: number
+  fileName: string
   /** Same diagnostic channel as a full render — a frame grab can degrade too. */
-  warnings: HeadlessRenderWarning[];
+  warnings: HeadlessRenderWarning[]
 }
 
 /** Inspect the computed on-canvas layout (bounding boxes) at a frame. */
 export interface HeadlessLayoutInput {
-  project: Project;
-  media?: HeadlessMediaSource[];
-  frame?: number;
-  atSeconds?: number;
+  project: Project
+  media?: HeadlessMediaSource[]
+  frame?: number
+  atSeconds?: number
   /** Fail if any validation warning was collected. */
-  strict?: boolean;
+  strict?: boolean
 }
 
 /** One styled sub-range of an inline-flowed line, in canvas coordinates. */
 interface TextLayoutSpan {
-  text: string;
-  x: number;
-  width: number;
-  color: string;
+  text: string
+  x: number
+  width: number
+  color: string
 }
 
 interface TextLayoutLine {
-  text: string;
+  text: string
   /** Canvas-space left edge of the occupied line box. */
-  x: number;
+  x: number
   /** Canvas-space top of the line box. */
-  y: number;
+  y: number
   /** Canvas-space alphabetic baseline. */
-  baseline: number;
+  baseline: number
   /** Advance width incl. trailing letter-spacing. */
-  width: number;
+  width: number
   /** Visible ink width (excludes trailing letter-spacing). */
-  inkWidth: number;
-  height: number;
-  color: string;
-  fontSize: number;
-  letterSpacing: number;
+  inkWidth: number
+  height: number
+  color: string
+  fontSize: number
+  letterSpacing: number
   /** Present only for `spanLayout: 'inline'` items. */
-  spans?: TextLayoutSpan[];
+  spans?: TextLayoutSpan[]
 }
 
 /**
@@ -1002,76 +916,70 @@ interface TextLayoutLine {
  */
 interface TextLayoutInfo {
   /** The auto-expanded text box (canvas-space). */
-  box: { x: number; y: number; width: number; height: number };
-  lines: TextLayoutLine[];
-  background?: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    radius: number;
-  };
+  box: { x: number; y: number; width: number; height: number }
+  lines: TextLayoutLine[]
+  background?: { x: number; y: number; width: number; height: number; radius: number }
 }
 
 interface LayoutBox {
-  id: string;
-  type: TimelineItem["type"];
-  trackId: string;
-  from: number;
-  durationInFrames: number;
+  id: string
+  type: TimelineItem['type']
+  trackId: string
+  from: number
+  durationInFrames: number
   /** Canvas-space top-left corner (px), origin at canvas top-left. */
-  x: number;
-  y: number;
+  x: number
+  y: number
   /** Bounding-box size (px). For text this is the auto-expanded text box. */
-  width: number;
-  height: number;
-  opacity: number;
-  rotation: number;
-  cornerRadius: number;
+  width: number
+  height: number
+  opacity: number
+  rotation: number
+  cornerRadius: number
   /** Active at this frame, on a visible track, not fully transparent. */
-  visible: boolean;
+  visible: boolean
   /** Draw order (higher = composited on top). */
-  z: number;
-  text?: string;
-  textAlign?: string;
-  verticalAlign?: string;
-  fontSize?: number;
-  textLayout?: TextLayoutInfo;
+  z: number
+  text?: string
+  textAlign?: string
+  verticalAlign?: string
+  fontSize?: number
+  textLayout?: TextLayoutInfo
 }
 
 export interface HeadlessLayoutResult {
-  frame: number;
-  atSeconds: number;
-  canvas: { width: number; height: number; fps: number };
-  items: LayoutBox[];
+  frame: number
+  atSeconds: number
+  canvas: { width: number; height: number; fps: number }
+  items: LayoutBox[]
   /** Font failures make the reported text boxes untrustworthy — say so. */
-  warnings: HeadlessRenderWarning[];
+  warnings: HeadlessRenderWarning[]
 }
 
 interface MigratedTimelineView {
-  tracks: TimelineTrack[];
-  items: TimelineItem[];
-  transitions: Transition[];
-  keyframes: ItemKeyframes[];
-  compositions: SubComposition[];
-  fps: number;
-  width: number;
-  height: number;
-  backgroundColor?: string;
-  busAudioEq?: AudioEqSettings;
-  masterBusDb?: number;
+  tracks: TimelineTrack[]
+  items: TimelineItem[]
+  transitions: Transition[]
+  keyframes: ItemKeyframes[]
+  compositions: SubComposition[]
+  fps: number
+  width: number
+  height: number
+  backgroundColor?: string
+  busAudioEq?: AudioEqSettings
+  masterBusDb?: number
   /** Non-fatal findings from project normalization (overlap repairs etc.). */
-  projectWarnings: ProjectWarning[];
+  projectWarnings: ProjectWarning[]
 }
 
 /** Migrate a raw project and extract the fields the composition builder needs. */
 // Keep this declarative default mapping together instead of splitting assignments into helpers.
 // fallow-ignore-next-line complexity
 function extractTimeline(rawProject: Project): MigratedTimelineView {
-  const { project, warnings: projectWarnings } = migrateProject(rawProject);
-  const timeline = project.timeline;
-  if (!timeline) throw new Error("Project has no timeline");
-  const meta = project.metadata;
+  const { project, warnings: projectWarnings } = migrateProject(rawProject)
+  const timeline = project.timeline
+  if (!timeline) throw new Error('Project has no timeline')
+  const meta = project.metadata
   return {
     projectWarnings,
     tracks: (timeline.tracks ?? []) as unknown as TimelineTrack[],
@@ -1085,15 +993,15 @@ function extractTimeline(rawProject: Project): MigratedTimelineView {
     backgroundColor: meta?.backgroundColor,
     busAudioEq: timeline.busAudioEq,
     masterBusDb: timeline.masterBusDb,
-  };
+  }
 }
 
 function resolveTargetFrame(
   view: MigratedTimelineView,
   input: HeadlessFrameInput | HeadlessLayoutInput,
 ): number {
-  if (input.frame != null) return Math.max(0, Math.round(input.frame));
-  return Math.max(0, Math.round((input.atSeconds ?? 0) * view.fps));
+  if (input.frame != null) return Math.max(0, Math.round(input.frame))
+  return Math.max(0, Math.round((input.atSeconds ?? 0) * view.fps))
 }
 
 function buildComposition(view: MigratedTimelineView): CompositionInputProps {
@@ -1110,7 +1018,7 @@ function buildComposition(view: MigratedTimelineView): CompositionInputProps {
     view.backgroundColor,
     view.busAudioEq,
     view.masterBusDb,
-  );
+  )
 }
 
 /**
@@ -1120,12 +1028,10 @@ function buildComposition(view: MigratedTimelineView): CompositionInputProps {
  */
 // Browser-harness driver; exercised end-to-end by the headless chrome contract suite
 // fallow-ignore-next-line complexity
-export async function renderFrame(
-  input: HeadlessFrameInput,
-): Promise<HeadlessFrameSummary> {
-  const view = extractTimeline(input.project);
-  const gpuAvailable = await detectWebGpu();
-  const frame = resolveTargetFrame(view, input);
+export async function renderFrame(input: HeadlessFrameInput): Promise<HeadlessFrameSummary> {
+  const view = extractTimeline(input.project)
+  const gpuAvailable = await detectWebGpu()
+  const frame = resolveTargetFrame(view, input)
   const validationWarnings = [
     ...projectWarningsToHeadless(view.projectWarnings),
     ...sourceRangeWarnings(
@@ -1136,32 +1042,25 @@ export async function renderFrame(
     ),
     ...transitionWarnings(view.transitions, view.items, { gpuAvailable }),
     ...transformParentWarnings(view.items),
-  ];
-  reportValidationWarnings(validationWarnings, input.strict, "frame");
+  ]
+  reportValidationWarnings(validationWarnings, input.strict, 'frame')
 
-  if (!input.liveCompositions)
-    useCompositionsStore.getState().setCompositions(view.compositions);
-  registerMediaUrls(input.media);
-  seedMediaLibrary(input.media);
+  if (!input.liveCompositions) useCompositionsStore.getState().setCompositions(view.compositions)
+  registerMediaUrls(input.media)
+  seedMediaLibrary(input.media)
 
-  const composition = buildComposition(view);
+  const composition = buildComposition(view)
   // Same font gate as the full render — a single frame grab that quietly used the
   // fallback family would be indistinguishable from a correct one.
-  const warnings = await prepareFonts(composition.tracks);
+  const warnings = await prepareFonts(composition.tracks)
   warnings.push(
-    ...(await assertGpuForComposition(
-      composition,
-      view.compositions,
-      input.gpuEffects,
-    )),
-  );
-  composition.tracks = await resolveMediaUrls(composition.tracks, {
-    useProxy: false,
-  });
+    ...(await assertGpuForComposition(composition, view.compositions, input.gpuEffects)),
+  )
+  composition.tracks = await resolveMediaUrls(composition.tracks, { useProxy: false })
 
-  const outWidth = input.width ?? view.width;
-  const outHeight = input.height ?? view.height;
-  const format = input.format ?? "image/png";
+  const outWidth = input.width ?? view.width
+  const outHeight = input.height ?? view.height
+  const format = input.format ?? 'image/png'
   const blob = await renderSingleFrame({
     composition,
     frame,
@@ -1169,21 +1068,19 @@ export async function renderFrame(
     height: outHeight,
     format,
     quality: input.quality ?? 1,
-    composeOn: input.composeOn ?? "auto",
-  });
-  const ext =
-    format === "image/jpeg" ? "jpg" : format === "image/webp" ? "webp" : "png";
-  const fileName =
-    input.outputFileName ?? `embeddablecut-frame-${frame}.${ext}`;
-  (input.deliver ?? triggerDownload)(blob, fileName);
+    composeOn: input.composeOn ?? 'auto',
+  })
+  const ext = format === 'image/jpeg' ? 'jpg' : format === 'image/webp' ? 'webp' : 'png'
+  const fileName = input.outputFileName ?? `embeddablecut-frame-${frame}.${ext}`
+  ;(input.deliver ?? triggerDownload)(blob, fileName)
 
-  log.info("Headless frame grab complete", {
+  log.info('Headless frame grab complete', {
     frame,
     width: outWidth,
     height: outHeight,
     format,
     fileSize: blob.size,
-  });
+  })
 
   return {
     ok: true,
@@ -1195,20 +1092,20 @@ export async function renderFrame(
     fileSize: blob.size,
     fileName,
     warnings: [...validationWarnings, ...warnings],
-  };
+  }
 }
 
 function round1(n: number): number {
-  return Math.round(n * 10) / 10;
+  return Math.round(n * 10) / 10
 }
 
-let layoutMeasureCtx: OffscreenCanvasRenderingContext2D | null | undefined;
+let layoutMeasureCtx: OffscreenCanvasRenderingContext2D | null | undefined
 /** Shared 1×1 measuring context — same canvas measurer the render paths use. */
 function getLayoutMeasureCtx(): OffscreenCanvasRenderingContext2D | null {
   if (layoutMeasureCtx === undefined) {
-    layoutMeasureCtx = new OffscreenCanvas(1, 1).getContext("2d");
+    layoutMeasureCtx = new OffscreenCanvas(1, 1).getContext('2d')
   }
-  return layoutMeasureCtx;
+  return layoutMeasureCtx
 }
 
 /**
@@ -1223,27 +1120,19 @@ function computeTextLayout(
   frame: number,
   canvas: { width: number; height: number; fps: number },
   transform: ReturnType<typeof getAnimatedTransform>,
-): {
-  textLayout: TextLayoutInfo;
-  expanded: { width: number; height: number };
-} | null {
-  const ctx = getLayoutMeasureCtx();
-  if (!ctx) return null;
-  const resolvedItem = resolveAnimatedTextItem(
-    item,
-    itemKeyframes,
-    frame - item.from,
-    canvas,
-  );
-  const expanded = expandTextTransformToFitContent(resolvedItem, transform);
-  const left = canvas.width / 2 + expanded.x - expanded.width / 2;
-  const top = canvas.height / 2 + expanded.y - expanded.height / 2;
+): { textLayout: TextLayoutInfo; expanded: { width: number; height: number } } | null {
+  const ctx = getLayoutMeasureCtx()
+  if (!ctx) return null
+  const resolvedItem = resolveAnimatedTextItem(item, itemKeyframes, frame - item.from, canvas)
+  const expanded = expandTextTransformToFitContent(resolvedItem, transform)
+  const left = canvas.width / 2 + expanded.x - expanded.width / 2
+  const top = canvas.height / 2 + expanded.y - expanded.height / 2
   const block = layoutTextBlock(
     resolvedItem,
     expanded.width,
     expanded.height,
     createCanvasTextMeasurer(ctx),
-  );
+  )
   return {
     expanded: { width: expanded.width, height: expanded.height },
     textLayout: {
@@ -1282,7 +1171,7 @@ function computeTextLayout(
           }
         : {}),
     },
-  };
+  }
 }
 
 /**
@@ -1293,12 +1182,10 @@ function computeTextLayout(
  */
 // Browser-harness driver; exercised end-to-end by the headless chrome contract suite
 // fallow-ignore-next-line complexity
-export async function dumpLayout(
-  input: HeadlessLayoutInput,
-): Promise<HeadlessLayoutResult> {
-  const view = extractTimeline(input.project);
-  const gpuAvailable = await detectWebGpu();
-  const frame = resolveTargetFrame(view, input);
+export async function dumpLayout(input: HeadlessLayoutInput): Promise<HeadlessLayoutResult> {
+  const view = extractTimeline(input.project)
+  const gpuAvailable = await detectWebGpu()
+  const frame = resolveTargetFrame(view, input)
   const validationWarnings = [
     ...projectWarningsToHeadless(view.projectWarnings),
     ...sourceRangeWarnings(
@@ -1309,35 +1196,32 @@ export async function dumpLayout(
     ),
     ...transitionWarnings(view.transitions, view.items, { gpuAvailable }),
     ...transformParentWarnings(view.items),
-  ];
-  reportValidationWarnings(validationWarnings, input.strict, "layout");
+  ]
+  reportValidationWarnings(validationWarnings, input.strict, 'layout')
 
   // Source dimensions (video/image) feed the fit-to-canvas default, so seed the
   // media store. No blob URLs / GPU needed — this is pure transform math.
-  useCompositionsStore.getState().setCompositions(view.compositions);
-  seedMediaLibrary(input.media);
+  useCompositionsStore.getState().setCompositions(view.compositions)
+  seedMediaLibrary(input.media)
 
-  const composition = buildComposition(view);
+  const composition = buildComposition(view)
 
   // Text boxes are NOT pure math: the transform resolver runs text items through
   // expandTextTransformToFitContent, which measures with a real canvas 2D context.
   // Without the same font gate the render path uses, the boxes reported here are
   // fallback-font measurements and silently disagree with what /frame draws.
-  const warnings = await prepareFonts(composition.tracks);
-  const canvas = { width: view.width, height: view.height, fps: view.fps };
-  const keyframesMap = buildKeyframesMap(composition.keyframes);
+  const warnings = await prepareFonts(composition.tracks)
+  const canvas = { width: view.width, height: view.height, fps: view.fps }
+  const keyframesMap = buildKeyframesMap(composition.keyframes)
   // Text geometry must be measured with the REAL fonts — without this every
   // width/wrap point comes from Chrome's fallback sans-serif.
-  await ensureFontsLoaded(
-    collectVisibleTextFontFamilies(composition.tracks),
-    HEADLESS_FONT_WEIGHTS,
-  );
+  await ensureFontsLoaded(collectVisibleTextFontFamilies(composition.tracks), HEADLESS_FONT_WEIGHTS)
 
   // Track visibility comes from the SAME resolver the render path uses, so a
   // soloed track set makes `visible` agree with what a render would actually
   // draw. Reimplementing the rule here would drift: solo overrides `visible`
   // entirely (a soloed-but-hidden track still renders).
-  const { visibleTrackIds } = resolveTrackRenderState(composition.tracks);
+  const { visibleTrackIds } = resolveTrackRenderState(composition.tracks)
 
   // Transform-parented items (rigs) must report WORLD coordinates — the same
   // item index the export renderer uses to resolve parent chains.
@@ -1345,33 +1229,27 @@ export async function dumpLayout(
     composition.tracks.flatMap((track) =>
       (track.items ?? []).map((item) => [item.id, item] as const),
     ),
-  );
+  )
   const layoutCanvas = {
     ...canvas,
     getExpressionItem: (itemId: string) => expressionItemsById.get(itemId),
     getExpressionKeyframes: (itemId: string) => keyframesMap.get(itemId),
-  };
+  }
 
-  const items: LayoutBox[] = [];
-  let z = 0;
+  const items: LayoutBox[] = []
+  let z = 0
   // composition.tracks is already sorted descending by order (topmost track
   // last), matching the export draw order; within a track, items draw in array
   // order. Together these give the true z-stack (later = on top).
   for (const track of composition.tracks) {
-    const trackVisible = visibleTrackIds.has(track.id);
+    const trackVisible = visibleTrackIds.has(track.id)
     for (const item of track.items ?? []) {
-      if (item.type === "audio") continue;
-      const active =
-        frame >= item.from && frame < item.from + item.durationInFrames;
-      if (!active) continue;
-      const t = getAnimatedTransform(
-        item,
-        keyframesMap.get(item.id),
-        frame,
-        layoutCanvas,
-      );
-      const left = canvas.width / 2 + t.x - t.width / 2;
-      const top = canvas.height / 2 + t.y - t.height / 2;
+      if (item.type === 'audio') continue
+      const active = frame >= item.from && frame < item.from + item.durationInFrames
+      if (!active) continue
+      const t = getAnimatedTransform(item, keyframesMap.get(item.id), frame, layoutCanvas)
+      const left = canvas.width / 2 + t.x - t.width / 2
+      const top = canvas.height / 2 + t.y - t.height / 2
       const box: LayoutBox = {
         id: item.id,
         type: item.type,
@@ -1387,29 +1265,23 @@ export async function dumpLayout(
         cornerRadius: t.cornerRadius,
         visible: trackVisible && t.opacity > 0,
         z: z++,
-      };
-      if (item.type === "text") {
-        box.text = item.text;
-        box.textAlign = item.textAlign;
-        box.verticalAlign = item.verticalAlign;
-        box.fontSize = item.fontSize;
-        const measured = computeTextLayout(
-          item,
-          keyframesMap.get(item.id),
-          frame,
-          canvas,
-          t,
-        );
+      }
+      if (item.type === 'text') {
+        box.text = item.text
+        box.textAlign = item.textAlign
+        box.verticalAlign = item.verticalAlign
+        box.fontSize = item.fontSize
+        const measured = computeTextLayout(item, keyframesMap.get(item.id), frame, canvas, t)
         if (measured) {
-          box.textLayout = measured.textLayout;
+          box.textLayout = measured.textLayout
           // Report the box the render actually uses (auto-expanded to fit content).
-          box.x = round1(measured.textLayout.box.x);
-          box.y = round1(measured.textLayout.box.y);
-          box.width = round1(measured.expanded.width);
-          box.height = round1(measured.expanded.height);
+          box.x = round1(measured.textLayout.box.x)
+          box.y = round1(measured.textLayout.box.y)
+          box.width = round1(measured.expanded.width)
+          box.height = round1(measured.expanded.height)
         }
       }
-      items.push(box);
+      items.push(box)
     }
   }
 
@@ -1419,23 +1291,23 @@ export async function dumpLayout(
     canvas,
     items,
     warnings: [...validationWarnings, ...warnings],
-  };
+  }
 }
 
 export function createProjectForHeadless(input: {
-  id?: string;
-  name: string;
-  description?: string;
-  width?: number;
-  height?: number;
-  fps?: number;
-  backgroundColor?: string;
+  id?: string
+  name: string
+  description?: string
+  width?: number
+  height?: number
+  fps?: number
+  backgroundColor?: string
 }): Project {
-  const now = Date.now();
+  const now = Date.now()
   const raw: Project = {
     id: input.id ?? crypto.randomUUID(),
     name: input.name,
-    description: input.description ?? "",
+    description: input.description ?? '',
     createdAt: now,
     updatedAt: now,
     duration: 0,
@@ -1444,69 +1316,50 @@ export function createProjectForHeadless(input: {
       width: input.width ?? DEFAULT_PROJECT_WIDTH,
       height: input.height ?? DEFAULT_PROJECT_HEIGHT,
       fps: input.fps ?? DEFAULT_PROJECT_FPS,
-      ...(input.backgroundColor
-        ? { backgroundColor: input.backgroundColor }
-        : {}),
+      ...(input.backgroundColor ? { backgroundColor: input.backgroundColor } : {}),
     },
-  };
-  const validated = validateProject(raw);
-  if (!validated.success || !validated.data)
-    throw new Error("Created project failed validation");
-  return validated.data as Project;
+  }
+  const validated = validateProject(raw)
+  if (!validated.success || !validated.data) throw new Error('Created project failed validation')
+  return validated.data as Project
 }
 
-export async function normalizeProjectForHeadless(
-  raw: unknown,
-): Promise<Project> {
-  const validated = validateProject(raw);
+export async function normalizeProjectForHeadless(raw: unknown): Promise<Project> {
+  const validated = validateProject(raw)
   if (!validated.success || !validated.data) {
     throw new Error(
-      `Project validation failed: ${validated.errors?.issues[0]?.message ?? "invalid project"}`,
-    );
+      `Project validation failed: ${validated.errors?.issues[0]?.message ?? 'invalid project'}`,
+    )
   }
-  const migrated = migrateProject(validated.data as Project).project;
-  const current = validateProject(migrated);
-  if (!current.success || !current.data)
-    throw new Error("Migrated project failed validation");
-  return current.data as Project;
+  const migrated = migrateProject(validated.data as Project).project
+  const current = validateProject(migrated)
+  if (!current.success || !current.data) throw new Error('Migrated project failed validation')
+  return current.data as Project
 }
 
-export async function probeMedia(input: {
-  url: string;
-  fileName: string;
-  mimeType?: string;
-}) {
-  const response = await fetch(input.url);
-  if (!response.ok)
-    throw new Error(`Media fetch failed: HTTP ${response.status}`);
-  if (!response.body || typeof navigator.storage?.getDirectory !== "function") {
-    throw new Error(
-      "Streaming media probe requires OPFS and a readable response body",
-    );
+export async function probeMedia(input: { url: string; fileName: string; mimeType?: string }) {
+  const response = await fetch(input.url)
+  if (!response.ok) throw new Error(`Media fetch failed: HTTP ${response.status}`)
+  if (!response.body || typeof navigator.storage?.getDirectory !== 'function') {
+    throw new Error('Streaming media probe requires OPFS and a readable response body')
   }
-  const root = await navigator.storage.getDirectory();
-  const safeName =
-    input.fileName.replace(/[^A-Za-z0-9._-]/g, "_").slice(-160) || "source.bin";
-  const tempName = `.embeddablecut-probe-${crypto.randomUUID()}-${safeName}`;
+  const root = await navigator.storage.getDirectory()
+  const safeName = input.fileName.replace(/[^A-Za-z0-9._-]/g, '_').slice(-160) || 'source.bin'
+  const tempName = `.embeddablecut-probe-${crypto.randomUUID()}-${safeName}`
   try {
-    const handle = await root.getFileHandle(tempName, { create: true });
-    const writable = await handle.createWritable();
-    await response.body.pipeTo(writable);
-    const file = await handle.getFile();
-    const validation = await validateMediaFileContent(file);
-    if (!validation.valid)
-      throw new Error(validation.error ?? "Media validation failed");
-    const mimeType = input.mimeType || getMimeType(file);
-    const { metadata } = await mediaProcessorService.processMedia(
-      file,
-      mimeType,
-      {
-        generateThumbnail: false,
-        fastMetadata: true,
-      },
-    );
-    return { mimeType, metadata };
+    const handle = await root.getFileHandle(tempName, { create: true })
+    const writable = await handle.createWritable()
+    await response.body.pipeTo(writable)
+    const file = await handle.getFile()
+    const validation = await validateMediaFileContent(file)
+    if (!validation.valid) throw new Error(validation.error ?? 'Media validation failed')
+    const mimeType = input.mimeType || getMimeType(file)
+    const { metadata } = await mediaProcessorService.processMedia(file, mimeType, {
+      generateThumbnail: false,
+      fastMetadata: true,
+    })
+    return { mimeType, metadata }
   } finally {
-    await root.removeEntry(tempName).catch(() => {});
+    await root.removeEntry(tempName).catch(() => {})
   }
 }
