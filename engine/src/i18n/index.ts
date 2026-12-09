@@ -112,17 +112,20 @@ export async function loadLanguageResources(lang: string): Promise<void> {
   const resolved = resolveSupportedLanguage(lang)
   if (loadedLanguages.has(resolved)) return
   const baseLoader = lazyBaseLocaleModules[`./locales/${resolved}.json`]
-  const tree: LocaleTree = baseLoader
-    ? structuredClone((await baseLoader()).default ?? {})
-    : {}
   const prefix = `./locales/partials/${resolved}/`
   const entries = Object.entries(lazyPartialModules)
     .filter(([path]) => path.startsWith(prefix))
     .sort(([a], [b]) => a.localeCompare(b))
-  for (const [path, loader] of entries) {
-    const mod = await loader()
-    deepMerge(tree, normalizePartialSlice(path, mod.default ?? {}))
-  }
+  // Fetched together, merged in order: one after another, the 18 files held
+  // the first render back by 18 round trips.
+  const [base, ...partials] = await Promise.all([
+    baseLoader?.(),
+    ...entries.map(([, loader]) => loader()),
+  ])
+  const tree: LocaleTree = structuredClone(base?.default ?? {})
+  entries.forEach(([path], i) => {
+    deepMerge(tree, normalizePartialSlice(path, partials[i]?.default ?? {}))
+  })
   i18n.addResourceBundle(resolved, 'translation', tree, false, true)
   loadedLanguages.add(resolved)
 }
