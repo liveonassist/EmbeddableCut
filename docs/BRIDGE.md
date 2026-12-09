@@ -61,6 +61,13 @@ Every message carries `"protocol": "embeddablecut.bridge"` and `"version": 1`.
 | `render.frame` | `frame?`, `atSeconds?`, `width?`, `height?`, `format?`, `quality?`, `gpuEffects?` (as `render.export`) | a binary result |
 | `render.export` | `settings?`, `inFrame?`, `outFrame?`, `gpuEffects?`: `"require"` (the default) or `"skip-if-unavailable"` ([`sdk/README.md`](../sdk/README.md#exporting)). Cancellable ([below](#cancelling-a-request)) | a binary result with `durationSeconds`, `settings`, `warnings` |
 | `request.cancel` | `id` of a request the host sent | `null`, whether or not that request could stop |
+| `gpu.status` | — | the GPU's status, as `editor.gpu.status()` ([`sdk/README.md`](../sdk/README.md#the-gpu)) |
+| `gpu.options` | — | the GPUs the browser offers for each power preference |
+| `gpu.select` | `selection`: `"ask"`, `"default"`, `"low-power"`, `"high-performance"`, or `"host"` to be asked with `gpuSelect` events | `null` |
+| `gpu.answerSelect` | `id` of a `gpuSelect` event, `preference`: `"default"`, `"low-power"` or `"high-performance"` | `null` |
+| `gpu.choose` | `preference`: the user's choice, under `ask` | `null` |
+| `gpu.ask` | — | whether the editor's GPU dialog opened (`false` where there's nothing to choose) |
+| `gpu.reset` | — | `null` |
 | `settings.setPolicy` | `policy`: `{ "values"?, "locked"?, "hidden"? }` (setting keys), or `null` | `null` |
 | `ui.setTheme` | `theme`: `"dark"`, `"light"`, `"system"`, or `{ "mode", "tokens" }` | `null` |
 | `ui.setFeatures` | `features`: `{ "<feature id>": true \| false \| "locked" }`, replacing the last set ([EMBEDDING.md](EMBEDDING.md#hiding-and-locking-features)) | `null` |
@@ -111,6 +118,10 @@ The page native shells load (`native.html`, `ui/src/native/`) serves the methods
 | `playback` | `frame`, `playing` |
 | `notification` | `level` (`info`, `success`, `warning`, `error`), `message`, for a host showing no editor UI |
 | `action` | `id`, `action`, and `trigger` for a save or `file` for a delivery: an action the host took over ([Actions](#actions)) |
+| `gpu` | the GPU's status, whenever it changes |
+| `gpuDevice` | `kind`: `"gone"` (with `cause`: `"lost"` or `"released"`) or `"ready"`, and `generation` |
+| `gpuChoice` | the GPUs offered, when the selection is `ask` and the user should choose (a host without the editor UI asks them, then calls `gpu.choose`) |
+| `gpuSelect` | `id`, `options`: under `gpu.select` `"host"`, the GPUs offered, for the host to answer with `gpu.answerSelect` |
 
 ### Actions
 

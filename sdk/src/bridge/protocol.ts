@@ -130,6 +130,23 @@ export interface BridgeMethods {
     }
     result: null
   }
+  /** `editor.gpu.status()`: the GPU, its selection, losses, decoders and uploads. */
+  'gpu.status': { params: undefined; result: unknown }
+  /** `editor.gpu.options()`: the GPUs the browser offers for each power preference. */
+  'gpu.options': { params: undefined; result: unknown[] }
+  /**
+   * `editor.gpu.select`. `host` has the guest ask the host instead of a
+   * function: a `gpuSelect` event, answered with `gpu.answerSelect`.
+   */
+  'gpu.select': { params: { selection: BridgeGpuSelection }; result: null }
+  /** The host's pick for a `gpuSelect` event: `default`, `low-power` or `high-performance`. */
+  'gpu.answerSelect': { params: { id: number; preference: string }; result: null }
+  /** `editor.gpu.choose`: the user's choice, under `ask`. */
+  'gpu.choose': { params: { preference: string }; result: null }
+  /** `editor.gpu.ask`: shows the editor's GPU dialog again; `false` where there's nothing to choose. */
+  'gpu.ask': { params: undefined; result: boolean }
+  /** `editor.gpu.reset`. */
+  'gpu.reset': { params: undefined; result: null }
   /** Editor UI only: switch the theme by preset name, or override tokens. */
   'ui.setTheme': { params: { theme: string | Record<string, string> }; result: null }
   /** Editor UI only: hide (`false`) or lock (`'locked'`) built-in features by id; replaces the last set. */
@@ -187,6 +204,15 @@ export interface BridgeActionEvent {
 
 export type BridgeMethod = keyof BridgeMethods
 
+/** `GpuOptions.selection` over a bridge, where a function can't go: `host` asks the host. */
+export type BridgeGpuSelection = 'ask' | 'default' | 'low-power' | 'high-performance' | 'host'
+
+/** The payload of a `gpuSelect` event: the GPUs offered, to answer with `gpu.answerSelect`. */
+export interface BridgeGpuSelectEvent {
+  id: number
+  options: unknown[]
+}
+
 export interface ProjectSummary {
   id: string
   name: string
@@ -227,6 +253,10 @@ export type BridgeEvent =
   | 'playback'
   | 'notification'
   | 'action'
+  | 'gpu'
+  | 'gpuDevice'
+  | 'gpuChoice'
+  | 'gpuSelect'
 
 interface Envelope {
   protocol: typeof BRIDGE_PROTOCOL

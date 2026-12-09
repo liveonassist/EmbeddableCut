@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { resetGpuSelectionForTests } from '@embeddablecut/engine/infrastructure/gpu-shared/gpu-adapter-choice'
 import { createEditor, type Editor } from '../editor'
 import { serveBridge, type ActionDispatch } from './guest'
 import { BridgeError, RemoteEditor, type CallOptions } from './host'
@@ -205,6 +206,62 @@ describe('bridge', () => {
       /upload-1/,
     )
     remote.close()
+  })
+
+  it('lets the host page pick the GPU, as a function would in its own page', async () => {
+    resetGpuSelectionForTests()
+    const infos: Record<GPUPowerPreference, Partial<GPUAdapterInfo>> = {
+      'low-power': { vendor: 'intel', architecture: 'xe-lpg', device: '', description: '' },
+      'high-performance': { vendor: 'nvidia', architecture: 'ada', device: '', description: '' },
+    }
+    Object.defineProperty(navigator, 'gpu', {
+      configurable: true,
+      value: {
+        requestAdapter: vi.fn(async (options?: GPURequestAdapterOptions) =>
+          options?.powerPreference
+            ? ({ info: infos[options.powerPreference] } as GPUAdapter)
+            : null,
+        ),
+      },
+    })
+    try {
+      const remote = await connectOverPorts()
+      const asked: unknown[] = []
+      remote.on('gpuSelect', (payload) => {
+        const { id, options } = payload as { id: number; options: unknown[] }
+        asked.push(options)
+        void remote.call('gpu.answerSelect', { id, preference: 'high-performance' })
+      })
+      const picked = new Promise<void>((resolve) =>
+        remote.on('gpu', (status) => {
+          const { selection } = status as { selection: { preference: string } }
+          if (selection.preference === 'high-performance') resolve()
+        }),
+      )
+
+      await remote.call('gpu.select', { selection: 'host' })
+      await picked
+
+      expect(asked).toEqual([
+        [
+          expect.objectContaining({ preference: 'low-power' }),
+          expect.objectContaining({ preference: 'high-performance' }),
+        ],
+      ])
+      expect(await remote.call('gpu.status')).toMatchObject({
+        selection: { mode: 'host', preference: 'high-performance', pending: null },
+      })
+      // The user can't override a host that picks.
+      expect(
+        await remote
+          .call('gpu.choose', { preference: 'low-power' })
+          .catch((e: BridgeError) => e.code),
+      ).toBe('GPU_SELECTION_INVALID')
+      remote.close()
+    } finally {
+      Reflect.deleteProperty(navigator, 'gpu')
+      resetGpuSelectionForTests()
+    }
   })
 
   it('round-trips binary results as base64', () => {

@@ -13,7 +13,10 @@
  *
  * `?workspace=opfs` keeps local media in the page origin's private storage;
  * `?productName=` is what the editor's copy calls itself; `?panel=` is the
- * media sidebar's tab to open with (`MountEditorOptions.initialPanel`).
+ * media sidebar's tab to open with (`MountEditorOptions.initialPanel`);
+ * `?gpu=` is `EditorOptions.gpu.selection` (`host`: the browser's default
+ * until the host's `gpu.select` arrives) and `?gpuAdvice=off` turns the
+ * integrated-GPU advice off.
  */
 
 import {
@@ -39,6 +42,12 @@ declare global {
 
 const params = new URLSearchParams(location.search)
 const parents = params.getAll('parent')
+const GPU_SELECTIONS = ['ask', 'default', 'low-power', 'high-performance'] as const
+const gpuParam = params.get('gpu')
+const gpuSelection =
+  gpuParam === 'host'
+    ? 'default'
+    : GPU_SELECTIONS.find((selection) => selection === gpuParam)
 let mounted: MountedEditor | null = null
 const setTheme = (theme: string | Record<string, string>) =>
   mounted?.setTheme(theme as Parameters<MountedEditor['setTheme']>[0])
@@ -53,6 +62,10 @@ const ready = mountEditor(document.body, {
   workspace: params.get('workspace') === 'opfs' ? 'opfs' : undefined,
   productName: params.get('productName') ?? undefined,
   initialPanel: params.get('panel') ?? undefined,
+  gpu: {
+    ...(gpuSelection ? { selection: gpuSelection } : {}),
+    advice: params.get('gpuAdvice') !== 'off',
+  },
 }).then((editor) => {
   mounted = editor
   return editor.editor

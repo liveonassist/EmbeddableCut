@@ -11,6 +11,8 @@ export {
   type BridgeActionName,
   type BridgeActions,
   type BridgeEvent,
+  type BridgeGpuSelectEvent,
+  type BridgeGpuSelection,
   type BridgeMethod,
   type BridgeMethods,
   type BridgeTransport,

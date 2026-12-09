@@ -4,6 +4,7 @@ import { SCHEMA_VERSIONS } from '@embeddablecut/engine/schema/index'
 import { getPlatformSupport } from '@embeddablecut/engine/infrastructure/browser/platform-support'
 import type { Editor, ExportRequest, FrameRequest } from '../editor'
 import { EditorError } from '../errors'
+import type { GpuAdapterOption, GpuPreference } from '../gpu'
 import { SDK_VERSION } from '../version'
 import {
   BRIDGE_PROTOCOL,
@@ -16,6 +17,7 @@ import {
   type BridgeActionName,
   type BridgeActions,
   type BridgeEvent,
+  type BridgeGpuSelectEvent,
   type BridgeMethod,
   type BridgeMethods,
   type BridgeRequest,
@@ -105,6 +107,17 @@ export function serveBridge(
     return waiting
   }
 
+  // `gpu.select` with `host`: each question waits for the host's answer.
+  let nextSelectId = 1
+  const waitingSelects = new Map<number, (preference: GpuPreference) => void>()
+  const askHost = (offered: readonly GpuAdapterOption[]) =>
+    new Promise<GpuPreference>((resolve) => {
+      const id = nextSelectId++
+      waitingSelects.set(id, resolve)
+      const payload: BridgeGpuSelectEvent = { id, options: [...offered] }
+      emit('gpuSelect', payload)
+    })
+
   const handlers: Handlers = {
     'editor.describe': () => ({
       sdkVersion: SDK_VERSION,
@@ -186,6 +199,28 @@ export function serveBridge(
     },
     'request.cancel': ({ id }) => {
       running.get(id)?.abort()
+      return null
+    },
+    'gpu.status': () => editor.gpu.status(),
+    'gpu.options': () => editor.gpu.options(),
+    'gpu.select': ({ selection }) => {
+      editor.gpu.select(selection === 'host' ? askHost : selection)
+      return null
+    },
+    'gpu.answerSelect': ({ id, preference }) => {
+      const resolve = waitingSelects.get(id)
+      if (!resolve) throw new EditorError('OPERATION_FAILED', `No GPU question ${id} is waiting`)
+      waitingSelects.delete(id)
+      resolve(preference as GpuPreference)
+      return null
+    },
+    'gpu.choose': ({ preference }) => {
+      editor.gpu.choose(preference as GpuPreference)
+      return null
+    },
+    'gpu.ask': () => editor.gpu.ask(),
+    'gpu.reset': () => {
+      editor.gpu.reset()
       return null
     },
     'settings.setPolicy': ({ policy }) => {
@@ -296,6 +331,9 @@ export function serveBridge(
     editor.on('change', () => emit('change')),
     editor.on('playback', (payload) => emit('playback', payload)),
     editor.on('notification', (payload) => emit('notification', payload)),
+    editor.on('gpu', (payload) => emit('gpu', payload)),
+    editor.on('gpuDevice', (payload) => emit('gpuDevice', payload)),
+    editor.on('gpuChoice', (payload) => emit('gpuChoice', payload)),
   ]
   emit('ready')
   return () => {
@@ -308,6 +346,9 @@ export function serveBridge(
     // Nobody is left to take what they'd answer.
     for (const controller of running.values()) controller.abort()
     running.clear()
+    // No host is left to pick: the browser's default GPU.
+    for (const resolve of waitingSelects.values()) resolve('default')
+    waitingSelects.clear()
     transport.close?.()
   }
 }

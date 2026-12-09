@@ -57,6 +57,8 @@ const doc = await framed.editor.call('project.toDocument')
 framed.unmount()
 ```
 
+`gpu` takes `EditorOptions.gpu` ([`sdk/README.md`](../sdk/README.md#the-gpu)). A fixed selection and `advice: false` reach the frame in its URL, so it never asks its user before the host's policy arrives; a `selection` function stays in the host page, and the frame asks it over the bridge (`gpuSelect`). The `gpu`, `gpuDevice` and `gpuChoice` events and the `gpu.*` methods carry the rest.
+
 `embed.html` accepts connections only from its own origin and those named in `?parent=` (`mountEditorFrame` adds yours). A WebView talks to the same page over a string channel instead ([`FLUTTER.md`](FLUTTER.md)).
 
 ## Theming

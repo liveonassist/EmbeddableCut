@@ -12,7 +12,10 @@ import {
   connectToFrame,
   createEditor,
   type Editor,
+  type BridgeGpuSelectEvent,
   type EditorOptions,
+  type GpuAdapterOption,
+  type GpuOptions,
   type RemoteEditor,
   type UiContributions,
 } from '@embeddablecut/sdk'
@@ -167,6 +170,12 @@ export interface MountEditorFrameOptions {
   actions?: FrameActions
   /** The media sidebar's tab to open with, as in `mountEditor`. */
   initialPanel?: string
+  /**
+   * Which GPU the editor renders on, as `EditorOptions.gpu`. A function runs
+   * here in the host page, asked over the bridge whenever the editor in the
+   * frame would ask it.
+   */
+  gpu?: GpuOptions
   /** Attributes for the iframe element, such as `title` or `class`. */
   attributes?: Record<string, string>
 }
@@ -197,6 +206,12 @@ export async function mountEditorFrame(
   if (options.productName) url.searchParams.set('productName', options.productName)
   // In the URL, not a call after connecting, so the frame paints with it open.
   if (options.initialPanel) url.searchParams.set('panel', options.initialPanel)
+  // Also in the URL, so the frame never asks its user before the host's policy arrives.
+  const chooser = typeof options.gpu?.selection === 'function' ? options.gpu.selection : null
+  if (options.gpu?.selection !== undefined) {
+    url.searchParams.set('gpu', chooser ? 'host' : (options.gpu.selection as string))
+  }
+  if (options.gpu?.advice === false) url.searchParams.set('gpuAdvice', 'off')
   const frame = document.createElement('iframe')
   frame.src = url.href
   frame.allow = 'cross-origin-isolated; clipboard-read; clipboard-write; fullscreen; local-fonts'
@@ -210,6 +225,16 @@ export async function mountEditorFrame(
   if (options.features) await editor.call('ui.setFeatures', { features: options.features })
   let actions = options.actions ?? {}
   const stopAnswering = answerFrameActions(editor, () => actions)
+  const stopChoosing = chooser
+    ? editor.on('gpuSelect', (payload) => {
+        const { id, options: offered } = payload as BridgeGpuSelectEvent
+        void Promise.resolve()
+          .then(() => chooser(offered as GpuAdapterOption[]))
+          .catch(() => 'default' as const)
+          .then((preference) => editor.call('gpu.answerSelect', { id, preference }))
+      })
+    : () => {}
+  if (chooser) await editor.call('gpu.select', { selection: 'host' })
   if (options.actions) await editor.call('ui.setActions', { actions: toBridgeActions(actions) })
   return {
     editor,
@@ -227,6 +252,7 @@ export async function mountEditorFrame(
     openPanel: (id) => editor.call('ui.openPanel', { id }),
     unmount: () => {
       stopAnswering()
+      stopChoosing()
       editor.close()
       frame.remove()
     },
