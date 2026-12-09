@@ -71,6 +71,8 @@ export function createDecoderClass(mb: Mediabunny): Mediabunny['CustomVideoDecod
      * and reference the previous GOP, so they decode with it.
      */
     private closing: { packets: EncodedPacket[]; until: number } | null = null
+    /** The keyframe the stream started at, which every later remux opens with. */
+    private opener: EncodedPacket | null = null
     /** Every frame before this timestamp has been emitted. */
     private emittedUntil = -Infinity
     private video: HTMLVideoElement | null = null
@@ -91,6 +93,7 @@ export function createDecoderClass(mb: Mediabunny): Mediabunny['CustomVideoDecod
     }
 
     async decode(packet: EncodedPacket): Promise<void> {
+      if (packet.type === 'key') this.opener ??= packet
       if (this.closing) {
         if (packet.timestamp < this.closing.until) {
           // A leading picture of the keyframe that ended the previous GOP. Trailing
@@ -126,6 +129,7 @@ export function createDecoderClass(mb: Mediabunny): Mediabunny['CustomVideoDecod
     close(): void {
       this.gop = []
       this.closing = null
+      this.opener = null
       this.unload()
       this.video = null
     }
@@ -176,16 +180,28 @@ export function createDecoderClass(mb: Mediabunny): Mediabunny['CustomVideoDecod
       if (until === Infinity) this.emittedUntil = frames.at(-1)!.timestamp + 1e-9
     }
 
-    /** Loads a remux of `packets` into the element, unless it already holds them; returns their base timestamp. */
+    /**
+     * Loads a remux of `packets` into the element, unless it already holds them;
+     * returns the stream timestamp at the element's zero.
+     *
+     * A later GOP goes behind the stream's opening keyframe: in macOS's decoder,
+     * Firefox draws nothing from a file that starts on a CRA, as an open GOP
+     * does, and everything once an IDR has come first.
+     */
     private async load(packets: EncodedPacket[]): Promise<number> {
       const video = this.video!
       if (this.loaded?.packets === packets && this.loaded.count === packets.length) {
         return this.loaded.base
       }
       this.unload()
-      const base = Math.min(...packets.map((packet) => packet.timestamp))
+      let base = Math.min(...packets.map((packet) => packet.timestamp))
+      let file = packets
+      if (this.opener && packets[0] !== this.opener) {
+        base -= this.opener.duration
+        file = [this.opener.clone({ timestamp: base }), ...packets]
+      }
       const url = URL.createObjectURL(
-        new Blob([await this.remux(packets, base)], { type: 'video/mp4' }),
+        new Blob([await this.remux(file, base)], { type: 'video/mp4' }),
       )
       this.loaded = { packets, count: packets.length, base, url }
       video.src = url

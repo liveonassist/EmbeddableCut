@@ -26,6 +26,9 @@ class FakeVideo extends EventTarget {
   load() {}
 }
 
+/** The packets of each file remuxed, as their frame in the stream. */
+let files: number[][] = []
+
 const fakeMediabunny = {
   CustomVideoDecoder: class {},
   VideoSample: class {
@@ -39,7 +42,10 @@ const fakeMediabunny = {
   },
   Mp4OutputFormat: class {},
   EncodedVideoPacketSource: class {
-    add = vi.fn()
+    private file = files[files.push([]) - 1]!
+    async add(added: { frame: number }) {
+      this.file.push(added.frame)
+    }
   },
   Output: class {
     addVideoTrack() {}
@@ -50,12 +56,11 @@ const fakeMediabunny = {
 
 function packet(frame: number, type: 'key' | 'delta' = 'delta'): EncodedPacket {
   const timestamp = frame * FRAME
-  return {
-    type,
-    timestamp,
-    duration: FRAME,
-    clone: () => packet(frame, type),
-  } as unknown as EncodedPacket
+  const clonable = (fields: object): object => ({
+    ...fields,
+    clone: (changes: object) => clonable({ ...fields, ...changes }),
+  })
+  return clonable({ frame, type, timestamp, duration: FRAME }) as EncodedPacket
 }
 
 async function decodeAll(stream: EncodedPacket[]) {
@@ -94,6 +99,7 @@ function openGopStream(): EncodedPacket[] {
 
 describe('the media-element video decoder', () => {
   beforeEach(() => {
+    files = []
     vi.stubGlobal('document', { createElement: () => new FakeVideo() })
     vi.stubGlobal('URL', { createObjectURL: () => 'blob:gop', revokeObjectURL: () => {} })
     vi.stubGlobal('Blob', class {})
@@ -104,6 +110,15 @@ describe('the media-element video decoder', () => {
     const emitted = await decodeAll(openGopStream())
 
     expect(emitted).toEqual(Array.from({ length: 60 }, (_, frame) => frame))
+  })
+
+  it("opens every file on the stream's first keyframe, for decoders that can't start on a later one", async () => {
+    await decodeAll(openGopStream())
+
+    expect(files.length).toBeGreaterThan(1)
+    expect(files.map((file) => file[0])).toEqual(files.map(() => 0))
+    // Once: a file of the first GOP already starts there.
+    expect(files.filter((file) => file[1] === 0)).toEqual([])
   })
 
   it('skips the leading pictures of the keyframe a stream starts at, as WebCodecs does', async () => {
