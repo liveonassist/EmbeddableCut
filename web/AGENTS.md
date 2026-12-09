@@ -19,5 +19,6 @@ npm run perf         # a production build served locally, for playback and expor
 
 - **`@/` resolves as in the UI**: against `ui/src/` first, then `engine/src/` (`layeredSourceAliasPlugin` in `vite.config.ts`), with `$lib` and `$components` aliased into `ui/src/`. Svelte compiles with `ui/svelte.config.js`.
 - Production chunking matches on `/src/<path>` substrings in `manualChunks`, so it applies to both trees; write a rule's path as the module's path under `src/`, with the Svelte file's name.
+- **`manualChunks` is one chunk group, and it takes each module's dependencies with it**, so a module two chunks share lands in whichever reached it first. Pin shared modules in `sharedChunks`, groups that claim only their own: left loose, they made the editor import its lazy dialogs, every media read load the AC3 decoder, and `app-shell` and `core-shared` import each other, so i18n called the preload helper before it existed. A chunk cycle shows up as `Class extends value undefined` or `t is not a function`.
 - `serviceWorkerVersionPlugin` stamps `public/sw.js` with the `main` entry chunk's name, so each deploy's service worker differs and purges the old cache.
 - Dev and preview serve COOP `same-origin` and COEP `require-corp` (Vercel uses `credentialless`): SharedArrayBuffer and cross-origin isolation depend on them.

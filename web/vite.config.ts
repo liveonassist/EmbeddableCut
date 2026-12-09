@@ -31,11 +31,13 @@ function layeredSourceAliasPlugin(): Plugin {
   }
 }
 
-// EmbeddableCut: what the headless harness shares with the app. `manualChunks`
-// runs as one chunk group, which takes each module's dependencies with it, so
-// these landed in whichever UI chunk reached them first and the harness loaded
-// 780 KB of editor UI for a logger and two caches. Groups ahead of it claim
-// them, apart, so the landing page doesn't load what only rendering uses.
+// EmbeddableCut: chunks that claim only their own modules. `manualChunks` runs
+// as one chunk group, which takes each module's dependencies with it, so a
+// module shared by two chunks lands in whichever reached it first: the harness
+// loaded 780 KB of editor UI for a logger and two caches, the editor imported
+// the lazy dialogs for the waveform modules they share with the timeline, and
+// mediabunny's core went with the first of its extensions (the 1.2 MB AC3
+// decoder), loaded with every media read. Groups ahead of it claim these apart.
 const sharedChunks = [
   {
     name: 'core-shared',
@@ -58,6 +60,18 @@ const sharedChunks = [
       '/src/features/timeline/services/gif-frame-cache.ts',
     ],
   },
+  {
+    name: 'timeline-dialogs',
+    modules: [
+      '/src/features/timeline/components/bento-layout-dialog/',
+      '/src/features/timeline/components/reverse-conform-dialog.svelte',
+      '/src/features/timeline/components/silence-removal-dialog/',
+      '/src/features/timeline/components/filler-removal-dialog/',
+    ],
+  },
+  // The stub for mediabunny's Node imports goes with it: its extensions import
+  // the stub too, and the one that took it and the core imported each other.
+  { name: 'media-bunny-core', modules: ['/node_modules/mediabunny/', '__vite-browser-external'] },
 ]
 
 const lucideIcons = '/@lucide/svelte/dist/icons/'
@@ -318,14 +332,6 @@ export default defineConfig({
             return 'timeline-keyframe-graph'
           }
           if (
-            normalizedId.includes('/src/features/timeline/components/bento-layout-dialog') ||
-            normalizedId.includes('/src/features/timeline/components/reverse-conform-dialog') ||
-            normalizedId.includes('/src/features/timeline/components/silence-removal-dialog') ||
-            normalizedId.includes('/src/features/timeline/components/filler-removal-dialog')
-          ) {
-            return 'timeline-dialogs'
-          }
-          if (
             normalizedId.includes('/src/features/timeline/') ||
             normalizedId.includes('/src/features/media-library/')
           ) {
@@ -361,8 +367,13 @@ export default defineConfig({
           if (normalizedId.includes('/node_modules/@mediabunny/mp3-encoder/')) {
             return 'media-mp3-encoder'
           }
-          if (normalizedId.includes('/node_modules/mediabunny/')) {
-            return 'media-bunny-core'
+          // Each loads on its own: an AAC export needn't fetch the ProRes
+          // decoder, nor a ProRes file the 1.1 MB AAC encoder.
+          if (normalizedId.includes('/node_modules/@mediabunny/aac-encoder/')) {
+            return 'media-aac-encoder'
+          }
+          if (normalizedId.includes('/node_modules/@mediabunny/prores/')) {
+            return 'media-prores-decoder'
           }
           if (normalizedId.includes('/node_modules/@mediabunny/')) {
             return 'media-processing'
