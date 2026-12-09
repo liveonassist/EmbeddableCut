@@ -507,37 +507,43 @@ export function createRemoteFetch(
 
     // The body streams block by block, so a reader that cancels after the
     // bytes it needs (as mediabunny does with open-ended reads) fetches no more.
+    // A high-water mark of 0 pulls a block only when the reader asks for it:
+    // the default pulls the next as each is taken, and a reader that stops
+    // there started a run it never wanted.
     let next = firstBlock
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        if (next > lastBlock) {
-          controller.close()
-          return
-        }
-        let block: Uint8Array | Response
-        try {
-          block = await obtain(next, lastBlock)
-        } catch (error) {
-          controller.error(error)
-          return
-        }
-        if (block instanceof Response) {
-          void block.body?.cancel().catch(() => {})
-          controller.error(new Error(`Range request failed: HTTP ${block.status}`))
-          return
-        }
-        const blockStart = next * REMOTE_BLOCK_SIZE
-        const from = Math.max(range.start, blockStart) - blockStart
-        const to = Math.min(lastByte + 1, blockStart + block.length) - blockStart
-        next++
-        if (to > from) controller.enqueue(block.subarray(from, to))
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          if (next > lastBlock) {
+            controller.close()
+            return
+          }
+          let block: Uint8Array | Response
+          try {
+            block = await obtain(next, lastBlock)
+          } catch (error) {
+            controller.error(error)
+            return
+          }
+          if (block instanceof Response) {
+            void block.body?.cancel().catch(() => {})
+            controller.error(new Error(`Range request failed: HTTP ${block.status}`))
+            return
+          }
+          const blockStart = next * REMOTE_BLOCK_SIZE
+          const from = Math.max(range.start, blockStart) - blockStart
+          const to = Math.min(lastByte + 1, blockStart + block.length) - blockStart
+          next++
+          if (to > from) controller.enqueue(block.subarray(from, to))
+        },
+        cancel() {
+          // Runs in progress carry on into the cache, as background reads.
+          cancelled = true
+          arriving.clear()
+        },
       },
-      cancel() {
-        // Runs in progress carry on into the cache, as background reads.
-        cancelled = true
-        arriving.clear()
-      },
-    })
+      { highWaterMark: 0 },
+    )
     return new Response(body, {
       status: 206,
       headers: {

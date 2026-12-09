@@ -242,6 +242,22 @@ describe('remote media fetch', () => {
     expect(requests.map((r) => r.range)).toEqual([`bytes=0-${REMOTE_BLOCK_SIZE - 1}`])
   })
 
+  it('fetches no block the reader never asked for', async () => {
+    const remoteFetch = createRemoteFetch({ cacheKey: 'clip' })
+    const response = await remoteFetch('https://cdn.test/clip.mp4', {
+      headers: { Range: 'bytes=0-' },
+    })
+    // As mediabunny reads an open-ended range: up to its prefetch target,
+    // then it stops reading and cancels. Taking a block isn't asking for the next.
+    const reader = response.body!.getReader()
+    await reader.read()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await reader.cancel()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(requests.map((r) => r.range)).toEqual([`bytes=0-${REMOTE_BLOCK_SIZE - 1}`])
+  })
+
   it('keeps a run in flight when its reader aborts, so nobody fetches it again', async () => {
     let releaseRun!: () => void
     const runHeld = new Promise<void>((resolve) => (releaseRun = resolve))
