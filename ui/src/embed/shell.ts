@@ -3,7 +3,6 @@
 import { installIdleCallbackFallback } from '@/infrastructure/browser/idle-callback'
 import { setHotkeyScope } from '$lib/hotkeys.svelte'
 import { ThemeController, type Theme, type ThemeMode } from '../theme/theme'
-import appCss from '../styles/app.css?inline'
 import { ensureEditorFonts } from './fonts'
 import { ensurePropertyRules } from './property-rules'
 
@@ -25,21 +24,27 @@ export interface EditorShell {
  */
 export function createEditorShell(
   target: HTMLElement,
-  {
-    isolation,
-    theme,
-    layout = 'fill',
-  }: {
-    isolation: 'shadow' | 'none'
+  options: {
     theme: ThemeMode | Theme
     /** `fill` sizes the root to `target` and clips it; `page` leaves it to flow and scroll with the page. */
     layout?: 'fill' | 'page'
-  },
+  } & (
+    | {
+        isolation: 'shadow'
+        /**
+         * The editor's stylesheet (`styles/app.css?inline`). Passed in, so the
+         * app, which shares the page's styles, doesn't bundle a second copy.
+         */
+        css: string
+      }
+    | { isolation: 'none' }
+  ),
 ): EditorShell {
+  const { isolation, theme, layout = 'fill' } = options
   installIdleCallbackFallback()
   let host: HTMLElement
   let container: ParentNode & Node
-  if (isolation === 'shadow') {
+  if (options.isolation === 'shadow') {
     host = document.createElement('div')
     host.className = 'ec-host'
     // Sized by its container: inline-size containment keeps the editor's
@@ -49,7 +54,7 @@ export function createEditorShell(
     target.append(host)
     const shadow = host.attachShadow({ mode: 'open' })
     const sheet = new CSSStyleSheet()
-    sheet.replaceSync(appCss)
+    sheet.replaceSync(options.css)
     shadow.adoptedStyleSheets = [sheet]
     ensurePropertyRules(sheet)
     container = shadow

@@ -22,6 +22,7 @@ import { HostActions, type EditorActions } from '../extensions/actions.svelte'
 import type { EditorFeatures, FeatureId, FeatureSetting } from '../extensions/features'
 import type { Theme, ThemeMode } from '../theme/theme'
 import { createEditorShell } from './shell'
+import appCss from '../styles/app.css?inline'
 import { answerFrameActions, toBridgeActions, type FrameActions } from './frame-actions'
 import { setProductName } from '@/i18n/product-name'
 import EditorApp from '../app/editor-app.svelte'
@@ -83,7 +84,10 @@ export async function mountEditor(
   } = options
   const editor = await createEditor(editorOptions)
   setProductName(productName)
-  const shell = createEditorShell(target, { isolation, theme })
+  const shell = createEditorShell(
+    target,
+    isolation === 'shadow' ? { isolation, css: appCss, theme } : { isolation, theme },
+  )
   const { root, portalTarget, themes } = shell
 
   const contributions = new ContributionRegistry(editor, ui)
