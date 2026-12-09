@@ -19,6 +19,7 @@ import {
 import { ContributionRegistry } from '../extensions/registry.svelte'
 import { FeatureGate } from '../extensions/feature-gate.svelte'
 import { HostActions, type EditorActions } from '../extensions/actions.svelte'
+import { MediaPanels } from '../extensions/media-panels.svelte'
 import type { EditorFeatures, FeatureId, FeatureSetting } from '../extensions/features'
 import type { Theme, ThemeMode } from '../theme/theme'
 import { createEditorShell } from './shell'
@@ -50,6 +51,12 @@ export interface MountEditorOptions extends EditorOptions {
   allowUpgrade?: boolean
   /** What the editor's copy calls itself (`EmbeddableCut`), for a host shipping it under its own name. */
   productName?: string
+  /**
+   * The media sidebar's tab to open with, from the first paint: a built-in
+   * tab's id (`MEDIA_SIDEBAR_TABS`) or a contributed `media` panel's. Ignored
+   * when no tab the user could open has that id.
+   */
+  initialPanel?: string
 }
 
 export interface MountedEditor {
@@ -61,6 +68,12 @@ export interface MountedEditor {
   setFeatures(features: EditorFeatures): void
   /** Replaces the handlers given in `actions`. */
   setActions(actions: EditorActions): void
+  /**
+   * Opens the media sidebar on a tab: a built-in tab's id (`MEDIA_SIDEBAR_TABS`)
+   * or a contributed `media` panel's. False, changing nothing, when no tab the
+   * user could open has that id: unknown, or hidden or locked by `features`.
+   */
+  openPanel(id: string): boolean
   /** Removes the editor and disposes it, so another can be mounted. */
   unmount(): Promise<void>
 }
@@ -80,6 +93,7 @@ export async function mountEditor(
     projectId,
     allowUpgrade,
     productName,
+    initialPanel,
     ...editorOptions
   } = options
   const editor = await createEditor(editorOptions)
@@ -93,6 +107,8 @@ export async function mountEditor(
   const contributions = new ContributionRegistry(editor, ui)
   const gate = new FeatureGate(editor, features)
   const hostActions = new HostActions(actions)
+  const mediaPanels = new MediaPanels(contributions, gate)
+  if (initialPanel !== undefined) mediaPanels.open(initialPanel)
   const app = mount(EditorApp, {
     target: root,
     props: {
@@ -101,6 +117,7 @@ export async function mountEditor(
         contributions,
         features: gate,
         actions: hostActions,
+        mediaPanels,
         theme: themes,
         portalTarget,
       },
@@ -130,6 +147,7 @@ export async function mountEditor(
     configure: (next) => contributions.setHost(next),
     setFeatures: (next) => gate.set(next),
     setActions: (next) => hostActions.set(next),
+    openPanel: (id) => mediaPanels.open(id),
     unmount: teardown,
   }
 }
@@ -147,6 +165,8 @@ export interface MountEditorFrameOptions {
   productName?: string
   /** What the host does in place of saving, exporting and help, as in `mountEditor`. */
   actions?: FrameActions
+  /** The media sidebar's tab to open with, as in `mountEditor`. */
+  initialPanel?: string
   /** Attributes for the iframe element, such as `title` or `class`. */
   attributes?: Record<string, string>
 }
@@ -158,6 +178,8 @@ export interface MountedEditorFrame {
   setFeatures(features: Partial<Record<FeatureId, FeatureSetting>>): Promise<void>
   /** Replaces the handlers given in `actions`. */
   setActions(actions: FrameActions): Promise<void>
+  /** Opens the media sidebar on a tab, as `MountedEditor.openPanel`. */
+  openPanel(id: string): Promise<boolean>
   unmount(): void
 }
 
@@ -173,6 +195,8 @@ export async function mountEditorFrame(
   const url = new URL(options.src, location.href)
   url.searchParams.set('parent', location.origin)
   if (options.productName) url.searchParams.set('productName', options.productName)
+  // In the URL, not a call after connecting, so the frame paints with it open.
+  if (options.initialPanel) url.searchParams.set('panel', options.initialPanel)
   const frame = document.createElement('iframe')
   frame.src = url.href
   frame.allow = 'cross-origin-isolated; clipboard-read; clipboard-write; fullscreen; local-fonts'
@@ -200,6 +224,7 @@ export async function mountEditorFrame(
       actions = next
       await editor.call('ui.setActions', { actions: toBridgeActions(next) })
     },
+    openPanel: (id) => editor.call('ui.openPanel', { id }),
     unmount: () => {
       stopAnswering()
       editor.close()

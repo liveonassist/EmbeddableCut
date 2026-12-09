@@ -32,7 +32,10 @@ export interface PanelContribution {
   icon?: IconRef
   /** `media` is the left sidebar's tabs, `inspector` the right's, `bottom` beside the timeline. */
   region: 'media' | 'inspector' | 'bottom'
-  /** Lower comes first; built-in panels sit at multiples of 100. */
+  /**
+   * Lower comes first; built-in panels sit at multiples of 100 (the media
+   * sidebar's are `MEDIA_SIDEBAR_TABS`), and win a tie. 1000 when omitted.
+   */
   order?: number
   content: Renderable
 }

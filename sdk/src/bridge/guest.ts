@@ -45,6 +45,8 @@ export interface ServeBridgeOptions {
   setFeatures?: (features: Record<string, boolean | 'locked'>) => void
   /** Applies `ui.setActions`, routing each action the host took to `dispatch`; without it the method fails. */
   setActions?: (actions: BridgeActions, dispatch: ActionDispatch) => void
+  /** Applies `ui.openPanel`, answering whether a tab opened; without it the method fails. */
+  openPanel?: (id: string) => boolean
   /**
    * Methods a particular guest adds beside the editor's (a native shell's
    * page, say). They can't replace the editor's own, and they answer like any
@@ -197,6 +199,11 @@ export function serveBridge(
       options.setActions(actions, dispatch)
       tookActions = true
       return null
+    },
+    'ui.openPanel': ({ id }) => {
+      if (!options.openPanel)
+        throw new EditorError('OPERATION_FAILED', 'This editor has no UI to open a panel in')
+      return options.openPanel(id)
     },
     'ui.runDefaultAction': async ({ id }) => {
       await waitingAction(id).runDefault()

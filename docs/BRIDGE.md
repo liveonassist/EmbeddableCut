@@ -64,6 +64,7 @@ Every message carries `"protocol": "embeddablecut.bridge"` and `"version": 1`.
 | `ui.setTheme` | `theme`: `"dark"`, `"light"`, `"system"`, or `{ "mode", "tokens" }` | `null` |
 | `ui.setFeatures` | `features`: `{ "<feature id>": true \| false \| "locked" }`, replacing the last set ([EMBEDDING.md](EMBEDDING.md#hiding-and-locking-features)) | `null` |
 | `ui.setActions` | `actions`: `{ "save"?, "exportVideo"?, "exportBundle"?, "deliver"?, "help"?: true \| { "label"?, "icon"? }, "saveAs"?: { "label", "icon"? } }`, the actions the host takes over, replacing the last set ([Actions](#actions)) | `null` |
+| `ui.openPanel` | `id`: a built-in media sidebar tab's or a contributed panel's ([EMBEDDING.md](EMBEDDING.md#media-sidebar-panels)) | `true`, or `false` when no tab the user could open has that `id` |
 | `ui.runDefaultAction` | `id` of a waiting action | `null`, once the editor's own behavior has run |
 | `ui.completeAction` | `id` of a waiting action, `error?` | `null` |
 

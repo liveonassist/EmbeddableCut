@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // @vitest-environment jsdom
 
+import { tick } from 'svelte'
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { EditorUi } from '$lib/context'
 import { i18n } from '$lib/i18n.svelte'
 import type { PanelContribution } from '../../../extensions/contributions'
 import { FeatureGate } from '../../../extensions/feature-gate.svelte'
+import { MediaPanels } from '../../../extensions/media-panels.svelte'
 import { useEditorStore } from '@/shared/state/editor'
 import MediaSidebarHarness from './media-sidebar.harness.svelte'
 
@@ -73,6 +75,79 @@ describe('MediaSidebar contributed panels', () => {
     )
     expect(useEditorStore.getState().activeTab).toBe('shapes')
     expect(renderPanel).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('MediaSidebar tab order', () => {
+  beforeEach(() => {
+    useEditorStore.setState({ activeTab: 'media', leftSidebarOpen: true })
+  })
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  const panel = (id: string, order?: number): PanelContribution => ({
+    id,
+    title: id,
+    region: 'media',
+    order,
+    content: { render: (container) => void (container.textContent = `${id} content`) },
+  })
+
+  /** The rail's tabs top to bottom: built-in ones by label, contributed ones by title. */
+  const rail = () =>
+    [...screen.getByRole('button', { name: 'first' }).parentElement!.children].map(
+      (button) => (button as HTMLElement).dataset.tooltip,
+    )
+
+  it('places contributed panels among the built-in tabs by order, after them by default', () => {
+    render(MediaSidebarHarness, {
+      props: {
+        ui: fakeUi([panel('last'), panel('between', 250), panel('first', 0), panel('tie', 100)]),
+      },
+    })
+
+    const label = (key: string) => i18n.t(key)
+    expect(rail()).toEqual([
+      'first',
+      label('editor.mediaSidebar.media'),
+      // A tie goes to the built-in tab.
+      'tie',
+      label('editor.mediaSidebar.text'),
+      'between',
+      label('editor.mediaSidebar.shapes'),
+      label('editor.mediaSidebar.effects'),
+      label('editor.mediaSidebar.transitions'),
+      label('lottieBrowser.tabLabel'),
+      label('transcript.tabLabel'),
+      label('editor.mediaSidebar.ai'),
+      'last',
+    ])
+  })
+
+  it('opens the tab the host asks for, from the first render', async () => {
+    useEditorStore.setState({ leftSidebarOpen: false })
+    const ui = fakeUi([panel('first', 0)])
+    ui.features = new FeatureGate(ui.editor, { 'sidebar.ai': false })
+    ui.mediaPanels = new MediaPanels(ui.contributions, ui.features)
+    expect(ui.mediaPanels.open('first')).toBe(true)
+    render(MediaSidebarHarness, { props: { ui } })
+
+    expect(useEditorStore.getState().leftSidebarOpen).toBe(true)
+    expect(screen.getByText('first content')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'first' }).className).toContain('bg-primary')
+
+    expect(ui.mediaPanels.open('text')).toBe(true)
+    await tick()
+    expect(useEditorStore.getState().activeTab).toBe('text')
+    expect(screen.getByText('first content').closest('[data-panel-id]')).toHaveClass('hidden')
+
+    // Neither a tab the host hid nor one that doesn't exist opens.
+    expect(ui.mediaPanels.open('ai')).toBe(false)
+    expect(ui.mediaPanels.open('missing')).toBe(false)
+    expect(useEditorStore.getState().activeTab).toBe('text')
+    ui.features.dispose()
   })
 })
 

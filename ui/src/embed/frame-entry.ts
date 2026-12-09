@@ -12,7 +12,8 @@
  *   `window.embeddableCutBridge.receive(json)`. docs/BRIDGE.md has the protocol.
  *
  * `?workspace=opfs` keeps local media in the page origin's private storage;
- * `?productName=` is what the editor's copy calls itself.
+ * `?productName=` is what the editor's copy calls itself; `?panel=` is the
+ * media sidebar's tab to open with (`MountEditorOptions.initialPanel`).
  */
 
 import {
@@ -45,11 +46,13 @@ const setFeatures = (features: Record<string, boolean | 'locked'>) =>
   mounted?.setFeatures(features as Parameters<MountedEditor['setFeatures']>[0])
 const setActions: ServeBridgeOptions['setActions'] = (actions, dispatch) =>
   mounted?.setActions(bridgedActions(actions, dispatch))
+const openPanel = (id: string) => mounted?.openPanel(id) ?? false
 
 const ready = mountEditor(document.body, {
   isolation: 'none',
   workspace: params.get('workspace') === 'opfs' ? 'opfs' : undefined,
   productName: params.get('productName') ?? undefined,
+  initialPanel: params.get('panel') ?? undefined,
 }).then((editor) => {
   mounted = editor
   return editor.editor
@@ -71,7 +74,7 @@ if (native) {
           return () => listeners.delete(listener)
         },
       ),
-      { setTheme, setFeatures, setActions },
+      { setTheme, setFeatures, setActions, openPanel },
     ),
   )
 } else {
@@ -79,5 +82,6 @@ if (native) {
     setTheme,
     setFeatures,
     setActions,
+    openPanel,
   })
 }

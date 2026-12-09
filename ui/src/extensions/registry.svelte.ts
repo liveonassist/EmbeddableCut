@@ -11,7 +11,11 @@ import type {
   ToolbarContribution,
 } from './contributions'
 
-const byOrder = <T extends { order?: number }>(a: T, b: T) => (a.order ?? 1000) - (b.order ?? 1000)
+/** Where a contribution without an `order` goes: after the built-ins, which sit at multiples of 100. */
+export const DEFAULT_ORDER = 1000
+
+const byOrder = <T extends { order?: number }>(a: T, b: T) =>
+  (a.order ?? DEFAULT_ORDER) - (b.order ?? DEFAULT_ORDER)
 
 /**
  * Everything contributed to the UI, from the host's own `ui` option and from

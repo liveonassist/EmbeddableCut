@@ -92,7 +92,8 @@
   import { t } from '$lib/i18n.svelte'
   import { maybeEditorUi } from '../editor-ui'
   import { useFeatures } from '../../../extensions/feature-gate.svelte'
-  import type { FeatureId, FeatureMode } from '../../../extensions/features'
+  import type { FeatureMode } from '../../../extensions/features'
+  import { MediaPanels } from '../../../extensions/media-panels.svelte'
 
   const logger = createLogger('MediaSidebar')
 
@@ -121,15 +122,15 @@
     return () => query.removeEventListener('change', update)
   })
 
-  // Host and extension panels for this sidebar, as extra tabs after the
-  // built-in ones. The editor store's `activeTab` names built-in tabs only
-  // (and is persisted per workspace), so a contributed tab is selected here.
-  const contributedPanels = $derived(editorUi?.contributions.panels('media') ?? [])
-  let activePanelId = $state<string | null>(null)
-  let activatedPanelIds = $state.raw<ReadonlySet<string>>(new Set())
-  const activePanel = $derived(
-    activePanelId ? (contributedPanels.find((panel) => panel.id === activePanelId) ?? null) : null,
-  )
+  // Host and extension panels for this sidebar, as tabs placed among the
+  // built-in ones by `order`. The editor store's `activeTab` names built-in
+  // tabs only (and is persisted per workspace), so a contributed tab is
+  // selected in `MediaPanels`, which the host's `openPanel` shares.
+  const mediaPanels =
+    editorUi?.mediaPanels ??
+    new MediaPanels(editorUi?.contributions ?? { panels: () => [] }, features)
+  const contributedPanels = $derived(mediaPanels.panels)
+  const activePanel = $derived(mediaPanels.panel)
 
   // svelte-ignore state_referenced_locally
   let aiTabActivated = $state(activeTab.current === 'ai')
@@ -361,7 +362,7 @@
     return grouped
   })()
 
-  // Category items for the vertical nav
+  // Category items for the vertical nav; their order is `MEDIA_SIDEBAR_TABS`'.
   const categories = $derived([
     { id: 'media' as const, icon: Film, label: t('editor.mediaSidebar.media') },
     { id: 'text' as const, icon: Type, label: t('editor.mediaSidebar.text') },
@@ -375,20 +376,16 @@
 
   type BuiltInTab = (typeof categories)[number]['id']
 
-  const TAB_FEATURES: Record<BuiltInTab, FeatureId[]> = {
-    media: ['sidebar.media'],
-    text: ['sidebar.text'],
-    shapes: ['sidebar.shapes'],
-    effects: ['sidebar.effects'],
-    transitions: ['sidebar.transitions'],
-    lottie: ['sidebar.stickers'],
-    transcript: ['sidebar.transcript', 'ai.transcript'],
-    ai: ['sidebar.ai', 'ai.generate'],
-  }
   const tabModes = $derived(
     Object.fromEntries(
-      categories.map((category) => [category.id, features.mode(TAB_FEATURES[category.id])]),
+      categories.map((category) => [category.id, mediaPanels.mode(category.id)]),
     ) as Record<BuiltInTab, FeatureMode>,
+  )
+  const categoryById = $derived(new Map(categories.map((category) => [category.id, category])))
+  // The rail top to bottom: built-in tabs the host didn't hide, and the
+  // contributed ones placed among them.
+  const railTabs = $derived(
+    mediaPanels.tabs.filter((tab) => tab.kind === 'panel' || tabModes[tab.id] !== 'hidden'),
   )
 
   // The built-in tab shown, or null while a contributed one is. A tab the host
@@ -405,20 +402,16 @@
     if (activeBuiltInTab === id && leftSidebarOpen.current) {
       toggleLeftSidebar()
     } else {
-      activePanelId = null
-      useEditorStore.getState().setActiveTab(id)
-      if (!leftSidebarOpen.current) toggleLeftSidebar()
+      mediaPanels.select({ kind: 'built-in', id })
       if (id === 'effects') triggerPreviews()
     }
   }
 
   function selectContributedPanel(id: string) {
-    if (activePanelId === id && leftSidebarOpen.current) {
+    if (activePanel?.id === id && leftSidebarOpen.current) {
       toggleLeftSidebar()
     } else {
-      activePanelId = id
-      if (!activatedPanelIds.has(id)) activatedPanelIds = new Set([...activatedPanelIds, id])
-      if (!leftSidebarOpen.current) toggleLeftSidebar()
+      mediaPanels.select({ kind: 'panel', id })
     }
   }
 
@@ -663,38 +656,41 @@
 
     <!-- Category Icons -->
     <div class="flex flex-col gap-1 py-1.5">
-      {#each categories.filter((category) => tabModes[category.id] !== 'hidden') as { id, icon: Icon, label } (id)}
-        <button
-          onclick={() => selectBuiltInTab(id)}
-          disabled={tabModes[id] === 'locked'}
-          class="w-9 h-9 rounded-lg flex items-center justify-center transition-[transform,background-color,color] duration-150 active:scale-95 disabled:pointer-events-none disabled:opacity-50 {activeBuiltInTab ===
-            id && leftSidebarOpen.current
-            ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-            : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'}"
-          data-tooltip={label}
-          data-tooltip-side="right"
-        >
-          <Icon class="w-4 h-4" />
-        </button>
-      {/each}
-      {#each contributedPanels as panel (panel.id)}
-        <button
-          onclick={() => selectContributedPanel(panel.id)}
-          class="w-9 h-9 rounded-lg flex items-center justify-center transition-[transform,background-color,color] duration-150 active:scale-95 {activePanelId ===
-            panel.id && leftSidebarOpen.current
-            ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-            : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'}"
-          data-tooltip={panel.title}
-          data-tooltip-side="right"
-          aria-label={panel.title}
-          data-panel-id={panel.id}
-        >
-          {#if panel.icon}
-            <ContributionIcon icon={panel.icon} class="w-4 h-4" />
-          {:else}
-            <span class="text-xs font-medium">{panel.title.slice(0, 1).toUpperCase()}</span>
-          {/if}
-        </button>
+      {#each railTabs as tab (`${tab.kind}:${tab.id}`)}
+        {#if tab.kind === 'built-in'}
+          {@const { id, icon: Icon, label } = categoryById.get(tab.id)!}
+          <button
+            onclick={() => selectBuiltInTab(id)}
+            disabled={tabModes[id] === 'locked'}
+            class="w-9 h-9 rounded-lg flex items-center justify-center transition-[transform,background-color,color] duration-150 active:scale-95 disabled:pointer-events-none disabled:opacity-50 {activeBuiltInTab ===
+              id && leftSidebarOpen.current
+              ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+              : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'}"
+            data-tooltip={label}
+            data-tooltip-side="right"
+          >
+            <Icon class="w-4 h-4" />
+          </button>
+        {:else}
+          {@const panel = tab.panel}
+          <button
+            onclick={() => selectContributedPanel(panel.id)}
+            class="w-9 h-9 rounded-lg flex items-center justify-center transition-[transform,background-color,color] duration-150 active:scale-95 {activePanel?.id ===
+              panel.id && leftSidebarOpen.current
+              ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+              : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'}"
+            data-tooltip={panel.title}
+            data-tooltip-side="right"
+            aria-label={panel.title}
+            data-panel-id={panel.id}
+          >
+            {#if panel.icon}
+              <ContributionIcon icon={panel.icon} class="w-4 h-4" />
+            {:else}
+              <span class="text-xs font-medium">{panel.title.slice(0, 1).toUpperCase()}</span>
+            {/if}
+          </button>
+        {/if}
       {/each}
     </div>
   </div>
@@ -1086,9 +1082,9 @@
       <!-- Host and extension panels: mounted on first open, then kept, like Lottie. -->
       {#if editorUi}
         {#each contributedPanels as panel (panel.id)}
-          {#if activatedPanelIds.has(panel.id)}
+          {#if mediaPanels.mounted.has(panel.id)}
             <div
-              class="min-h-0 flex-1 overflow-y-auto {activePanelId === panel.id ? 'block' : 'hidden'}"
+              class="min-h-0 flex-1 overflow-y-auto {activePanel?.id === panel.id ? 'block' : 'hidden'}"
               data-panel-id={panel.id}
             >
               <Contribution content={panel.content} context={{ editor: editorUi.editor }} class="h-full" />

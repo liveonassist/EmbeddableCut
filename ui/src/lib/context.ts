@@ -5,6 +5,7 @@ import type { Editor } from '@embeddablecut/sdk'
 import type { ContributionRegistry } from '../extensions/registry.svelte'
 import type { FeatureGate } from '../extensions/feature-gate.svelte'
 import type { HostActions } from '../extensions/actions.svelte'
+import type { MediaPanels } from '../extensions/media-panels.svelte'
 import type { ThemeController } from '../theme/theme'
 
 /** What every part of the editor UI can reach: the SDK editor, contributions, theme, portal target. */
@@ -15,6 +16,8 @@ export interface EditorUi {
   features?: FeatureGate
   /** What the host does in place of saving, exporting and help; absent, the editor's own. */
   actions?: HostActions
+  /** The media sidebar's tabs and which is open, shared with the host's `openPanel`; absent, the sidebar keeps its own. */
+  mediaPanels?: MediaPanels
   theme: ThemeController
   /** Where popovers, menus and dialogs render: inside the editor's own root, never the host's body. */
   portalTarget: HTMLElement

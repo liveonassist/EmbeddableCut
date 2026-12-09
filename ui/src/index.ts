@@ -36,6 +36,7 @@ export type {
   ToolbarContribution,
   UiContext,
 } from './extensions/contributions'
+export { MEDIA_SIDEBAR_TABS } from './extensions/media-panels.svelte'
 export {
   FEATURE_IDS,
   type EditorFeatures,

@@ -7,6 +7,7 @@ import type { Editor } from '@embeddablecut/sdk'
 import HardDriveDownload from '@lucide/svelte/icons/hard-drive-download'
 import Upload from '@lucide/svelte/icons/upload'
 import { useTimelineSettingsStore } from '@/features/timeline/stores/timeline-settings-store'
+import { useEditorStore } from '@/shared/state/editor'
 import type { ActionHandler, EditorActions, SaveContext } from '../extensions/actions.svelte'
 import { mountEditor, type MountedEditor } from './mount'
 
@@ -57,6 +58,36 @@ describe('mountEditor', () => {
 
     expect(mounted.editor.project?.name).toBe('Handed over')
     expect(target.querySelector('.ec-root')?.textContent).toContain('Handed over')
+  })
+
+  it("opens on the host's panel, placed first, and opens the tabs the host asks for", async () => {
+    const target = document.createElement('div')
+    document.body.append(target)
+    mounted = await mountEditor(target, {
+      isolation: 'none',
+      ui: {
+        panels: [
+          {
+            id: 'brand',
+            title: 'Brand',
+            region: 'media',
+            order: 0,
+            content: { render: (container) => void (container.textContent = 'Brand kit') },
+          },
+        ],
+      },
+      initialPanel: 'brand',
+    })
+    await mounted.editor.createProject({ name: 'Branded' })
+    await tick()
+
+    const tab = screen.getByRole('button', { name: 'Brand' })
+    expect(tab.parentElement!.firstElementChild).toBe(tab)
+    expect(screen.getByText('Brand kit')).toBeVisible()
+
+    expect(mounted.openPanel('effects')).toBe(true)
+    expect(useEditorStore.getState().activeTab).toBe('effects')
+    expect(mounted.openPanel('missing')).toBe(false)
   })
 })
 

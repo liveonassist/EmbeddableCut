@@ -109,6 +109,33 @@ await mountEditor(target, {
 
 Icons are Lucide names (`'upload'`) or components. `order` places a contribution among the built-ins, which sit at multiples of 100.
 
+### Media sidebar panels
+
+A `media` panel is a tab in the left sidebar's rail, placed among the built-in tabs by `order`. Without one it goes after them all (`order` 1000), as it always has; on a tie the built-in tab comes first. `MEDIA_SIDEBAR_TABS` lists the built-in ones:
+
+| Tab | `id` | `order` |
+| --- | --- | --- |
+| Media | `media` | 100 |
+| Text | `text` | 200 |
+| Shapes | `shapes` | 300 |
+| Effects | `effects` | 400 |
+| Transitions | `transitions` | 500 |
+| Lottie | `lottie` | 600 |
+| Transcript | `transcript` | 700 |
+| AI | `ai` | 800 |
+
+`initialPanel` opens the sidebar on a tab from the first paint, and `openPanel(id)` opens it on one later, either by a built-in tab's `id` or a contributed panel's. `openPanel` answers `false`, and changes nothing, when no tab the user could open has that id: one that doesn't exist, or a built-in tab hidden or locked by [`features`](#hiding-and-locking-features). A built-in tab opened either way is remembered for the workspace, as one the user picks is. To make a panel the first tab and the one open:
+
+```ts
+const mounted = await mountEditor(target, {
+  ui: { panels: [{ id: 'brand-assets', title: 'Brand', icon: 'palette', region: 'media', order: 0, content: brandPanel }] },
+  initialPanel: 'brand-assets',
+})
+mounted.openPanel('media')   // later: back to the media library
+```
+
+`mountEditorFrame` takes `initialPanel` too, as `embed.html`'s `?panel=` parameter (which a WebView loading the page can set itself), and its `openPanel` resolves to the same answer over the bridge (`ui.openPanel`).
+
 ## Taking over saving and exporting
 
 `actions` replaces what the editor does when the user saves, exports or asks for help, wherever they ask: the toolbar, the menus, the shortcuts and auto-save. Each handler gets `{ editor, runDefault }`, and `runDefault()` still does what the editor would have.

@@ -132,6 +132,11 @@ export interface BridgeMethods {
    * `ui.completeAction`.
    */
   'ui.setActions': { params: { actions: BridgeActions }; result: null }
+  /**
+   * Editor UI only: opens the media sidebar on a tab, a built-in one's id or a
+   * contributed panel's; `false` when no tab the user could open has that id.
+   */
+  'ui.openPanel': { params: { id: string }; result: boolean }
   /** Runs the editor's own behavior for a waiting action, as `runDefault()` does in the page. */
   'ui.runDefaultAction': { params: { id: number }; result: null }
   /** Ends a waiting action; an `error` is shown to the user as its failure. */

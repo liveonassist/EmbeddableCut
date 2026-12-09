@@ -615,6 +615,27 @@
       ]
     },
     {
+      "path": "ui/src/extensions/media-panels.svelte.ts",
+      "reason": "The media sidebar's tabs, read by the sidebar in Svelte markup and $derived expressions that fallow does not read.",
+      "members": [
+        {
+          "parentName": "MediaPanels",
+          "memberName": "tabs",
+          "kind": "class_method"
+        },
+        {
+          "parentName": "MediaPanels",
+          "memberName": "panel",
+          "kind": "class_method"
+        },
+        {
+          "parentName": "MediaPanels",
+          "memberName": "mounted",
+          "kind": "class_method"
+        }
+      ]
+    },
+    {
       "path": "ui/src/extensions/registry.svelte.ts",
       "reason": "The UI contributions API, read by the editor regions in Svelte markup and $derived expressions that fallow does not read.",
       "members": [
