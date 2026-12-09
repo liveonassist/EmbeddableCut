@@ -39,9 +39,15 @@ function layeredSourceAliasPlugin(): Plugin {
 const sharedChunks = [
   {
     name: 'core-shared',
+    // With the blob URL manager's own imports: left in app-shell, they made the
+    // two chunks import each other, so app-shell ran first and i18n called the
+    // preload helper before it was defined: no language but English loaded.
     modules: [
       '/src/shared/logging/logger.ts',
       '/src/infrastructure/browser/blob-url-manager.ts',
+      '/src/infrastructure/browser/object-url-registry.ts',
+      '/src/shared/utils/keyframe-index-registry.ts',
+      '/src/shared/utils/mp4-keyframe-parser.ts',
       'vite/preload-helper',
     ],
   },
