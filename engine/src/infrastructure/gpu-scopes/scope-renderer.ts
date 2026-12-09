@@ -1,8 +1,10 @@
 /**
  * GPU scope renderer facade.
- * Manages WebGPU device, source texture upload, and delegates to individual scope classes.
+ * Uploads the source texture and delegates to individual scope classes, on
+ * the editor's shared WebGPU device.
  */
 
+import { EffectsPipeline } from '@/infrastructure/gpu-effects/effects-pipeline'
 import { HistogramScope } from './histogram-scope'
 import { WaveformScope } from './waveform-scope'
 import { VectorscopeScope } from './vectorscope-scope'
@@ -29,12 +31,15 @@ export class ScopeRenderer {
     this.vectorscope = new VectorscopeScope(device, this.format)
   }
 
+  /**
+   * EmbeddableCut: on the device the preview renders on, so the scopes follow
+   * its GPU, its safe mode and its recovery instead of holding a second device
+   * (on a laptop, possibly on the other GPU). Null where there's none.
+   */
   static async create(): Promise<ScopeRenderer | null> {
-    if (typeof navigator === 'undefined' || !navigator.gpu) return null
+    const device = await EffectsPipeline.requestCachedDevice()
+    if (!device) return null
     try {
-      const adapter = await navigator.gpu.requestAdapter()
-      if (!adapter) return null
-      const device = await adapter.requestDevice()
       return new ScopeRenderer(device)
     } catch {
       return null

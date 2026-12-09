@@ -359,6 +359,7 @@
   import { emitUiSound, previewUiSound } from '@/shared/ui/ui-sound'
   import { VOICE_OPTIONS, type VoiceName } from '@/infrastructure/audio/ui-sound'
   import { SettingGate } from '@/features/editor/deps/settings'
+  import GpuChoiceSetting from './gpu-choice-setting.svelte'
   import { cn } from '@/shared/ui/cn'
   import { useNaturalHeight } from '@/shared/ui/use-natural-height.svelte'
 
@@ -688,6 +689,7 @@
                       </div>
                     </div>
                     </SettingGate>
+                    <GpuChoiceSetting />
                     <div class="flex items-center justify-between">
                       <Label class="text-sm">{t('settings.general.uiSounds')}</Label>
                       <Switch

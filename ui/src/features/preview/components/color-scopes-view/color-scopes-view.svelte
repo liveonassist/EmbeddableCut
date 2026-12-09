@@ -416,6 +416,7 @@
   import { cn } from '@/shared/ui/cn'
   import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
   import { ScopeRenderer } from '@/infrastructure/gpu-scopes'
+  import { onGpuDeviceChange } from '@/infrastructure/gpu-shared/gpu-device-lifecycle'
   import { ScopeCanvasFrame } from '../color-scope-overlays'
   import ScopeModeBar from './scope-mode-bar.svelte'
   let { open, embedded = false, embeddedLayout = 'grid' }: ColorScopesViewProps = $props()
@@ -499,9 +500,19 @@
   useGpuCanvasResize(() => histogramCanvasRef, () => histogramContainerRef, () => undefined, () => showHistogram)
   useGpuCanvasResize(() => vectorscopeCanvasRef, () => vectorscopeContainerRef, () => 1, () => showVectorscope)
 
+  // EmbeddableCut: the scopes share the preview's device. When it goes (lost,
+  // reset, another GPU chosen) or comes back, build again on what there is now.
+  let gpuDeviceEpoch = $state(0)
+  $effect(() =>
+    onGpuDeviceChange(() => {
+      gpuDeviceEpoch += 1
+    }),
+  )
+
   // ── GPU initialization ──────────────────────────────────────────────────
   $effect(() => {
     if (!open) return
+    void gpuDeviceEpoch
     let cancelled = false
     const gpuCtxCache = gpuCtxCacheRef.current
 

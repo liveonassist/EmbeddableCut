@@ -926,8 +926,21 @@
         "reset-gpu": "Reset GPU",
         "toggle-safe-mode": "Safe Mode",
         "toggle-perf-hud": "Perf HUD",
-        "run-self-test": "Self-Test"
+        "run-self-test": "Self-Test",
+        "choose-gpu": "Choose GPU"
       }
+    },
+    "gpuChoice": {
+      "title": "Choose a graphics processor",
+      "description": "This computer has two graphics processors. The editor previews and applies effects on the one you choose. You can change it later in Settings.",
+      "lowPower": "Power saving",
+      "lowPowerHint": "Uses less battery. Heavy projects may stutter.",
+      "highPerformance": "High performance",
+      "highPerformanceHint": "Smoother preview and effects. Uses more power.",
+      "integrated": "Integrated",
+      "software": "Software",
+      "unknownAdapter": "Unknown graphics processor",
+      "later": "Decide later"
     }
   }
 }

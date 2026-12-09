@@ -110,6 +110,7 @@ import {
   resolveAATransitionRamps,
   type CompositionRendererInstance,
 } from '@/features/preview/deps/export'
+import { onGpuDeviceChange } from '@/infrastructure/gpu-shared/gpu-device-lifecycle'
 
 const logger = createLogger('VideoPreview')
 
@@ -2481,6 +2482,28 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
       void pumpRenderLoop()
     })
 
+    // EmbeddableCut: the GPU device went (lost, reset, another GPU chosen) or
+    // came back. Cached and shown frames were composed on the old device, or on
+    // Canvas2D meanwhile: drop them, and redraw a paused rendered frame on what
+    // there is now. Playback renders its next frame anyway.
+    const unsubscribeGpuDevice = onGpuDeviceChange(() => {
+      scrubRendererRef.current?.invalidateFrameCache()
+      scrubOffscreenRenderedFrameRef.current = null
+      const playbackState = usePlaybackStore.getState()
+      if (playbackState.isPlaying) return
+      const targetFrame = playbackState.previewFrame ?? playbackState.currentFrame
+      if (
+        !forceFastScrubOverlay &&
+        !showFastScrubOverlayRef.current &&
+        !isPausedTransitionOverlayActive(targetFrame, playbackState)
+      )
+        return
+      presentation.clearReleasedScrubGuard()
+      setDisplayedFrame(null)
+      scrubRequestedFrameRef.current = targetFrame
+      void pumpRenderLoop()
+    })
+
     const unsubscribeMaskEditor = useMaskEditorStore.subscribe((state, prev) => {
       const previewVerticesChanged = state.previewVertices !== prev.previewVertices
       const editingItemChanged = state.editingItemId !== prev.editingItemId
@@ -2729,6 +2752,7 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
       unsubscribeActivePreviewReady()
       unsubscribeGizmo()
       unsubscribeCornerPin()
+      unsubscribeGpuDevice()
       unsubscribeMaskEditor()
     }
   })

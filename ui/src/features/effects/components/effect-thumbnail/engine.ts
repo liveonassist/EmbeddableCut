@@ -16,6 +16,7 @@
  */
 
 import { EffectsPipeline, getGpuEffect } from '@/infrastructure/gpu-effects'
+import { onGpuDeviceChange } from '@/infrastructure/gpu-shared/gpu-device-lifecycle'
 import type { GpuEffectDefinition } from '@/infrastructure/gpu-effects'
 import { createLogger } from '@/shared/logging/logger'
 import sampleUrl from './sample.svg'
@@ -32,6 +33,15 @@ type EffectParams = Record<string, number | boolean | string>
 
 let pipeline: EffectsPipeline | null = null
 let pipelinePromise: Promise<EffectsPipeline | null> | null = null
+let deviceEpoch = 0
+
+// EmbeddableCut: a pipeline dies with its device; build on the next one.
+onGpuDeviceChange(() => {
+  deviceEpoch += 1
+  pipeline?.destroy()
+  pipeline = null
+  pipelinePromise = null
+})
 
 /**
  * Lazily acquire the shared effect-preview pipeline, reusing the cached GPU
@@ -40,16 +50,19 @@ let pipelinePromise: Promise<EffectsPipeline | null> | null = null
  */
 export function ensureEffectPreviewPipeline(): Promise<EffectsPipeline | null> {
   if (pipelinePromise) return pipelinePromise
-  pipelinePromise = (async () => {
+  const epoch = deviceEpoch
+  const pending: Promise<EffectsPipeline | null> = (async () => {
     try {
-      pipeline = await EffectsPipeline.create()
-      return pipeline
+      const created = await EffectsPipeline.create()
+      if (epoch === deviceEpoch) pipeline = created
+      return created
     } catch (error) {
       log.warn('Failed to initialize effect preview pipeline', { error: String(error) })
       return null
     }
   })()
-  return pipelinePromise
+  pipelinePromise = pending
+  return pending
 }
 
 /**

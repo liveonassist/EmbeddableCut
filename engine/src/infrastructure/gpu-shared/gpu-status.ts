@@ -5,6 +5,8 @@
  * telemetry shared across pipelines, caches, system health, and the SDK.
  */
 
+import type { GpuAdapterOption, GpuPreference } from './gpu-adapter-choice'
+
 export type GpuPath = 'unknown' | 'webgpu' | 'webgpu-readback' | 'canvas2d'
 
 export type GpuFallbackReason =
@@ -37,6 +39,28 @@ export interface GpuErrorEvent {
   message: string
 }
 
+/**
+ * After an unexpected device loss: `recovering` while a new device is
+ * requested, `exhausted` once losses came too fast to keep trying (the
+ * preview stays on Canvas2D until a GPU reset).
+ */
+export type GpuRecoveryState = 'idle' | 'recovering' | 'exhausted'
+
+/**
+ * How decoded video frames reach the GPU: `copy` (the browser copies on the
+ * GPU), `import` (shared zero-copy as an external texture), `canvas` (drawn on
+ * a 2D canvas first, a readback), `readback` (bytes, on a readback device).
+ */
+export type GpuFrameUploadPath = 'copy' | 'import' | 'canvas' | 'readback'
+
+export interface GpuDecodeTelemetry {
+  /** Preview decoders opened in hardware. */
+  hardware: number
+  /** Preview decoders left to the browser, where hardware decoding wasn't offered. */
+  other: number
+  last: { codec: string; hardware: boolean } | null
+}
+
 export interface GpuRuntimeStatus {
   path: GpuPath
   software: boolean
@@ -49,6 +73,15 @@ export interface GpuRuntimeStatus {
   lastError: GpuErrorEvent | null
   recentErrors: GpuErrorEvent[]
   safeMode: boolean
+  /** What the current device was requested with. */
+  preference: GpuPreference
+  /** The GPUs the browser offered, once probed (see `probeGpuAdapterOptions`). */
+  adapterOptions: GpuAdapterOption[] | null
+  recovery: GpuRecoveryState
+  /** Devices brought back after an unexpected loss. */
+  recoveredCount: number
+  decode: GpuDecodeTelemetry
+  frameUpload: GpuFrameUploadPath | null
   updatedAt: number
 }
 
@@ -67,6 +100,12 @@ function createInitialStatus(): GpuRuntimeStatus {
     lastError: null,
     recentErrors: [],
     safeMode: false,
+    preference: 'default',
+    adapterOptions: null,
+    recovery: 'idle',
+    recoveredCount: 0,
+    decode: { hardware: 0, other: 0, last: null },
+    frameUpload: null,
     updatedAt: Date.now(),
   }
 }
@@ -88,6 +127,13 @@ export function getGpuRuntimeStatus(): GpuRuntimeStatus {
     limits: status.limits ? { ...status.limits } : null,
     lastError: status.lastError ? { ...status.lastError } : null,
     recentErrors: status.recentErrors.map((entry) => ({ ...entry })),
+    adapterOptions: status.adapterOptions
+      ? status.adapterOptions.map((option) => ({ ...option, adapter: { ...option.adapter } }))
+      : null,
+    decode: {
+      ...status.decode,
+      last: status.decode.last ? { ...status.decode.last } : null,
+    },
   }
 }
 
@@ -104,7 +150,15 @@ export function updateGpuRuntimeStatus(
   patch: Partial<
     Pick<
       GpuRuntimeStatus,
-      'path' | 'software' | 'adapter' | 'limits' | 'fallbackReason' | 'safeMode'
+      | 'path'
+      | 'software'
+      | 'adapter'
+      | 'limits'
+      | 'fallbackReason'
+      | 'safeMode'
+      | 'preference'
+      | 'adapterOptions'
+      | 'recovery'
     >
   >,
 ): void {
@@ -135,6 +189,37 @@ export function recordGpuError(
     recentErrors,
     updatedAt: entry.ts,
   }
+  emit()
+}
+
+export function recordGpuRecovered(): void {
+  status = {
+    ...status,
+    recovery: 'idle',
+    recoveredCount: status.recoveredCount + 1,
+    updatedAt: Date.now(),
+  }
+  emit()
+}
+
+/** How a preview decoder was opened: in hardware, or left to the browser. */
+export function recordGpuDecoderChoice(codec: string, hardware: boolean): void {
+  status = {
+    ...status,
+    decode: {
+      hardware: status.decode.hardware + (hardware ? 1 : 0),
+      other: status.decode.other + (hardware ? 0 : 1),
+      last: { codec, hardware },
+    },
+    updatedAt: Date.now(),
+  }
+  emit()
+}
+
+/** Called per uploaded frame: only a change of path is news. */
+export function recordFrameUploadPath(path: GpuFrameUploadPath): void {
+  if (status.frameUpload === path) return
+  status = { ...status, frameUpload: path, updatedAt: Date.now() }
   emit()
 }
 

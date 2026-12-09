@@ -16,12 +16,25 @@ import {
   setReadbackDevice,
 } from '@/infrastructure/gpu-shared/gpu-readback'
 import {
+  getGpuRuntimeStatus,
   isGpuSafeMode,
   recordGpuError,
+  recordGpuRecovered,
   updateGpuRuntimeStatus,
   type GpuAdapterSummary,
   type GpuLimitsSummary,
 } from '@/infrastructure/gpu-shared/gpu-status'
+import {
+  getGpuSelectionState,
+  gpuRequestAdapterOptions,
+  onGpuPreferenceChange,
+  type GpuPreference,
+} from '@/infrastructure/gpu-shared/gpu-adapter-choice'
+import {
+  noteGpuDeviceGone,
+  noteGpuDeviceReady,
+} from '@/infrastructure/gpu-shared/gpu-device-lifecycle'
+import { toast } from '@/shared/notifications'
 import { isSoftwareAdapter } from '@/infrastructure/gpu-shared/software-adapter'
 import type {
   EffectDataTexturePayload,
@@ -43,6 +56,13 @@ interface DataTextureCacheEntry {
 
 /** EmbeddableCut: distinct LUTs, curves or ramps of one effect kept on the GPU. */
 const MAX_DATA_TEXTURES_PER_EFFECT = 8
+
+// EmbeddableCut: a lost device is replaced after a pause, at most this many
+// times in the window; past that the driver is failing and the preview stays
+// on Canvas2D until the user resets the GPU.
+const DEVICE_RECOVERY_DELAY_MS = 1000
+const MAX_DEVICE_RECOVERIES = 3
+const DEVICE_LOSS_WINDOW_MS = 120_000
 
 interface SharedEffectPipelineState {
   pipelines: Map<string, GPURenderPipeline>
@@ -301,8 +321,13 @@ export class EffectsPipeline {
   // expensive single operation (~50-100ms). Cache it so subsequent
   // EffectsPipeline instances skip the device request entirely.
   private static _cachedDevice: GPUDevice | null = null
+  private static _cachedPreference: GpuPreference = 'default'
   private static _devicePromise: Promise<GPUDevice | null> | null = null
   private static readonly _intentionalDestroy = new WeakSet<GPUDevice>()
+  // EmbeddableCut: unexpected losses in the recovery window, and the pending
+  // recovery. A driver that keeps resetting stops being retried.
+  private static _lossTimestamps: number[] = []
+  private static _recoveryTimer: ReturnType<typeof setTimeout> | null = null
 
   private static extractAdapterSummary(
     adapter: GPUAdapter,
@@ -330,10 +355,19 @@ export class EffectsPipeline {
     }
   }
 
+  /**
+   * Lets the device go (a GPU reset, safe mode, a move to another GPU) and
+   * clears a recovery that gave up. Holders rebuild on the next device.
+   */
   static resetCachedDevice(): void {
     const device = EffectsPipeline._cachedDevice
     EffectsPipeline._cachedDevice = null
     EffectsPipeline._devicePromise = null
+    EffectsPipeline._lossTimestamps = []
+    if (EffectsPipeline._recoveryTimer !== null) {
+      clearTimeout(EffectsPipeline._recoveryTimer)
+      EffectsPipeline._recoveryTimer = null
+    }
     if (device) {
       EffectsPipeline._intentionalDestroy.add(device)
       try {
@@ -345,15 +379,77 @@ export class EffectsPipeline {
     updateGpuRuntimeStatus({
       path: isGpuSafeMode() ? 'canvas2d' : 'unknown',
       fallbackReason: isGpuSafeMode() ? 'safe-mode' : null,
+      recovery: 'idle',
     })
+    if (device) noteGpuDeviceGone('released')
   }
 
-  static async requestCachedDevice(): Promise<GPUDevice | null> {
+  /**
+   * EmbeddableCut: moves to the GPU the selection prefers now, if the device
+   * was requested with another preference. The renderers rebuild on the new
+   * one and the preview redraws (`noteGpuDeviceReady`).
+   */
+  static async switchToPreferredGpu(): Promise<void> {
+    if (EffectsPipeline._devicePromise) await EffectsPipeline._devicePromise
+    if (!EffectsPipeline._cachedDevice) return
+    if (EffectsPipeline._cachedPreference === getGpuSelectionState().preference) return
+    EffectsPipeline.resetCachedDevice()
+    if (await EffectsPipeline.requestCachedDevice()) noteGpuDeviceReady()
+  }
+
+  /** EmbeddableCut: a device lost unexpectedly; request another unless losses come too fast. */
+  private static scheduleRecovery(): void {
+    const now = Date.now()
+    EffectsPipeline._lossTimestamps = [
+      ...EffectsPipeline._lossTimestamps.filter((ts) => now - ts < DEVICE_LOSS_WINDOW_MS),
+      now,
+    ]
+    if (EffectsPipeline._lossTimestamps.length > MAX_DEVICE_RECOVERIES) {
+      getLogger().warn('WebGPU device keeps failing; staying on Canvas2D until a GPU reset')
+      updateGpuRuntimeStatus({ recovery: 'exhausted' })
+      toast.warning(
+        'The graphics processor keeps resetting, so the preview now draws without it. Effects may be slower. Reset the GPU from the system health menu to try it again.',
+      )
+      return
+    }
+    updateGpuRuntimeStatus({ recovery: 'recovering' })
+    if (EffectsPipeline._recoveryTimer !== null) clearTimeout(EffectsPipeline._recoveryTimer)
+    // A driver reset (TDR) takes a moment; asking at once can find the GPU
+    // process still restarting and fail.
+    EffectsPipeline._recoveryTimer = setTimeout(() => {
+      EffectsPipeline._recoveryTimer = null
+      void EffectsPipeline.recover()
+    }, DEVICE_RECOVERY_DELAY_MS)
+  }
+
+  private static async recover(): Promise<void> {
+    const device = await EffectsPipeline.requestCachedDevice({ recovering: true })
+    if (getGpuRuntimeStatus().recovery !== 'recovering') return
+    if (!device) {
+      getLogger().warn('WebGPU device could not be recovered; staying on Canvas2D')
+      updateGpuRuntimeStatus({ recovery: 'exhausted' })
+      toast.warning(
+        'The graphics processor reset and did not come back, so the preview now draws without it. Effects may be slower.',
+      )
+      return
+    }
+    recordGpuRecovered()
+    noteGpuDeviceReady()
+    toast.info('The graphics processor reset. The preview recovered.')
+  }
+
+  static async requestCachedDevice(
+    options: { recovering?: boolean } = {},
+  ): Promise<GPUDevice | null> {
     if (isGpuSafeMode()) {
       updateGpuRuntimeStatus({ path: 'canvas2d', software: false, fallbackReason: 'safe-mode' })
       return null
     }
     if (EffectsPipeline._cachedDevice) return EffectsPipeline._cachedDevice
+    // EmbeddableCut: while a lost device is being replaced, or after recovery
+    // gave up, renderers draw on Canvas2D rather than race the recovery.
+    const { recovery } = getGpuRuntimeStatus()
+    if (recovery === 'exhausted' || (recovery === 'recovering' && !options.recovering)) return null
     if (EffectsPipeline._devicePromise) return EffectsPipeline._devicePromise
     EffectsPipeline._devicePromise = (async () => {
       if (typeof navigator === 'undefined' || !navigator.gpu) {
@@ -361,7 +457,8 @@ export class EffectsPipeline {
         return null
       }
       try {
-        const adapter = await navigator.gpu.requestAdapter()
+        const preference = getGpuSelectionState().preference
+        const adapter = await navigator.gpu.requestAdapter(gpuRequestAdapterOptions())
         if (!adapter) {
           updateGpuRuntimeStatus({
             path: 'canvas2d',
@@ -409,12 +506,14 @@ export class EffectsPipeline {
           return null
         }
         EffectsPipeline._cachedDevice = device
+        EffectsPipeline._cachedPreference = preference
         updateGpuRuntimeStatus({
           path: readsBack(device) ? 'webgpu-readback' : 'webgpu',
           software,
           adapter: adapterSummary,
           limits,
           fallbackReason: software ? 'software-adapter' : null,
+          preference,
         })
         device.addEventListener?.('uncapturederror', (event) => {
           const gpuError = (event as GPUUncapturedErrorEvent).error
@@ -429,7 +528,8 @@ export class EffectsPipeline {
           })
         })
         void device.lost?.then((lostInfo) => {
-          if (EffectsPipeline._cachedDevice === device) {
+          const wasCurrent = EffectsPipeline._cachedDevice === device
+          if (wasCurrent) {
             EffectsPipeline._cachedDevice = null
           }
           if (EffectsPipeline._intentionalDestroy.has(device) || lostInfo?.reason === 'destroyed') {
@@ -440,6 +540,10 @@ export class EffectsPipeline {
           getLogger().warn('WebGPU device lost; falling back to Canvas2D', { reason, message })
           recordGpuError({ kind: 'device-lost', reason, message })
           updateGpuRuntimeStatus({ path: 'canvas2d', fallbackReason: 'device-lost' })
+          if (wasCurrent) {
+            noteGpuDeviceGone('lost')
+            EffectsPipeline.scheduleRecovery()
+          }
         })
         return device
       } catch {
@@ -1544,3 +1648,8 @@ export class EffectsPipeline {
     this.initialized = false
   }
 }
+
+// EmbeddableCut: the user or host picked another GPU, so replace the device.
+onGpuPreferenceChange(() => {
+  void EffectsPipeline.switchToPreferredGpu()
+})

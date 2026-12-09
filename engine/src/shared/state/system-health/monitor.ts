@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { subscribeGpuRuntimeStatus } from '@/infrastructure/gpu-shared/gpu-status'
+import { subscribeGpuSelection } from '@/infrastructure/gpu-shared/gpu-adapter-choice'
 import { useSystemHealthStore } from './store'
 
 const SAMPLE_INTERVAL_MS = 1500
@@ -30,6 +31,9 @@ async function pollStorageEstimate(): Promise<void> {
 
 function startMonitorInner(): () => void {
   const unsubGpu = subscribeGpuRuntimeStatus(() => {
+    useSystemHealthStore.getState().refreshSample()
+  })
+  const unsubGpuSelection = subscribeGpuSelection(() => {
     useSystemHealthStore.getState().refreshSample()
   })
 
@@ -77,6 +81,7 @@ function startMonitorInner(): () => void {
   return () => {
     clearInterval(intervalId)
     unsubGpu()
+    unsubGpuSelection()
     longTaskObserver?.disconnect()
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', onNetworkEvent)

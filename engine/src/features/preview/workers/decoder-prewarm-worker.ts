@@ -73,15 +73,24 @@ async function activePreviewDecoding(videoTrack: {
   getDecoderConfig?: () => Promise<VideoDecoderConfig | null>
 }): Promise<{ hardwareAcceleration?: HardwareAcceleration; optimizeForLatency: boolean }> {
   const preferred = { hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true } as const
+  let codec = 'unknown'
   try {
     const config = await videoTrack.getDecoderConfig?.()
+    if (config) codec = config.codec
     if (config && (await VideoDecoder.isConfigSupported({ ...config, ...preferred })).supported) {
+      postDecoderChoice(codec, true)
       return preferred
     }
   } catch {
     // Not a config WebCodecs knows, as for codecs with a decoder of their own.
   }
+  postDecoderChoice(codec, false)
   return { optimizeForLatency: true }
+}
+
+/** EmbeddableCut: tells the page's GPU telemetry how a preview decoder was opened. */
+function postDecoderChoice(codec: string, hardware: boolean): void {
+  self.postMessage({ type: 'decoder_choice', codec, hardware })
 }
 
 async function getExtractor(

@@ -5,6 +5,7 @@ import { ShapeRenderPipeline } from '@/infrastructure/gpu-shapes'
 import { GlyphAtlasTextPipeline } from '@/infrastructure/gpu-text'
 import { CompositorPipeline, GpuTexturePool } from '@/infrastructure/gpu-compositor'
 import { MaskCombinePipeline, MaskTextureManager } from '@/infrastructure/gpu-masks'
+import { getGpuDeviceGeneration } from '@/infrastructure/gpu-shared/gpu-device-lifecycle'
 import type {
   GpuBitmapMaskTextureCacheEntry,
   GpuTextTextureCacheEntry,
@@ -40,6 +41,8 @@ export class GpuPipelineManager {
   readonly bitmapMaskTextureCache = new Map<string, GpuBitmapMaskTextureCacheEntry>()
 
   private effectsInitPromise: Promise<EffectsPipeline | null> | null = null
+  /** The device generation `effects` was built on (`gpu-device-lifecycle.ts`). */
+  private effectsGeneration = -1
   private compositeCanvas: OffscreenCanvas | null = null
   private compositeCtx: GPUCanvasContext | null = null
   private compositeW = 0
@@ -50,12 +53,30 @@ export class GpuPipelineManager {
   async ensureEffects(): Promise<EffectsPipeline | null> {
     if (this.effects) return this.effects
     if (this.effectsInitPromise) return this.effectsInitPromise
-    this.effectsInitPromise = EffectsPipeline.create().then((p) => {
+    const generation = getGpuDeviceGeneration()
+    const init = EffectsPipeline.create().then((p) => {
+      if (this.effectsInitPromise === init) this.effectsInitPromise = null
+      // The device went while this one was being built: don't keep it.
+      if (generation !== getGpuDeviceGeneration()) {
+        p?.destroy()
+        return null
+      }
       this.effects = p
-      this.effectsInitPromise = null
+      this.effectsGeneration = generation
       return p
     })
-    return this.effectsInitPromise
+    this.effectsInitPromise = init
+    return init
+  }
+
+  /**
+   * EmbeddableCut: whether the pipelines were built on a device that has
+   * since gone (lost, reset, or replaced by another GPU). Every object here
+   * then belongs to a dead device, so the owner disposes and starts again,
+   * between frames: the renderer also holds these pipelines in its context.
+   */
+  isStale(): boolean {
+    return this.effects !== null && this.effectsGeneration !== getGpuDeviceGeneration()
   }
 
   ensureTransition(): boolean {
@@ -186,6 +207,7 @@ export class GpuPipelineManager {
     this.bitmapMaskTextureCache.clear()
     this.effects?.destroy()
     this.effects = null
+    this.effectsInitPromise = null
   }
 }
 

@@ -87,7 +87,10 @@
       "uiSounds": "Interface sounds",
       "uiSoundVolume": "Sound volume",
       "uiSoundVoice": "Sound theme",
-      "uiSoundPreview": "Preview"
+      "uiSoundPreview": "Preview",
+      "gpu": "Graphics processor",
+      "gpuDefault": "Browser default",
+      "gpuHint": "Previews and effects run on this one."
     },
     "ai": {
       "captionSampleInterval": "Caption sample interval",

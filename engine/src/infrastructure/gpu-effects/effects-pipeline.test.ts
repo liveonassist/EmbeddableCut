@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { GPU_EFFECT_REGISTRY } from './registry'
 import { EffectsPipeline } from './effects-pipeline'
 import {
@@ -6,6 +6,14 @@ import {
   resetGpuRuntimeStatus,
   setGpuSafeMode,
 } from '@/infrastructure/gpu-shared/gpu-status'
+import {
+  installGpuSelectionPolicy,
+  resetGpuSelectionForTests,
+} from '@/infrastructure/gpu-shared/gpu-adapter-choice'
+import {
+  getGpuDeviceGeneration,
+  onGpuDeviceChange,
+} from '@/infrastructure/gpu-shared/gpu-device-lifecycle'
 import type { GpuEffectInstance } from './types'
 
 const originalShaderStage = globalThis.GPUShaderStage
@@ -439,5 +447,126 @@ describe('EffectsPipeline device lifecycle and GPU status', () => {
     } finally {
       globalThis.OffscreenCanvas = OriginalOffscreen
     }
+  })
+})
+
+describe('EffectsPipeline device recovery', () => {
+  const OriginalOffscreen = globalThis.OffscreenCanvas
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // gpuCanvasReachesCanvas2d draws a red WebGPU canvas into a 2D one.
+    globalThis.OffscreenCanvas = class {
+      getContext(kind: string) {
+        if (kind === 'webgpu') {
+          return { configure: vi.fn(), getCurrentTexture: () => ({ createView: () => ({}) }) }
+        }
+        return {
+          drawImage: vi.fn(),
+          getImageData: () => ({ data: new Uint8ClampedArray([255, 0, 0, 255]) }),
+        }
+      }
+    } as unknown as typeof OffscreenCanvas
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    globalThis.OffscreenCanvas = OriginalOffscreen
+    resetGpuSelectionForTests()
+  })
+
+  /** A device the browser can lose; `requestAdapter` hands out a new one each time. */
+  function gpuThatHandsOutDevices() {
+    const devices: Array<{ device: GPUDevice; lose: () => void }> = []
+    const requestAdapter = vi.fn(async () => ({
+      info: { vendor: 'nvidia', architecture: 'ada', device: '', description: '' },
+      requestDevice: async () => {
+        let resolveLost!: (info: GPUDeviceLostInfo) => void
+        const lost = new Promise<GPUDeviceLostInfo>((resolve) => (resolveLost = resolve))
+        const device = {
+          adapterInfo: { vendor: 'nvidia', architecture: 'ada', device: '', description: '' },
+          limits: { maxTextureDimension2D: 8192, maxBufferSize: 1, maxStorageBufferBindingSize: 1 },
+          lost,
+          destroy: vi.fn(() => resolveLost({ reason: 'destroyed', message: '' } as GPUDeviceLostInfo)),
+          addEventListener: vi.fn(),
+          createCommandEncoder: () => ({
+            beginRenderPass: () => ({ end: vi.fn() }),
+            finish: () => ({}),
+          }),
+          queue: { submit: vi.fn() },
+        } as unknown as GPUDevice
+        devices.push({
+          device,
+          lose: () => resolveLost({ reason: 'unknown', message: 'DXGI_ERROR_DEVICE_HUNG' } as GPUDeviceLostInfo),
+        })
+        return device
+      },
+    }))
+    Object.defineProperty(navigator, 'gpu', {
+      configurable: true,
+      value: { getPreferredCanvasFormat: () => 'rgba8unorm', requestAdapter },
+    })
+    return { devices, requestAdapter }
+  }
+
+  it('replaces a lost device after a pause, and tells holders to rebuild and redraw', async () => {
+    const { devices } = gpuThatHandsOutDevices()
+    const changes: string[] = []
+    const stop = onGpuDeviceChange((change) => changes.push(change.kind))
+    const first = await EffectsPipeline.requestCachedDevice()
+    const generation = getGpuDeviceGeneration()
+
+    devices[0]!.lose()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getGpuDeviceGeneration()).toBe(generation + 1)
+    expect(getGpuRuntimeStatus()).toMatchObject({ path: 'canvas2d', recovery: 'recovering' })
+    // Renderers draw on Canvas2D meanwhile rather than race the recovery.
+    expect(await EffectsPipeline.requestCachedDevice()).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(1000)
+    const second = await EffectsPipeline.requestCachedDevice()
+    expect(second).not.toBeNull()
+    expect(second).not.toBe(first)
+    expect(getGpuRuntimeStatus()).toMatchObject({
+      path: 'webgpu',
+      recovery: 'idle',
+      recoveredCount: 1,
+      deviceLostCount: 1,
+    })
+    expect(changes).toEqual(['gone', 'ready'])
+    stop()
+  })
+
+  it('stops after repeated losses, until the user resets the GPU', async () => {
+    const { devices } = gpuThatHandsOutDevices()
+    await EffectsPipeline.requestCachedDevice()
+    for (let loss = 0; loss < 4; loss++) {
+      devices.at(-1)!.lose()
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(getGpuRuntimeStatus().recovery).toBe('exhausted')
+    expect(await EffectsPipeline.requestCachedDevice()).toBeNull()
+
+    EffectsPipeline.resetCachedDevice()
+    expect(getGpuRuntimeStatus().recovery).toBe('idle')
+    expect(await EffectsPipeline.requestCachedDevice()).not.toBeNull()
+  })
+
+  it('moves to the GPU a new selection prefers', async () => {
+    const { devices, requestAdapter } = gpuThatHandsOutDevices()
+    const ready = vi.fn()
+    const stop = onGpuDeviceChange((change) => change.kind === 'ready' && ready())
+    await EffectsPipeline.requestCachedDevice()
+    expect(requestAdapter).toHaveBeenLastCalledWith(undefined)
+
+    installGpuSelectionPolicy({ selection: 'high-performance' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(requestAdapter).toHaveBeenLastCalledWith({ powerPreference: 'high-performance' })
+    expect(devices[0]!.device.destroy).toHaveBeenCalled()
+    expect(await EffectsPipeline.requestCachedDevice()).toBe(devices[1]!.device)
+    expect(getGpuRuntimeStatus()).toMatchObject({ preference: 'high-performance', deviceLostCount: 0 })
+    expect(ready).toHaveBeenCalledTimes(1)
+    stop()
   })
 })

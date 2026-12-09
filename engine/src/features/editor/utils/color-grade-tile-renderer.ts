@@ -14,6 +14,7 @@
  */
 
 import { EffectsPipeline, type GpuEffectInstance } from '@/infrastructure/gpu-effects'
+import { onGpuDeviceChange } from '@/infrastructure/gpu-shared/gpu-device-lifecycle'
 import { createLogger } from '@/shared/logging/logger'
 
 const logger = createLogger('ColorGradeTileRenderer')
@@ -23,12 +24,24 @@ const logger = createLogger('ColorGradeTileRenderer')
 let pipeline: EffectsPipeline | null | undefined = undefined
 let pipelinePromise: Promise<EffectsPipeline | null> | null = null
 
+// EmbeddableCut: a pipeline dies with its device, and a device that wasn't
+// there may be now: try again on whatever the next one is.
+onGpuDeviceChange(() => {
+  pipeline?.destroy()
+  pipeline = undefined
+  pipelinePromise = null
+})
+
 async function getPipeline(): Promise<EffectsPipeline | null> {
   if (pipeline !== undefined) return pipeline
   if (!pipelinePromise) pipelinePromise = EffectsPipeline.create()
-  pipeline = await pipelinePromise
+  const pending = pipelinePromise
+  const created = await pending
+  // A device change while this was built leaves it on the old device.
+  if (pipelinePromise !== pending) return null
+  pipeline = created
   pipelinePromise = null
-  return pipeline
+  return created
 }
 
 // Decode each frame URL once; tiles that share a source frame reuse the bitmap.

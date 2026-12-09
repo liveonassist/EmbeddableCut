@@ -41,6 +41,12 @@ function baseInput(overrides: Partial<HealthEvaluationInput> = {}): HealthEvalua
         lastError: null,
         recentErrors: [],
         safeMode: false,
+        preference: 'default',
+        adapterOptions: null,
+        recovery: 'idle',
+        recoveredCount: 0,
+        decode: { hardware: 0, other: 0, last: null },
+        frameUpload: null,
         updatedAt: 10_000,
       },
       vramUsedBytes: 50_000_000,
@@ -111,29 +117,87 @@ describe('evaluateSystemHealth', () => {
     expect(warp.gpu.level).toBe('degraded')
     expect(warp.issues.map((issue) => issue.code)).toContain('software-gpu')
 
-    const lost = evaluateSystemHealth(
-      baseInput({
-        gpu: {
-          status: {
-            ...baseInput().gpu.status,
-            path: 'canvas2d',
-            fallbackReason: 'device-lost',
-            deviceLostCount: 1,
-            lastError: {
-              ts: 9000,
-              kind: 'device-lost',
-              reason: 'unknown',
-              message: 'DXGI_ERROR_DEVICE_HUNG',
+    const afterLoss = (status: Partial<HealthEvaluationInput['gpu']['status']>) =>
+      evaluateSystemHealth(
+        baseInput({
+          gpu: {
+            status: {
+              ...baseInput().gpu.status,
+              deviceLostCount: 1,
+              lastError: {
+                ts: 9000,
+                kind: 'device-lost',
+                reason: 'unknown',
+                message: 'DXGI_ERROR_DEVICE_HUNG',
+              },
+              ...status,
             },
+            vramUsedBytes: 0,
+            vramBudgetBytes: 0,
           },
-          vramUsedBytes: 0,
-          vramBudgetBytes: 0,
-        },
-      }),
+        }),
+      )
+
+    // Reconnecting: the preview still draws, on the 2D canvas.
+    const recovering = afterLoss({
+      path: 'canvas2d',
+      fallbackReason: 'device-lost',
+      recovery: 'recovering',
+    })
+    expect(recovering.gpu.level).toBe('degraded')
+    expect(recovering.issues.map((issue) => issue.code)).toContain('gpu-device-lost')
+
+    // Gave up after repeated losses: critical until the user resets the GPU.
+    const exhausted = afterLoss({
+      path: 'canvas2d',
+      fallbackReason: 'device-lost',
+      recovery: 'exhausted',
+    })
+    expect(exhausted.overall).toBe('critical')
+    expect(exhausted.issues.find((issue) => issue.code === 'gpu-device-lost')?.actions).toContain(
+      'reset-gpu',
     )
-    expect(lost.overall).toBe('critical')
-    expect(lost.gpu.level).toBe('critical')
-    expect(lost.issues.map((issue) => issue.code)).toContain('gpu-device-lost')
+
+    // Recovered: the loss stays in the counts, not as a standing issue.
+    const recovered = afterLoss({ recoveredCount: 1 })
+    expect(recovered.overall).toBe('ok')
+  })
+
+  it('advises on an integrated GPU only while the preview struggles, and only if allowed', () => {
+    const intel = {
+      ...baseInput().gpu.status,
+      adapter: {
+        vendor: 'intel',
+        architecture: 'xe-lpg',
+        device: '',
+        description: 'Intel(R) Arc(TM) Graphics',
+      },
+    }
+    const slow = { ...baseInput().playback, frameTimeEmaMs: 60 }
+    const evaluate = (
+      selection: { advice: boolean; userCanChoose: boolean },
+      playback = slow,
+      status = intel,
+    ) =>
+      evaluateSystemHealth(
+        baseInput({
+          playback,
+          gpu: { status, vramUsedBytes: 0, vramBudgetBytes: 0, selection },
+        }),
+      ).issues.find((issue) => issue.code === 'integrated-gpu')
+
+    // Only the OS can switch: the advice names the steps, no GPU action.
+    const osOnly = evaluate({ advice: true, userCanChoose: false })
+    expect(osOnly?.summary).toMatch(/Settings › System › Display › Graphics/)
+    expect(osOnly?.actions).not.toContain('choose-gpu')
+    // The browser offers the other GPU: point at the choice instead.
+    expect(evaluate({ advice: true, userCanChoose: true })?.actions).toContain('choose-gpu')
+
+    expect(evaluate({ advice: false, userCanChoose: false })).toBeUndefined()
+    expect(evaluate({ advice: true, userCanChoose: false }, baseInput().playback)).toBeUndefined()
+    // Intel's discrete Arc cards are not integrated.
+    const arc = { ...intel, adapter: { ...intel.adapter, architecture: 'gen-12hp' } }
+    expect(evaluate({ advice: true, userCanChoose: false }, slow, arc)).toBeUndefined()
   })
 
   it('applies hysteresis to slow-frames so borderline playback does not flicker', () => {

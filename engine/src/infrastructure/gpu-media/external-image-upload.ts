@@ -19,6 +19,7 @@
  */
 
 import { copyImageToTexture, readsBack } from '@/infrastructure/gpu-shared/gpu-readback'
+import { recordFrameUploadPath } from '@/infrastructure/gpu-shared/gpu-status'
 
 type FrameSource = HTMLVideoElement | VideoFrame
 
@@ -76,17 +77,24 @@ class ExternalImageUploader {
   constructor(private readonly device: GPUDevice) {}
 
   upload(source: ExternalImageSource, texture: GPUTexture, size: CopySize): void {
+    const frame = isFrameSource(source)
     // A device that reads back has no image shared with the GPU process to
     // copy or import through; it uploads bytes.
     if (readsBack(this.device)) {
+      if (frame) recordFrameUploadPath('readback')
       copyImageToTexture(this.device, source, { texture }, size)
       return
     }
-    if (!isFrameSource(source) || this.acceptsFrames()) {
+    if (!frame || this.acceptsFrames()) {
+      if (frame) recordFrameUploadPath('copy')
       this.device.queue.copyExternalImageToTexture({ source, flipY: false }, { texture }, size)
       return
     }
-    if (this.importFrame(source, texture, size)) return
+    if (this.importFrame(source, texture, size)) {
+      recordFrameUploadPath('import')
+      return
+    }
+    recordFrameUploadPath('canvas')
     this.copyThroughCanvas(source, texture, size)
   }
 

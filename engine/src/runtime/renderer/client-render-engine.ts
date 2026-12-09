@@ -2054,6 +2054,25 @@ export async function createCompositionRenderer(
   }
   const frameRenderPass = new FrameRenderPass(frameRenderDeps)
 
+  // EmbeddableCut: a renderer outlives the GPU device it built on when the
+  // device is lost, reset or replaced by another GPU. Drop everything built on
+  // it; the next frame builds on the new device, or draws on Canvas2D until
+  // there is one.
+  const releaseStaleGpu = (): void => {
+    if (!gpu.isStale()) return
+    frameRenderPass.dispose()
+    itemRenderContext.gpuMediaUploads?.destroy()
+    itemRenderContext.gpuMediaUploads = null
+    gpu.dispose()
+    itemRenderContext.gpuPipeline = null
+    itemRenderContext.gpuTransitionPipeline = null
+    itemRenderContext.gpuMediaPipeline = null
+    itemRenderContext.gpuMediaBlendPipeline = null
+    itemRenderContext.gpuShapePipeline = null
+    itemRenderContext.gpuTextPipeline = null
+    itemRenderContext.gpuMaskCombinePipeline = null
+  }
+
   return {
     async preload(
       options: {
@@ -2396,6 +2415,7 @@ export async function createCompositionRenderer(
     },
 
     async renderFrame(frame: number) {
+      releaseStaleGpu()
       // EmbeddableCut: so the export's pool keeps every source a frame shows.
       // The preview's pool is shared by several renderers and keeps its cap.
       if (!sharedPreviewExtractorLease) sharedVideoExtractors.beginFrame()
@@ -2411,6 +2431,7 @@ export async function createCompositionRenderer(
      */
     async startGpuFrames(composeOn: ComposeOn = 'auto'): Promise<GPUDevice | null> {
       if (composeOn === 'canvas') return null
+      releaseStaleGpu()
       if (itemRenderContext.gpuMediaUploads) return gpu.effects!.getDevice()
       itemRenderContext.gpuPipeline ??= await gpu.ensureEffects()
       const pipeline = itemRenderContext.gpuPipeline
@@ -2431,6 +2452,8 @@ export async function createCompositionRenderer(
       if (!itemRenderContext.gpuMediaUploads) {
         throw new Error('renderGpuFrame before startGpuFrames')
       }
+      // A frame composed on another device can't reach the caller's encoder.
+      if (gpu.isStale()) throw new Error('The GPU device was lost during the render')
       if (!sharedPreviewExtractorLease) sharedVideoExtractors.beginFrame()
       return frameRenderPass.runGpu(frame)
     },
@@ -2660,6 +2683,7 @@ export async function createCompositionRenderer(
      * compilation cost. Safe to call multiple times — no-ops if already warm.
      */
     async warmGpuPipeline(): Promise<void> {
+      releaseStaleGpu()
       const pipeline = await gpu.ensureEffects()
       if (pipeline) {
         gpu.ensureTransition()

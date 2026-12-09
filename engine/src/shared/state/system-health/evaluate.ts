@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { looksIntegrated } from '@/infrastructure/gpu-shared/gpu-adapter-choice'
 import type { GpuRuntimeStatus } from '@/infrastructure/gpu-shared/gpu-status'
 import type { NetworkStats } from '@/infrastructure/remote-media/network-scheduler'
 import type { PreviewQuality } from '@/shared/state/playback'
@@ -32,6 +33,8 @@ export interface HealthEvaluationInput {
     status: GpuRuntimeStatus
     vramUsedBytes: number
     vramBudgetBytes: number
+    /** From the GPU selection policy (`gpu-adapter-choice.ts`). */
+    selection?: { advice: boolean; userCanChoose: boolean }
   }
   memory: {
     jsHeapUsedBytes: number | null
@@ -186,16 +189,27 @@ export function evaluateSystemHealth(
       detail: 'Safe Mode enabled (Canvas2D fallback)',
       actions: ['reset-gpu', 'toggle-safe-mode'],
     })
-  } else if (gpuStatus.fallbackReason === 'device-lost' || gpuStatus.deviceLostCount > 0) {
+  } else if (gpuStatus.recovery === 'exhausted') {
     pushIssue({
       code: 'gpu-device-lost',
       domain: 'gpu',
       level: 'critical',
+      title: 'GPU keeps resetting',
+      summary:
+        'The graphics device disconnected repeatedly (a driver reset or a Windows TDR timeout), so the preview stopped using it and draws on the 2D canvas. Reset the GPU to try it again.',
+      detail: `${adapterLabel} · ${gpuStatus.deviceLostCount} device loss(es), ${gpuStatus.recoveredCount} recovered${gpuStatus.lastError ? `: ${gpuStatus.lastError.message}` : ''}`,
+      actions: ['reset-gpu', 'toggle-safe-mode', 'flush-caches'],
+    })
+  } else if (gpuStatus.recovery === 'recovering' || gpuStatus.fallbackReason === 'device-lost') {
+    pushIssue({
+      code: 'gpu-device-lost',
+      domain: 'gpu',
+      level: 'degraded',
       title: 'GPU driver reset',
       summary:
-        'The graphics device disconnected (common after a Windows TDR timeout or driver reset). Effects fell back to 2D canvas.',
+        'The graphics device disconnected (common after a Windows TDR timeout or driver reset). The preview draws on the 2D canvas while it reconnects.',
       detail: `${adapterLabel} · ${gpuStatus.deviceLostCount} device loss(es)${gpuStatus.lastError ? `: ${gpuStatus.lastError.message}` : ''}`,
-      actions: ['reset-gpu', 'toggle-safe-mode', 'flush-caches'],
+      actions: ['reset-gpu', 'toggle-safe-mode'],
     })
   } else if (gpuStatus.oomErrorCount > 0) {
     pushIssue({
@@ -243,6 +257,39 @@ export function evaluateSystemHealth(
         'No hardware WebGPU adapter was available; effects and transitions are using the 2D canvas path.',
       detail: `Fallback reason: ${gpuStatus.fallbackReason}`,
       actions: ['run-self-test', 'lower-preview-quality'],
+    })
+  }
+
+  // EmbeddableCut: the preview struggles on what looks like an integrated GPU.
+  // Where the browser offers another, the user can pick it; where it doesn't
+  // (Chrome on Windows always uses the GPU Windows gave it), only the OS can.
+  const selection = input.gpu.selection
+  const struggling = issues.some(
+    (issue) =>
+      issue.code === 'slow-frames' ||
+      issue.code === 'adaptive-quality-capped' ||
+      issue.code === 'playback-stalls',
+  )
+  if (
+    selection?.advice &&
+    struggling &&
+    gpuStatus.path !== 'canvas2d' &&
+    !gpuStatus.software &&
+    gpuStatus.adapter &&
+    looksIntegrated(gpuStatus.adapter)
+  ) {
+    pushIssue({
+      code: 'integrated-gpu',
+      domain: 'gpu',
+      level: 'degraded',
+      title: 'Running on integrated graphics',
+      summary: selection.userCanChoose
+        ? 'The preview is struggling on the integrated graphics processor. This computer has a faster one: choose it under Graphics processor in Settings.'
+        : 'The preview is struggling on the integrated graphics processor. If this computer has a second, faster one, set your browser to use it. On Windows: Settings › System › Display › Graphics, choose your browser, select High performance, then restart the browser.',
+      detail: `Adapter: ${adapterLabel}`,
+      actions: selection.userCanChoose
+        ? ['choose-gpu', 'lower-preview-quality']
+        : ['lower-preview-quality', 'enable-proxies'],
     })
   }
 

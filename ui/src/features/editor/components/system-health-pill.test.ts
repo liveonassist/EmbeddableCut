@@ -196,17 +196,19 @@ describe('SystemHealthPill', () => {
   it('uses an error toast when the first health issue is critical', () => {
     render(Harness)
 
+    // A device that keeps getting lost: recovery gave up.
     recordGpuError({
       kind: 'device-lost',
       reason: 'unknown',
       message: 'Device reset',
     })
+    updateGpuRuntimeStatus({ path: 'canvas2d', fallbackReason: 'device-lost', recovery: 'exhausted' })
     useSystemHealthStore.getState().refreshSample()
     flushSync()
 
     expect(toast.error).toHaveBeenCalledTimes(1)
     expect(toast.warning).not.toHaveBeenCalled()
-    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe('GPU driver reset')
+    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe('GPU keeps resetting')
   })
 
   it('suppresses degradation toasts when toolbar.health feature is disabled', () => {

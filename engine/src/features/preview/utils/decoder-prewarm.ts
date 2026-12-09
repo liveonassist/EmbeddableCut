@@ -26,6 +26,7 @@ import {
   getKeyframeTimestamps,
   registerKeyframeIndex,
 } from '@/shared/utils/keyframe-index-registry'
+import { recordGpuDecoderChoice } from '@/infrastructure/gpu-shared/gpu-status'
 
 const log = createLogger('DecoderPrewarm')
 const MAX_CACHED_BITMAPS_PER_SOURCE = 6
@@ -222,6 +223,10 @@ function handleWorkerMessage(event: MessageEvent): void {
     if (msg.step === 'active_decode_complete' && Number.isFinite(msg.ms)) {
       decoderPrewarmMetrics.activeLastDecodeMs = Math.max(0, Number(msg.ms))
     }
+    return
+  }
+  if (msg.type === 'decoder_choice') {
+    recordGpuDecoderChoice(String(msg.codec), msg.hardware === true)
     return
   }
   if (msg.type === 'keyframes_extracted') {

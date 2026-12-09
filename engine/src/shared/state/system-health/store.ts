@@ -2,6 +2,7 @@
 
 import { getGlobalGpuTexturePoolStats } from '@/infrastructure/gpu-compositor/gpu-texture-pool'
 import { getGpuRuntimeStatus } from '@/infrastructure/gpu-shared/gpu-status'
+import { getGpuSelectionState } from '@/infrastructure/gpu-shared/gpu-adapter-choice'
 import { getNetworkStats } from '@/infrastructure/remote-media/network-scheduler'
 import { create } from '@/shared/state/bound-store'
 import type { PreviewQuality } from '@/shared/state/playback'
@@ -167,6 +168,10 @@ function computeSnapshot(
         status: gpuStatus,
         vramUsedBytes: poolStats.bytes + state.vramScrub.bytes,
         vramBudgetBytes: poolStats.budgetBytes + state.vramScrub.budgetBytes,
+        selection: {
+          advice: getGpuSelectionState().advice,
+          userCanChoose: getGpuSelectionState().userCanChoose,
+        },
       },
       memory: {
         jsHeapUsedBytes: mem.jsHeapUsedBytes,

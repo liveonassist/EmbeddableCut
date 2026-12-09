@@ -16,12 +16,22 @@
  */
 
 import type { TransitionPipeline } from '@/infrastructure/gpu-transitions'
+import { onGpuDeviceChange } from '@/infrastructure/gpu-shared/gpu-device-lifecycle'
 import { createLogger } from '@/shared/logging/logger'
 
 const log = createLogger('GpuTransitionPreview')
 
 let initPromise: Promise<TransitionPipeline | null> | null = null
 let pipeline: TransitionPipeline | null = null
+let deviceEpoch = 0
+
+// EmbeddableCut: a pipeline dies with its device; build on the next one.
+onGpuDeviceChange(() => {
+  deviceEpoch += 1
+  pipeline?.destroy()
+  pipeline = null
+  initPromise = null
+})
 
 /**
  * Lazily acquire the shared transition pipeline, reusing the cached GPU device.
@@ -30,20 +40,23 @@ let pipeline: TransitionPipeline | null = null
  */
 export function ensureGpuTransitionPipeline(): Promise<TransitionPipeline | null> {
   if (initPromise) return initPromise
-  initPromise = (async () => {
+  const epoch = deviceEpoch
+  const pending: Promise<TransitionPipeline | null> = (async () => {
     try {
       const { EffectsPipeline } = await import('@/infrastructure/gpu-effects')
       const device = await EffectsPipeline.requestCachedDevice()
       if (!device) return null
       const { TransitionPipeline } = await import('@/infrastructure/gpu-transitions')
-      pipeline = TransitionPipeline.create(device)
-      return pipeline
+      const created = TransitionPipeline.create(device)
+      if (epoch === deviceEpoch) pipeline = created
+      return created
     } catch (error) {
       log.warn('Failed to initialize GPU transition preview pipeline', { error: String(error) })
       return null
     }
   })()
-  return initPromise
+  initPromise = pending
+  return pending
 }
 
 /**

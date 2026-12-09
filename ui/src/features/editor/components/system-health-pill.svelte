@@ -61,6 +61,7 @@
   import { useDebugStore } from '@/features/editor/stores/debug-store'
   import { EffectsPipeline } from '@/infrastructure/gpu-effects/effects-pipeline'
   import { getGpuRuntimeStatus, setGpuSafeMode } from '@/infrastructure/gpu-shared/gpu-status'
+  import { askGpuChoice } from '@/infrastructure/gpu-shared/gpu-adapter-choice'
   import { localInferenceRuntimeRegistry } from '@/shared/state/local-inference'
   import { usePlaybackStore } from '@/shared/state/playback'
   import {
@@ -160,6 +161,10 @@
         case 'reset-gpu':
           setGpuSafeMode(false)
           EffectsPipeline.resetCachedDevice()
+          break
+        case 'choose-gpu':
+          open = false
+          askGpuChoice()
           break
         case 'toggle-safe-mode': {
           const nextSafeMode = !snapshot.gpu.safeMode

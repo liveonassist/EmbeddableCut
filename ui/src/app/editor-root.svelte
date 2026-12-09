@@ -7,6 +7,7 @@
   import { GlobalTooltip } from '@/components/ui/global-tooltip'
   import { Toaster } from '@/components/ui/sonner'
   import { TooltipProvider } from '@/components/ui/tooltip'
+  import GpuChoiceDialog from '@/features/editor/components/gpu-choice-dialog.svelte'
 
   /**
    * The root of a mounted editor: provides the editor UI context, and mounts
@@ -23,6 +24,7 @@
 
 <TooltipProvider delayDuration={300}>
   {@render children?.()}
+  <GpuChoiceDialog />
   <GlobalTooltip />
   <Toaster theme={ui.theme.mode} />
 </TooltipProvider>
