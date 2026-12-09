@@ -45,6 +45,17 @@ editor.dispose()
 
 `apply(op | ops)` runs edit operations as one undo step: `addTrack`, `addText`, `addItem`, `addClip`, `updateItem`, `moveItem`, `removeItems`, `split`, `trimStart`, `trimEnd`, the transition, keyframe, effect and transform ops, and any an extension adds (`editor.operations` lists them). `addClip` plays the part of its media from `sourceStartSeconds` to `sourceEndSeconds` (all of it by default), leaving the rest to trim out to, and leaves out its sound with `audio: false`. With `insert: true` it makes room first: the clip at `from` is split, and everything after moves later on every track that ripples (unlocked, sync lock on). An op can refer to an earlier op's result with `{ "$ref": "<callerId>#/detail/<field>" }`. `undo()`, `redo()`, `canUndo` and `canRedo` work as in the editor.
 
+## Exporting
+
+`export({ settings, inFrame, outFrame, onProgress })` renders the project in the browser with the same code as a server render, and returns the file with the settings it used and its `warnings`: machine-readable degradations such as `CODEC_FALLBACK`.
+
+GPU effects need WebGPU, which some browsers lack (Firefox on Linux and Intel Macs, [`docs/BROWSERS.md`](../docs/BROWSERS.md)). There the preview draws the project without them, but an export refuses it rather than drop them unannounced. A host that wants the export to match the preview passes `gpuEffects: 'skip-if-unavailable'`: the effects are left out, and `warnings` carries `WEBGPU_EFFECTS_SKIPPED` for the host to tell the user. Transitions fall back to Canvas2D either way, with `WEBGPU_TRANSITION_FALLBACK`.
+
+```ts
+const { blob, warnings } = await editor.export({ gpuEffects: 'skip-if-unavailable' })
+if (warnings.some((w) => w.code === 'WEBGPU_EFFECTS_SKIPPED')) notify('Exported without effects: this browser has no WebGPU')
+```
+
 ## Settings and guards
 
 A host decides what its users may change. Both apply to every path into the engine: the editor UI, its shortcuts and `apply`.

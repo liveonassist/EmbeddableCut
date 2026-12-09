@@ -65,6 +65,7 @@ export {
   type NetworkTarget,
 } from './network'
 export { BUNDLE_MIME_TYPE } from './bundle'
+export type { GpuEffectsPolicy } from '@embeddablecut/engine/headless/gpu-effects-policy'
 export type { CanvasFraming } from '@embeddablecut/engine/features/timeline/stores/actions/project-settings-actions'
 export { SDK_VERSION } from './version'
 export type {

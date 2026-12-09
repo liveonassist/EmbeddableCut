@@ -398,6 +398,35 @@ async function run({ label, launch, ignoredErrors }) {
         },
         expect: { video: 'vp9' },
       },
+      // Without WebGPU the export leaves the effect out on request, as the
+      // preview does: the output is its source.
+      !caps.webgpu && {
+        name: 'GPU effect skipped without WebGPU, to VP9',
+        file: 'effect-skipped.webm',
+        input: {
+          tracks: [track('v1', 'video', 0)],
+          items: [
+            clip('h264', {
+              effects: [
+                {
+                  id: 'blur',
+                  enabled: true,
+                  effect: {
+                    type: 'gpu-effect',
+                    gpuEffectType: 'gpu-gaussian-blur',
+                    params: { radius: 12 },
+                  },
+                },
+              ],
+            }),
+          ],
+          media: media('h264'),
+          settings: settings('vp9', 'opus', 'webm'),
+          gpuEffects: 'skip-if-unavailable',
+        },
+        expect: { video: 'vp9', warning: 'WEBGPU_EFFECTS_SKIPPED' },
+        source: files.h264,
+      },
       caps.webgpu &&
         decodesHevc && {
           name: `GPU transition from H.264 into HEVC (${hevcPath}), to VP9`,
@@ -451,6 +480,12 @@ async function run({ label, launch, ignoredErrors }) {
       const started = Date.now()
       const { summary, data } = await browser.evaluate(renderInPage(testCase.input))
       assert.equal(summary.ok, true, `${testCase.name}: ${JSON.stringify(summary)}`)
+      if (testCase.expect.warning) {
+        assert.ok(
+          summary.warnings.some((warning) => warning.code === testCase.expect.warning),
+          `${testCase.name}: warnings ${JSON.stringify(summary.warnings)}`,
+        )
+      }
       const output = path.join(dir, testCase.file)
       fs.writeFileSync(output, Buffer.from(data, 'base64'))
       const probed = await probe(output)

@@ -59,7 +59,7 @@ Every message carries `"protocol": "embeddablecut.bridge"` and `"version": 1`.
 | `media.list` | — | asset records |
 | `media.addUrl` | `url`, `fileName?`, `mimeType?`, `key?`, `expiresAt?`, `fetchable?` | the new asset record |
 | `render.frame` | `frame?`, `atSeconds?`, `width?`, `height?`, `format?`, `quality?` | a binary result |
-| `render.export` | `settings?`, `inFrame?`, `outFrame?` | a binary result with `durationSeconds`, `settings`, `warnings` |
+| `render.export` | `settings?`, `inFrame?`, `outFrame?`, `gpuEffects?`: `"require"` (the default) or `"skip-if-unavailable"` ([`sdk/README.md`](../sdk/README.md#exporting)) | a binary result with `durationSeconds`, `settings`, `warnings` |
 | `settings.setPolicy` | `policy`: `{ "values"?, "locked"?, "hidden"? }` (setting keys), or `null` | `null` |
 | `ui.setTheme` | `theme`: `"dark"`, `"light"`, `"system"`, or `{ "mode", "tokens" }` | `null` |
 | `ui.setFeatures` | `features`: `{ "<feature id>": true \| false \| "locked" }`, replacing the last set ([EMBEDDING.md](EMBEDDING.md#hiding-and-locking-features)) | `null` |

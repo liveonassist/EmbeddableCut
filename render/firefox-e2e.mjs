@@ -3,7 +3,8 @@
 // Firefox end-to-end: renders through the headless harness in stock Firefox,
 // driven over WebDriver BiDi, and probes what comes out (`lib/harness-e2e.mjs`
 // has the cases). WebGPU is forced on: release Firefox enables it on Windows
-// and Apple Silicon only.
+// and Apple Silicon only. EMBEDDABLECUT_FIREFOX_WEBGPU=default leaves it off,
+// and checks GPU effects are skipped on request instead.
 //
 // Usage: node render/firefox-e2e.mjs   (requires dist/, ffmpeg and Firefox;
 // EMBEDDABLECUT_FIREFOX_PATH names the binary)

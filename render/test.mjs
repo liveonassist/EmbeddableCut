@@ -530,6 +530,71 @@ async function main() {
       Boolean(strictError && strictError.includes('TRACK_OVERLAP_REPAIRED')),
       strictError ?? 'no error thrown',
     )
+
+    // A page without WebGPU, as Firefox on Linux is: GPU effects refuse the
+    // render unless the caller asks to skip them, as the preview does.
+    console.log('\nGPU effects without WebGPU:')
+    const noGpuContext = await browser.newContext({ acceptDownloads: true })
+    await noGpuContext.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'gpu', {
+        get: () => undefined,
+        configurable: true,
+      })
+    })
+    const noGpuPage = await noGpuContext.newPage()
+    noGpuPage.on('pageerror', (e) => {
+      failures++
+      console.error('  FAIL  page error —', e.message)
+    })
+    await noGpuPage.goto(server.harnessUrl, { waitUntil: 'load', timeout: 60_000 })
+    await noGpuPage.waitForFunction(() => Boolean(window.embeddablecut?.ready), { timeout: 30_000 })
+    const blurredProject = structuredClone(SAMPLE_PROJECT)
+    blurredProject.timeline.items[0].effects = [
+      {
+        id: 'blur',
+        enabled: true,
+        effect: { type: 'gpu-effect', gpuEffectType: 'gpu-gaussian-blur', params: { radius: 12 } },
+      },
+    ]
+    const blurredInput = {
+      project: blurredProject,
+      settings: textProjectRenderSettings(blurredProject),
+      outputFileName: 'regression-no-gpu.webm',
+    }
+    const requiredError = await noGpuPage.evaluate(async (input) => {
+      try {
+        await window.embeddablecut.renderProject(input)
+        return null
+      } catch (error) {
+        return String(error?.message ?? error)
+      }
+    }, blurredInput)
+    check(
+      'GPU effects refuse the render by default',
+      /WebGPU is unavailable/.test(requiredError ?? ''),
+      requiredError ?? 'no error thrown',
+    )
+    const skippedDownloadPromise = noGpuPage.waitForEvent('download', { timeout: 120_000 })
+    skippedDownloadPromise.catch(() => {})
+    const skippedSummary = await noGpuPage.evaluate(
+      (input) => window.embeddablecut.renderProject(input),
+      { ...blurredInput, gpuEffects: 'skip-if-unavailable' },
+    )
+    const skippedOutPath = path.join(tempDir, 'no-gpu.webm')
+    await (await skippedDownloadPromise).saveAs(skippedOutPath)
+    const skippedSize = fs.existsSync(skippedOutPath) ? fs.statSync(skippedOutPath).size : 0
+    check('skipping GPU effects renders', skippedSummary.ok === true)
+    check(
+      'skipping GPU effects says so',
+      skippedSummary.warnings.some((w) => w.code === 'WEBGPU_EFFECTS_SKIPPED'),
+      JSON.stringify(skippedSummary.warnings.map((w) => w.code)),
+    )
+    check(
+      'render without GPU effects produced bytes (>1KB)',
+      skippedSize > 1000,
+      `size ${skippedSize}`,
+    )
+    await noGpuContext.close()
   } finally {
     await browser.close()
     await server.close()

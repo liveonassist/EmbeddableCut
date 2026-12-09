@@ -63,6 +63,7 @@ import {
   type SubComposition,
 } from '@/features/export/deps/timeline-compositions'
 import { seedMediaLibrary } from './seed-media'
+import { gpuFallbackFindings, type GpuEffectsPolicy } from './gpu-effects-policy'
 import {
   buildMediaMetadataMap,
   collectSourceRangeFindings,
@@ -267,6 +268,11 @@ export interface HeadlessTimelineInput {
    * live (an SDK render); read them rather than overwrite the editor's.
    */
   liveCompositions?: boolean
+  /**
+   * EmbeddableCut: what to do with GPU effects where WebGPU is unavailable;
+   * `'require'` (the default) refuses the render.
+   */
+  gpuEffects?: GpuEffectsPolicy
   /** Defaults to the driver's `__embeddablecutProgress` binding. */
   onProgress?: ProgressSink
   /** Defaults to a download the driver catches. */
@@ -305,6 +311,8 @@ export interface HeadlessProjectInput {
    * live (an SDK render); read them rather than overwrite the editor's.
    */
   liveCompositions?: boolean
+  /** EmbeddableCut: as `HeadlessTimelineInput.gpuEffects`. */
+  gpuEffects?: GpuEffectsPolicy
   onProgress?: ProgressSink
   deliver?: RenderDelivery
   /** EmbeddableCut: as `HeadlessRenderInput.output` and `videoFrames`. */
@@ -328,6 +336,7 @@ export interface HeadlessRenderWarning {
   code:
     | 'CODEC_FALLBACK'
     | 'WEBGPU_TRANSITION_FALLBACK'
+    | 'WEBGPU_EFFECTS_SKIPPED'
     | 'FONTS_NOT_APPLIED'
     | 'NO_AUDIO_IN_MIX'
     | ProjectWarning['code']
@@ -552,31 +561,27 @@ function compositionUsesGpuEffects(
  * back to Canvas2D, so rendering them without WebGPU would silently drop them —
  * fail loudly instead. Transitions DO have a Canvas2D fallback, so a missing
  * GPU there is only a warning.
+ *
+ * EmbeddableCut: `policy: 'skip-if-unavailable'` renders without the effects
+ * instead, as the preview does, with a warning (`gpu-effects-policy.ts`).
  */
 async function assertGpuForComposition(
   composition: CompositionInputProps,
   compositions: SubComposition[],
+  policy?: GpuEffectsPolicy,
 ): Promise<HeadlessRenderWarning[]> {
   const needsGpuEffects = compositionUsesGpuEffects(composition, compositions)
   const hasTransitions = (composition.transitions?.length ?? 0) > 0
   if (!needsGpuEffects && !hasTransitions) return []
 
-  const gpuAvailable = await detectWebGpu()
-  if (gpuAvailable) return []
-
-  if (needsGpuEffects) {
-    throw new Error(
-      'This project uses GPU effects but WebGPU is unavailable in this environment, ' +
-        'so effects cannot render. It needs Chrome with --enable-unsafe-webgpu and a ' +
-        'WebGPU adapter.',
-    )
-  }
-  const warning: HeadlessRenderWarning = {
-    code: 'WEBGPU_TRANSITION_FALLBACK',
-    message: 'WebGPU unavailable; transitions will use the Canvas2D fallback',
-  }
-  log.warn(warning.message)
-  return [warning]
+  const warnings = gpuFallbackFindings({
+    usesGpuEffects: needsGpuEffects,
+    hasTransitions,
+    gpuAvailable: await detectWebGpu(),
+    policy,
+  })
+  for (const warning of warnings) log.warn(warning.message)
+  return warnings
 }
 
 /**
@@ -704,7 +709,7 @@ export async function renderTimeline(input: HeadlessTimelineInput): Promise<Head
   warnings.push(...(await prepareFonts(composition.tracks)))
 
   // Fail loudly if the project needs WebGPU (effects) but it isn't available.
-  warnings.push(...(await assertGpuForComposition(composition, compositions)))
+  warnings.push(...(await assertGpuForComposition(composition, compositions, input.gpuEffects)))
 
   // Resolve top-level media (mediaId -> seeded blob URL). Export never uses proxies.
   composition.tracks = await resolveMediaUrls(composition.tracks, { useProxy: false })
@@ -806,6 +811,7 @@ export async function renderProject(input: HeadlessProjectInput): Promise<Headle
     strict: input.strict,
     validationWarnings: projectWarningsToHeadless(projectWarnings),
     liveCompositions: input.liveCompositions,
+    gpuEffects: input.gpuEffects,
     onProgress: input.onProgress,
     deliver: input.deliver,
     output: input.output,

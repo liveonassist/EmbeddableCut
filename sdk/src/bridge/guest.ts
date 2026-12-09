@@ -161,11 +161,12 @@ export function serveBridge(
     'media.list': () => editor.media.list(),
     'media.addUrl': (params) => editor.media.addUrl(params),
     'render.frame': async (params) => binary(await editor.renderFrame(params as FrameRequest)),
-    'render.export': async ({ settings, inFrame, outFrame }) => {
+    'render.export': async ({ settings, inFrame, outFrame, gpuEffects }) => {
       const result = await editor.export({
         settings: settings as ExportRequest['settings'],
         inFrame,
         outFrame,
+        gpuEffects,
       })
       return {
         ...(await binary(result.blob, result.fileName)),

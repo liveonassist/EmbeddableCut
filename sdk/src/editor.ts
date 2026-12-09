@@ -71,6 +71,7 @@ import {
   type HeadlessMediaSource,
   type HeadlessRenderWarning,
 } from '@embeddablecut/engine/headless/main'
+import type { GpuEffectsPolicy } from '@embeddablecut/engine/headless/gpu-effects-policy'
 import { readBundle, writeBundle } from './bundle'
 import { NetworkApi, type NetworkOptions } from './network'
 import { EditorError } from './errors'
@@ -215,6 +216,12 @@ export interface ExportRequest {
   /** Project frames; the whole project when omitted. */
   inFrame?: number
   outFrame?: number
+  /**
+   * Where WebGPU is unavailable, `'require'` (the default) refuses a project
+   * with GPU effects; `'skip-if-unavailable'` exports it without them, as the
+   * preview shows it, with a `WEBGPU_EFFECTS_SKIPPED` warning.
+   */
+  gpuEffects?: GpuEffectsPolicy
   onProgress?: (progress: RenderProgress) => void
 }
 
@@ -902,6 +909,7 @@ export class Editor {
       settings,
       inPoint: request.inFrame ?? null,
       outPoint: request.outFrame ?? null,
+      gpuEffects: request.gpuEffects,
       onProgress: request.onProgress ?? (() => {}),
       liveCompositions: true,
       deliver: (blob, fileName) => {

@@ -11,6 +11,7 @@
  */
 
 import type { PlatformSupport } from '@embeddablecut/engine/infrastructure/browser/platform-support'
+import type { GpuEffectsPolicy } from '@embeddablecut/engine/headless/gpu-effects-policy'
 import type { WorkspaceKind } from '../editor'
 
 export const BRIDGE_PROTOCOL = 'embeddablecut.bridge'
@@ -106,7 +107,12 @@ export interface BridgeMethods {
     result: BinaryResult
   }
   'render.export': {
-    params: { settings?: Record<string, unknown>; inFrame?: number; outFrame?: number }
+    params: {
+      settings?: Record<string, unknown>
+      inFrame?: number
+      outFrame?: number
+      gpuEffects?: GpuEffectsPolicy
+    }
     result: BinaryResult & { durationSeconds: number; settings: unknown; warnings: unknown[] }
   }
   /** Replaces the editor's settings policy (`EditorOptions.settings`); `null` removes it. */

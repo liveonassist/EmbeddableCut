@@ -8,6 +8,8 @@ EmbeddableCut renders in three places, and all three run the same engine code:
 
 An SDK export and a server render call the same functions (`renderProject` and `renderFrame` in `engine/src/headless/main.ts`), with the same codec fallbacks, fonts, effects and transitions. A server render matches the browser's export as long as both run the same build of the engine and the same extensions.
 
+Without WebGPU, a render of a project with GPU effects fails rather than drop them. `renderProject` and `renderTimeline` take `gpuEffects: 'skip-if-unavailable'` to render without them instead, as the editor's preview does in such a browser, with a `WEBGPU_EFFECTS_SKIPPED` warning; the SDK's `export()` and the bridge's `render.export` pass it through. The CLI and the HTTP API don't offer it.
+
 ## The CLI
 
 `render/render.mjs` (`embeddablecut-render`, and the container's entry point) renders one project to one file. It's a tool for a host's own service to run, the way a renderer CLI is: the service queues jobs, fetches inputs, uploads results and retries; the CLI renders. From the repo root, after `just web build`:
