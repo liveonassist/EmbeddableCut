@@ -267,12 +267,12 @@
   <PopoverContent
     align="end"
     sideOffset={8}
-    class="w-[392px] max-w-[92vw] p-0 bg-popover border-border text-popover-foreground"
+    class="flex w-[392px] max-w-[92vw] max-h-[calc(var(--bits-popover-content-available-height)-8px)] flex-col p-0 bg-popover border-border text-popover-foreground"
     data-testid="system-health-popover"
   >
-    <!-- Header -->
+    <!-- Header; the notices between it and the footer scroll in what height the window leaves. -->
     <div
-      class="flex items-center justify-between gap-2 border-b border-border bg-panel-header px-3 py-2.5 rounded-t-md"
+      class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-panel-header px-3 py-2.5 rounded-t-md"
     >
       <div class="flex items-center gap-2 min-w-0">
         <Activity class="h-4 w-4 shrink-0 text-primary" />
@@ -305,7 +305,7 @@
       </Button>
     </div>
 
-    <div class="max-h-[calc(100vh-110px)] overflow-y-auto p-2.5 space-y-2">
+    <div class="min-h-0 flex-1 overflow-y-auto p-2.5 space-y-2">
       <!-- Plain-English Status & Recovery Notices -->
       {#if snapshot.issues.length === 0}
         <div
@@ -512,7 +512,7 @@
 
     <!-- Footer -->
     <div
-      class="flex items-center justify-between gap-2 border-t border-border bg-panel-header px-3 py-2 rounded-b-md"
+      class="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-panel-header px-3 py-2 rounded-b-md"
     >
       <Button
         variant="outline"

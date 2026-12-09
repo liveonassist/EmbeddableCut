@@ -1,14 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts" module>
   import type { GpuAdapterOption } from '@/infrastructure/gpu-shared/gpu-adapter-choice'
+  import { gpuDisplayName } from '@/infrastructure/gpu-shared/gpu-identity'
 
+  /** What the browser says the GPU is: never more than it says (`gpu-identity.ts`). */
   export function gpuOptionName(option: GpuAdapterOption, unknown: string): string {
-    const { adapter } = option
-    return (
-      adapter.description ||
-      [adapter.vendor, adapter.architecture].filter(Boolean).join(' ') ||
-      unknown
-    )
+    return gpuDisplayName(option.adapter) || unknown
   }
 </script>
 
@@ -55,7 +52,8 @@
     }
   }
 >
-  <AlertDialogContent>
+  <!-- Inset from narrow screens' edges, and scrolling where a short window can't fit it. -->
+  <AlertDialogContent class="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-y-auto rounded-lg">
     <AlertDialogHeader>
       <AlertDialogTitle>{t('editor.gpuChoice.title')}</AlertDialogTitle>
       <AlertDialogDescription>{t('editor.gpuChoice.description')}</AlertDialogDescription>
@@ -79,7 +77,10 @@
             <span class="block text-sm font-medium text-foreground">
               {t(fast ? 'editor.gpuChoice.highPerformance' : 'editor.gpuChoice.lowPower')}
             </span>
-            <span class="block truncate font-mono text-[11px] text-muted-foreground">
+            <span
+              class="block break-words font-mono text-[11px] text-muted-foreground"
+              data-testid={`gpu-choice-name-${option.preference}`}
+            >
               {[
                 gpuOptionName(option, t('editor.gpuChoice.unknownAdapter')),
                 option.integrated && t('editor.gpuChoice.integrated'),

@@ -38,7 +38,8 @@
 </script>
 
 {#if selection.userCanChoose}
-  <div class="flex items-center justify-between gap-4">
+  <!-- Wraps under its label where the dialog is too narrow for both. -->
+  <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
     <div class="min-w-0">
       <Label class="text-sm">{t('settings.general.gpu')}</Label>
       <p class="text-xs text-muted-foreground">{t('settings.general.gpuHint')}</p>
@@ -47,12 +48,14 @@
       value={selection.preference}
       onValueChange={(value) => chooseGpu(value as GpuPreference)}
     >
-      <SelectTrigger class="w-56" data-testid="gpu-choice-setting">
-        <SelectValue />
+      <SelectTrigger class="w-full min-w-0 sm:w-56" data-testid="gpu-choice-setting">
+        <SelectValue class="truncate" />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent class="max-w-[calc(100vw-2rem)]">
         {#each items as item (item.value)}
-          <SelectItem value={item.value}>{item.label}</SelectItem>
+          <SelectItem value={item.value} class="whitespace-normal break-words">
+            {item.label}
+          </SelectItem>
         {/each}
       </SelectContent>
     </Select>
