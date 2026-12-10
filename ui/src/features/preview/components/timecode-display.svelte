@@ -92,14 +92,15 @@
 
 <button
   type="button"
-  class="inline-flex items-center gap-1.5 bg-transparent p-0 font-mono text-[11px] tabular-nums text-left transition-colors select-none text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm"
-  style:width={reservedDisplayWidth}
+  class="inline-flex w-(--timecode-width) items-center gap-1.5 bg-transparent p-0 font-mono text-[11px] tabular-nums text-left transition-colors select-none text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm @max-[480px]:w-auto"
+  style:--timecode-width={reservedDisplayWidth}
   onclick={() => setShowFrames((prev) => !prev)}
 >
   <!-- Filled imperatively by the effects above, so Svelte owns no text in it. -->
   <span bind:this={currentTimeRef.current} class="text-primary font-semibold"></span>
-  <span class="text-muted-foreground">/</span>
-  <span>
+  <!-- A narrow preview row has room for the playhead's time only. -->
+  <span class="text-muted-foreground @max-[480px]:hidden">/</span>
+  <span class="@max-[480px]:hidden">
     {#if showFrames}
       {formatFrameNumber(lastFrame)}
     {:else}

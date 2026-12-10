@@ -62,7 +62,11 @@
     getTrackKind,
   } from '@/features/timeline/utils/classic-tracks'
   import { getEmptyTrackIdsForRemoval } from '@/features/timeline/utils/track-removal'
-  import { EDITOR_LAYOUT_CSS_VALUES, getEditorLayout } from '@/config/editor-layout'
+  import {
+    EDITOR_LAYOUT_CSS_VALUES,
+    fitTimelineSidebarWidth,
+    getEditorLayout,
+  } from '@/config/editor-layout'
   import { useTrackHeightResize } from '../hooks/use-track-height-resize.svelte'
   import { resizeTracksOfKindByDelta } from '@/features/timeline/utils/track-resize'
   import {
@@ -182,6 +186,11 @@
   )
 
   const trackSizePreset = select(useEditorStore, (s) => s.trackSizePreset)
+  const userTrackHeaderWidth = select(useEditorStore, (s) => s.timelineSidebarWidth)
+  let timelineWidth = $state(0)
+  const trackHeaderWidth = $derived(
+    fitTimelineSidebarWidth(timelineWidth, userTrackHeaderWidth.current, editorLayout),
+  )
   const setTimelineTracks = setTracks
 
   // Drag cursors set on document.body must also reach an editor in a shadow root.
@@ -441,6 +450,32 @@
       useSettingsStore.getState().setSetting('timelineSectionDividerPosition', latestPosition)
     }
 
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', handleMouseUp)
+  }
+
+  function handleTrackHeaderResizeStart(event: MouseEvent) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const startX = event.clientX
+    const startWidth = trackHeaderWidth
+    setGlobalCursorStyle('userSelect', 'none')
+    setGlobalCursorStyle('cursor', 'col-resize')
+
+    const resize = createRafCoalescedCallback((width: number) =>
+      useEditorStore.getState().setTimelineSidebarWidth(width),
+    )
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      resize.queue(startWidth + moveEvent.clientX - startX)
+    }
+    const handleMouseUp = () => {
+      resize.flush()
+      setGlobalCursorStyle('userSelect', '')
+      setGlobalCursorStyle('cursor', '')
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+    }
     window.addEventListener('mousemove', handleMouseMove)
     window.addEventListener('mouseup', handleMouseUp)
   }
@@ -924,7 +959,9 @@
 
 <div
   bind:this={rootEl}
+  bind:clientWidth={timelineWidth}
   class="timeline-bg h-full border-t border-border flex flex-col overflow-hidden"
+  style:--editor-timeline-sidebar-width="{trackHeaderWidth}px"
   role="region"
   aria-label={t('timeline.region')}
 >
@@ -947,7 +984,7 @@
   <div class="flex-1 flex overflow-hidden min-h-0" onmousedown={handleTimelineAreaMouseDown}>
     <!-- Track Headers Sidebar -->
     <div
-      class="border-r border-border panel-bg flex-shrink-0 flex flex-col overflow-x-hidden"
+      class="relative border-r border-border panel-bg flex-shrink-0 flex flex-col overflow-x-hidden"
       style:width={EDITOR_LAYOUT_CSS_VALUES.timelineSidebarWidth}
     >
       <!-- Tracks label with controls -->
@@ -1065,6 +1102,14 @@
           {/if}
         </div>
       </div>
+
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        data-resize-handle
+        onmousedown={handleTrackHeaderResizeStart}
+        ondblclick={() => useEditorStore.getState().setTimelineSidebarWidth(null)}
+        class="absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-primary/50 active:bg-primary/50 transition-colors z-10"
+      ></div>
     </div>
 
     <!-- Timeline Canvas -->
@@ -1095,7 +1140,7 @@
     isOpen={keyframePanelOpen.current}
     placement="bottom"
     surface="edit"
-    propertyColumnWidth={editorLayout.timelineSidebarWidth - 1}
+    propertyColumnWidth={trackHeaderWidth - 1}
     timelineScrollContainer={timelineContent}
     onClose={() => useSelectionStore.getState().setEditKeyframePanelOpen(false)}
   />

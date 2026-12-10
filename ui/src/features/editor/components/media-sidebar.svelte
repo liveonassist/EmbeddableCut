@@ -97,6 +97,13 @@
 
   const logger = createLogger('MediaSidebar')
 
+  interface MediaSidebarProps {
+    /** The widest the panel may be now, below the width the user set when the editor is narrow. */
+    maxWidth?: number
+  }
+
+  let { maxWidth = Infinity }: MediaSidebarProps = $props()
+
   const editorUi = maybeEditorUi()
   const features = useFeatures()
 
@@ -106,6 +113,7 @@
   const mediaFullColumn = select(useEditorStore, (s) => s.mediaFullColumn)
   const activeTab = select(useEditorStore, (s) => s.activeTab)
   const sidebarWidth = select(useEditorStore, (s) => s.sidebarWidth)
+  const panelWidth = $derived(Math.min(sidebarWidth.current, maxWidth))
 
   const toggleLeftSidebar = () => useEditorStore.getState().toggleLeftSidebar()
   const toggleMediaFullColumn = () => useEditorStore.getState().toggleMediaFullColumn()
@@ -182,7 +190,7 @@
     e.preventDefault()
     isResizing = true
     startX = e.clientX
-    startWidth = sidebarWidth.current
+    startWidth = panelWidth
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
   }
@@ -703,7 +711,7 @@
        repaint the subtree each frame. -->
   <div
     class="panel-bg border-r border-border overflow-hidden relative"
-    style:width="{leftSidebarOpen.current ? sidebarWidth.current : 0}px"
+    style:width="{leftSidebarOpen.current ? panelWidth : 0}px"
     style:transition={panelTransition}
     ontransitionend={(event) => {
       if (event.target === event.currentTarget && event.propertyName === 'width') {
@@ -717,7 +725,7 @@
          establishes is harmless. -->
     <div
       class="h-full min-h-0 flex flex-col"
-      style:width="{sidebarWidth.current}px"
+      style:width="{panelWidth}px"
       style:transform="translateZ(0)"
       inert={contentInert}
     >

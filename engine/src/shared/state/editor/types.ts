@@ -20,6 +20,8 @@ export interface EditorState {
   clipInspectorTab: ClipInspectorTab
   sidebarWidth: number
   rightSidebarWidth: number
+  /** The width the user gave the timeline's track header column; `null` sizes it to the timeline. */
+  timelineSidebarWidth: number | null
   timelineHeight: number
   sourcePreviewMediaId: string | null
   mediaSkimPreviewMediaId: string | null
@@ -52,6 +54,7 @@ export interface EditorActions {
   setClipInspectorTab: (tab: ClipInspectorTab) => void
   setSidebarWidth: (width: number) => void
   setRightSidebarWidth: (width: number) => void
+  setTimelineSidebarWidth: (width: number | null) => void
   syncSidebarLayout: (layout: {
     leftSidebarDefaultWidth: number
     leftSidebarMinWidth: number

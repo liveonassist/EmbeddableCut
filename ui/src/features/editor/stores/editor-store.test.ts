@@ -107,6 +107,24 @@ describe('editor-store', () => {
     expect(useEditorStore.getState().rightSidebarWidth).toBe(250)
   })
 
+  it('keeps the track header column within its bounds, remembers it, and lets it go', () => {
+    const layout = getEditorLayout(DEFAULT_EDITOR_DENSITY_PRESET)
+
+    useEditorStore.getState().setTimelineSidebarWidth(260)
+    expect(useEditorStore.getState().timelineSidebarWidth).toBe(260)
+    expect(localStorage.getItem('editor:timelineSidebarWidth')).toBe('260')
+
+    useEditorStore.getState().setTimelineSidebarWidth(40)
+    expect(useEditorStore.getState().timelineSidebarWidth).toBe(layout.timelineSidebarMinWidth)
+
+    useEditorStore.getState().setTimelineSidebarWidth(2000)
+    expect(useEditorStore.getState().timelineSidebarWidth).toBe(layout.timelineSidebarMaxWidth)
+
+    useEditorStore.getState().setTimelineSidebarWidth(null)
+    expect(useEditorStore.getState().timelineSidebarWidth).toBe(null)
+    expect(localStorage.getItem('editor:timelineSidebarWidth')).toBe(null)
+  })
+
   it('sets timeline height', () => {
     useEditorStore.getState().setTimelineHeight(300)
     expect(useEditorStore.getState().timelineHeight).toBe(300)

@@ -302,12 +302,12 @@
 {/snippet}
 
 <div
-  class="panel-header flex flex-shrink-0 items-center gap-2.5 border-b border-border px-3"
+  class="@container/toolbar panel-header flex flex-shrink-0 items-center gap-2.5 border-b border-border px-3"
   style:height={EDITOR_LAYOUT_CSS_VALUES.toolbarHeight}
   role="toolbar"
   aria-label={t('toolbar.ariaLabel')}
 >
-  <div class="flex items-center gap-2.5">
+  <div class="flex min-w-0 items-center gap-2.5">
     {#if projectMenu && editorUi}
       <Contribution content={projectMenu} context={{ editor: editorUi.editor }} class="flex items-center" />
     {:else}
@@ -336,11 +336,11 @@
         <Separator orientation="vertical" class="h-5" />
       {/if}
 
-      <div class="flex flex-col -space-y-0.5">
-        <h1 class="text-sm font-medium leading-none">
+      <div class="flex min-w-0 flex-col -space-y-0.5">
+        <h1 class="truncate text-sm font-medium leading-none">
           {project?.name || t('common.untitledProject')}
         </h1>
-        <span class="font-mono text-[11px] text-muted-foreground">
+        <span class="truncate font-mono text-[11px] text-muted-foreground">
           {t('toolbar.specsDetailed', {
             width: project?.width,
             height: project?.height,
@@ -490,7 +490,7 @@
           <span class="absolute -right-1 -top-1 h-2 w-2 animate-pulse rounded-full bg-primary"></span>
         {/if}
       </div>
-      {saveName.label ?? t('toolbar.save')}
+      <span class="@max-[1000px]/toolbar:hidden">{saveName.label ?? t('toolbar.save')}</span>
     </Button>
     {#if saveAs}
       <DropdownMenu>
@@ -591,9 +591,14 @@
     <DropdownMenu>
       <DropdownMenuTrigger>
         {#snippet child({ props })}
-          <Button {...props} size="sm" class="cursor-pointer gap-1.5 glow-primary-sm">
+          <Button
+            {...props}
+            size="sm"
+            class="cursor-pointer gap-1.5 glow-primary-sm"
+            aria-label={t('toolbar.export')}
+          >
             <Download class="h-4 w-4" />
-            {t('toolbar.export')}
+            <span class="@max-[820px]/toolbar:hidden">{t('toolbar.export')}</span>
             <ChevronDown class="h-3 w-3" />
           </Button>
         {/snippet}

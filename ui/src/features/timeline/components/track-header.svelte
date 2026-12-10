@@ -19,7 +19,6 @@
   import Link2 from '@lucide/svelte/icons/link-2'
   import type { TimelineTrack } from '@/types/timeline'
   import { useTrackDrag } from '../hooks/use-track-drag.svelte'
-  import { TIMELINE_SIDEBAR_WIDTH } from '@/features/timeline/constants'
   import { EDITOR_LAYOUT_CSS_VALUES } from '@/config/editor-layout'
   import { useItemsStore } from '@/features/timeline/stores/items-store'
   import { isTrackDisabled } from '@/features/timeline/utils/classic-tracks'
@@ -125,7 +124,7 @@
         class="relative overflow-hidden"
         style:height="{track.height}px"
         style:content-visibility="auto"
-        style:contain-intrinsic-size="{TIMELINE_SIDEBAR_WIDTH}px {track.height}px"
+        style:contain-intrinsic-size="var(--editor-timeline-sidebar-width) {track.height}px"
         data-track-id={track.id}
         data-track-disabled={trackDisabled ? 'true' : undefined}
       >

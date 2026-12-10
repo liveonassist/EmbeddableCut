@@ -175,11 +175,19 @@
    * Shows TransitionPanel when a transition is selected, MarkerPanel when a marker
    * is selected, ClipPanel when clips are selected, CanvasPanel otherwise.
    */
+  interface PropertiesSidebarProps {
+    /** The widest the panel may be now, below the width the user set when the editor is narrow. */
+    maxWidth?: number
+  }
+
+  let { maxWidth = Infinity }: PropertiesSidebarProps = $props()
+
   const editorDensity = select(useSettingsStore, (s) => s.editorDensity)
   const editorLayout = $derived(getEditorLayout(editorDensity.current))
   // Use granular selectors - Zustand v5 best practice
   const rightSidebarOpen = select(useEditorStore, (s) => s.rightSidebarOpen)
   const rightSidebarWidth = select(useEditorStore, (s) => s.rightSidebarWidth)
+  const panelWidth = $derived(Math.min(rightSidebarWidth.current, maxWidth))
   const propertiesFullColumn = select(useEditorStore, (s) => s.propertiesFullColumn)
   const workspace = select(useEditorStore, (s) => s.workspace)
   const clipInspectorTab = select(useEditorStore, (s) => s.clipInspectorTab)
@@ -261,7 +269,7 @@
     e.preventDefault()
     isResizing = true
     startX = e.clientX
-    startWidth = useEditorStore.getState().rightSidebarWidth
+    startWidth = panelWidth
     setGlobalDragStyles('col-resize', 'none')
   }
 
@@ -309,12 +317,12 @@
 <!-- Right Sidebar -->
 <div
   class="panel-bg border-l border-border shrink-0 relative h-full overflow-hidden"
-  style:width="{rightSidebarOpen.current ? rightSidebarWidth.current : 0}px"
+  style:width="{rightSidebarOpen.current ? panelWidth : 0}px"
   style:transition={widthTransition}
   ontransitionend={handleWidthTransitionEnd}
 >
   {#if contentVisible}
-    <div class="h-full flex flex-col" style:width="{rightSidebarWidth.current}px">
+    <div class="h-full flex flex-col" style:width="{panelWidth}px">
       <!-- Sidebar Header -->
       <div
         class="flex items-center justify-between px-3 border-b border-border flex-shrink-0"

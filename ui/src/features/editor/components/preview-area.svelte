@@ -607,10 +607,10 @@
 
             <!-- Playback controls row -->
             <div
-              class="@container border-t border-border panel-header relative flex items-center px-3 overflow-hidden"
+              class="@container border-t border-border panel-header grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 overflow-hidden"
               style:height={EDITOR_LAYOUT_CSS_VALUES.previewControlsHeight}
             >
-              <div class="flex flex-shrink-0 items-center gap-2">
+              <div class="flex items-center gap-2">
                 <TimecodeDisplay {fps} {totalFrames} />
                 <ShuttleIndicator
                   active={isPlaying.current && transportMode.current === 'shuttle'}
@@ -618,13 +618,12 @@
                 />
               </div>
 
-              <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <div class="flex items-center gap-2.5 pointer-events-auto">
-                  <PlaybackControls {totalFrames} {fps} />
-                </div>
+              <!-- Equal side columns keep the transport centred; when they can't be, it gives way instead of overlapping the timecode. -->
+              <div class="flex items-center gap-2.5">
+                <PlaybackControls {totalFrames} {fps} />
               </div>
 
-              <div class="ml-auto flex-shrink-0">
+              <div class="flex justify-end">
                 <PreviewZoomControls />
               </div>
             </div>

@@ -41,6 +41,7 @@
       type="button"
       role="tab"
       aria-selected={isActive}
+      aria-label={t(labelKey)}
       onclick={() => useEditorStore.getState().setWorkspace(id)}
       class={cn(
         'flex h-7 items-center gap-1.5 rounded-[5px] px-3 text-xs font-medium transition-colors',
@@ -48,7 +49,7 @@
       )}
     >
       <Icon class="h-3.5 w-3.5" />
-      {t(labelKey)}
+      <span class="@max-[1000px]/toolbar:hidden">{t(labelKey)}</span>
     </button>
   {/each}
 </div>

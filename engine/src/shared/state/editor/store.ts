@@ -2,6 +2,7 @@ import { create } from '@/shared/state/bound-store'
 import type { EditorState, EditorActions, TrackSizePreset } from './types'
 import {
   EDITOR_LAYOUT,
+  clampTimelineSidebarWidth,
   getLeftEditorSidebarBounds,
   getRightEditorSidebarBounds,
 } from '@/config/editor-layout'
@@ -119,6 +120,13 @@ function loadSidebarWidth(key: string, fallback: number): number {
   return fallback
 }
 
+const TIMELINE_SIDEBAR_WIDTH_KEY = 'editor:timelineSidebarWidth'
+
+function loadTimelineSidebarWidth(): number | null {
+  const width = loadSidebarWidth(TIMELINE_SIDEBAR_WIDTH_KEY, Number.NaN)
+  return Number.isFinite(width) ? clampTimelineSidebarWidth(width) : null
+}
+
 export const useEditorStore = create<EditorState & EditorActions>((set) => ({
   // State
   activePanel: null,
@@ -134,6 +142,7 @@ export const useEditorStore = create<EditorState & EditorActions>((set) => ({
     'editor:rightSidebarWidth',
     EDITOR_LAYOUT.rightSidebarDefaultWidth,
   ),
+  timelineSidebarWidth: loadTimelineSidebarWidth(),
   timelineHeight: 250,
   sourcePreviewMediaId: null,
   mediaSkimPreviewMediaId: null,
@@ -225,6 +234,16 @@ export const useEditorStore = create<EditorState & EditorActions>((set) => ({
       /* noop */
     }
     set({ rightSidebarWidth: width })
+  },
+  setTimelineSidebarWidth: (width) => {
+    const next = width === null ? null : clampTimelineSidebarWidth(width)
+    try {
+      if (next === null) localStorage.removeItem(TIMELINE_SIDEBAR_WIDTH_KEY)
+      else localStorage.setItem(TIMELINE_SIDEBAR_WIDTH_KEY, String(next))
+    } catch {
+      /* noop */
+    }
+    set({ timelineSidebarWidth: next })
   },
   syncSidebarLayout: (layout) =>
     set((currentState) => ({

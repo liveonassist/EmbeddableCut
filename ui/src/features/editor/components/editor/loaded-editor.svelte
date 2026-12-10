@@ -34,6 +34,9 @@
   function preloadBundleExportDialog() {
     return importBundleExportDialog()
   }
+
+  // Host inspector panels are `w-72`.
+  const INSPECTOR_PANEL_WIDTH = 288
 </script>
 
 <script lang="ts">
@@ -86,10 +89,15 @@
     RenderQueueRunner,
     useRenderQueueStore,
   } from '@/features/editor/deps/export-contract'
-  import { getEditorLayout, getEditorLayoutCssVars } from '@/config/editor-layout'
+  import {
+    fitEditorSidebarWidths,
+    getEditorLayout,
+    getEditorLayoutCssVars,
+  } from '@/config/editor-layout'
   import { EDITOR_WORKSPACE_TIMELINE_SIZE } from '@/config/editor-workspaces'
   import { IoDragReadout } from '@/shared/timeline/io-range'
   import { maybeEditorUi } from '../../editor-ui'
+  import { useFeatures } from '../../../../extensions/feature-gate.svelte'
   import type { EditorProject } from './types'
 
   const logger = createLogger('Editor')
@@ -136,6 +144,7 @@
   const replacement = (slot: ReplaceableSlot) => contributions?.replacement(slot) ?? null
   const bottomPanels = $derived(contributions?.panels('bottom') ?? [])
   const inspectorPanels = $derived(contributions?.panels('inspector') ?? [])
+  const features = useFeatures()
 
   // Preload export dialogs during idle time so they open instantly.
   $effect(() => {
@@ -379,6 +388,63 @@
   // swaps the preview/timeline surfaces while retaining the shared sidebars.
   const hidesDefaultSidebars = $derived(isColorWorkspace)
 
+  let editorWidth = $state(0)
+  const leftSidebarOpen = select(useEditorStore, (s) => s.leftSidebarOpen)
+  const rightSidebarOpen = select(useEditorStore, (s) => s.rightSidebarOpen)
+  const leftSidebarWidth = select(useEditorStore, (s) => s.sidebarWidth)
+  const rightSidebarWidth = select(useEditorStore, (s) => s.rightSidebarWidth)
+  const showsMediaSidebar = $derived(
+    !hidesDefaultSidebars && !replacement('media-sidebar') && features.mode('sidebar') !== 'hidden',
+  )
+  const showsPropertiesSidebar = $derived(
+    !hidesDefaultSidebars &&
+      !replacement('properties-sidebar') &&
+      features.mode('inspector') !== 'hidden',
+  )
+  // On a narrow editor the sidebars shrink toward their minimums before the
+  // preview does; a wide one leaves them as the user sized them. A closed
+  // sidebar keeps its width uncapped, so its content slides out whole.
+  const sidebarMaxWidths = $derived.by(() => {
+    if (editorWidth === 0) return { left: undefined, right: undefined }
+    const leftOpen = showsMediaSidebar && leftSidebarOpen.current
+    const rightOpen = showsPropertiesSidebar && rightSidebarOpen.current
+    const fitted = fitEditorSidebarWidths(
+      editorWidth,
+      {
+        left: leftOpen ? leftSidebarWidth.current : 0,
+        right: rightOpen ? rightSidebarWidth.current : 0,
+      },
+      (showsMediaSidebar ? editorLayout.sidebarRailWidth : 0) +
+        inspectorPanels.length * INSPECTOR_PANEL_WIDTH,
+      editorLayout,
+    )
+    return {
+      left: leftOpen ? fitted.left : undefined,
+      right: rightOpen ? fitted.right : undefined,
+    }
+  })
+
+  // Too narrow for the properties sidebar beside a usable preview: close it,
+  // and open it again once there's room, unless the user opened it meanwhile.
+  const isNarrowEditor = $derived(
+    editorWidth > 0 && editorWidth < editorLayout.propertiesAutoCollapseWidth,
+  )
+  let propertiesAutoCollapsed = false
+  $effect(() => {
+    const narrow = isNarrowEditor
+    const store = useEditorStore.getState()
+    if (narrow && store.rightSidebarOpen) {
+      store.setRightSidebarOpen(false)
+      propertiesAutoCollapsed = true
+    } else if (!narrow && propertiesAutoCollapsed) {
+      propertiesAutoCollapsed = false
+      store.setRightSidebarOpen(true)
+    }
+  })
+  $effect(() => {
+    if (rightSidebarOpen.current) propertiesAutoCollapsed = false
+  })
+
   // Loaded on first use; a loader in the script lets static analysis see the import.
   const loadColorTimelineNavigator = () => import('../color-timeline-navigator.svelte')
   const loadColorGradingDock = () => import('../color-grading-dock.svelte')
@@ -406,7 +472,7 @@
 {/snippet}
 
 {#snippet mediaSidebarDefault()}
-  <Feature id="sidebar"><MediaSidebar /></Feature>
+  <Feature id="sidebar"><MediaSidebar maxWidth={sidebarMaxWidths.left} /></Feature>
 {/snippet}
 
 {#snippet propertiesSidebar()}
@@ -450,7 +516,7 @@
 {/snippet}
 
 {#snippet propertiesSidebarDefault()}
-  <Feature id="inspector"><PropertiesSidebar /></Feature>
+  <Feature id="inspector"><PropertiesSidebar maxWidth={sidebarMaxWidths.right} /></Feature>
 {/snippet}
 
 {#snippet toolbarDefault()}
@@ -488,7 +554,7 @@
   </InteractionLockRegion>
 
   <!-- Main Layout: Full-height sidebar + vertical split -->
-  <div class="flex-1 flex overflow-hidden">
+  <div class="flex-1 flex overflow-hidden" bind:clientWidth={editorWidth}>
     <!-- Left Sidebar - Media Library (full column mode) -->
     {#if mediaFullColumn.current && !hidesDefaultSidebars}
       {@render mediaSidebar()}

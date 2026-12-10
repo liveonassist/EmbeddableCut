@@ -417,6 +417,21 @@
       : waveformEstimate,
   )
   const maxLevel = $derived(Math.max(estimate.left, estimate.right))
+
+  // A short timeline gives the meter its height back: tighter padding, then
+  // no Master and L/R labels, then no readout, and fewer scale labels so they
+  // never overlap. A 5 dB step is a twelfth of the -54..6 dB scale.
+  let meterBodyHeight = $state(0)
+  let meterScaleHeight = $state(0)
+  const compactMeter = $derived(meterBodyHeight > 0 && meterBodyHeight < 220)
+  const meterShowsReadout = $derived(meterBodyHeight === 0 || meterBodyHeight >= 130)
+  const visibleScaleMarks = $derived(
+    meterScaleHeight === 0 || meterScaleHeight >= 12 * 13
+      ? AUDIO_METER_SCALE_MARKS
+      : meterScaleHeight >= 6 * 13
+        ? AUDIO_METER_SCALE_MARKS.filter((mark) => mark % 10 === 0)
+        : [],
+  )
   const statusLabel = $derived(
     !isMeterActive
       ? 'Idle'
@@ -1001,18 +1016,25 @@
       {@render modeDropdown()}
     </div>
 
-    <div class="flex-1 px-2 py-3 min-h-0">
+    <div
+      class="flex-1 px-2 min-h-0 {compactMeter ? 'py-1.5' : 'py-3'}"
+      bind:clientHeight={meterBodyHeight}
+    >
       <div
-        class="h-full rounded-md border border-border/50 bg-black/30 px-2 py-3 shadow-[inset_0_1px_4px_rgba(0,0,0,0.4)]"
+        class="flex h-full flex-col rounded-md border border-border/50 bg-black/30 px-2 shadow-[inset_0_1px_4px_rgba(0,0,0,0.4)] {compactMeter
+          ? 'py-1.5'
+          : 'py-3'}"
       >
-        <div class="mb-3 text-center text-[10px] uppercase tracking-[0.22em] text-muted-foreground font-mono">
-          Master
-        </div>
+        {#if !compactMeter}
+          <div class="mb-3 text-center text-[10px] uppercase tracking-[0.22em] text-muted-foreground font-mono">
+            Master
+          </div>
+        {/if}
 
-        <div class="flex h-[calc(100%-2.75rem)] items-stretch gap-3">
+        <div class="flex min-h-0 flex-1 items-stretch gap-3">
           <!-- Scale marks -->
-          <div class="relative flex-1 min-w-0">
-            {#each AUDIO_METER_SCALE_MARKS as mark (mark)}
+          <div class="relative flex-1 min-w-0" bind:clientHeight={meterScaleHeight}>
+            {#each visibleScaleMarks as mark (mark)}
               <div class="absolute inset-x-0" style:bottom="{dbMarkToPercent(mark)}%">
                 <div class="absolute left-0 right-5 h-px bg-border/30"></div>
                 <span class="absolute right-0 -translate-y-1/2 text-[10px] font-mono text-muted-foreground">
@@ -1050,17 +1072,23 @@
                 </div>
               {/each}
             </div>
-            <div class="mt-1 flex gap-[3px] text-[8px] font-mono text-muted-foreground justify-center">
-              <span class="w-[14px] text-center">L</span>
-              <span class="w-[14px] text-center">R</span>
-            </div>
           </div>
         </div>
 
+        <!-- Below both columns, so the scale spans exactly the bars' height. -->
+        {#if !compactMeter}
+          <div class="mt-1 flex justify-end gap-[3px] text-[8px] font-mono text-muted-foreground">
+            <span class="w-[14px] text-center">L</span>
+            <span class="w-[14px] text-center">R</span>
+          </div>
+        {/if}
+
         <!-- Peak dB readout -->
-        <div class="mt-3 text-center text-[10px] font-mono text-muted-foreground">
-          {statusLabel}
-        </div>
+        {#if meterShowsReadout}
+          <div class="text-center text-[10px] font-mono text-muted-foreground {compactMeter ? 'mt-1.5' : 'mt-3'}">
+            {statusLabel}
+          </div>
+        {/if}
       </div>
     </div>
   </aside>

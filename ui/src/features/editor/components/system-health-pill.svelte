@@ -255,7 +255,7 @@
             class={cn('h-2 w-2 shrink-0 rounded-full', dotClass(snapshot.overall))}
             aria-hidden="true"
           ></span>
-          <span class="max-w-[160px] truncate">{primaryIssue.title}</span>
+          <span class="max-w-[160px] truncate @max-[1000px]/toolbar:hidden">{primaryIssue.title}</span>
           {#if extraIssueCount > 0}
             <span class="font-mono text-[11px] text-muted-foreground">+{extraIssueCount}</span>
           {/if}

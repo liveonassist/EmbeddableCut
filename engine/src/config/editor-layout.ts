@@ -5,8 +5,6 @@
  *
  * Prefer changing presets here before editing one-off component sizes.
  */
-const EDIT_DOPESHEET_COLUMN_WIDTH = 288
-
 const EDITOR_DENSITY_PRESETS = {
   compact: {
     toolbarHeight: 48,
@@ -20,6 +18,10 @@ const EDITOR_DENSITY_PRESETS = {
     rightSidebarDefaultWidth: 288,
     rightSidebarMinWidth: 280,
     rightSidebarMaxWidth: 420,
+    // Below these, the sidebars give up width so the preview keeps
+    // previewMinWidth, and the properties sidebar closes on its own.
+    previewMinWidth: 480,
+    propertiesAutoCollapseWidth: 960,
     previewPadding: 32,
     previewSplitHeaderHeight: 32,
     previewControlsHeight: 32,
@@ -33,9 +35,14 @@ const EDITOR_DENSITY_PRESETS = {
     // sides. The ruler now hosts a top IO lane (12px) + a shorter tick ruler.
     timelineTracksHeaderHeight: 34,
     timelineRulerHeight: 34,
-    // The Edit track header follows the classic dopesheet property column so
-    // both timeline surfaces share the same ruler and playhead origin.
-    timelineSidebarWidth: EDIT_DOPESHEET_COLUMN_WIDTH,
+    // The track header column: the keyframe panel under the timeline takes
+    // the same width, so both share one ruler and playhead origin. Left to
+    // itself it takes timelineSidebarShare of the timeline, between the min
+    // and timelineSidebarWidth; users resize it between the min and max.
+    timelineSidebarWidth: 240,
+    timelineSidebarMinWidth: 200,
+    timelineSidebarMaxWidth: 400,
+    timelineSidebarShare: 0.28,
     timelineMeterWidth: 84,
     timelineMixerWidth: 260,
     timelineTrackHeight: 100,
@@ -192,4 +199,57 @@ export function clampRightEditorSidebarWidth(
   layoutOrPreset: EditorLayout | EditorDensityPresetName = EDITOR_LAYOUT,
 ): number {
   return clampSidebarWidth(width, getRightEditorSidebarBounds(layoutOrPreset))
+}
+
+export function clampTimelineSidebarWidth(
+  width: number,
+  layout: EditorLayout = EDITOR_LAYOUT,
+): number {
+  return clampSidebarWidth(width, {
+    minWidth: layout.timelineSidebarMinWidth,
+    maxWidth: layout.timelineSidebarMaxWidth,
+  })
+}
+
+/**
+ * The track header column's width in a timeline `timelineWidth` wide: the
+ * width the user set (`null` for none), short of taking half the timeline, or
+ * else the default, narrowing toward the minimum on a small timeline.
+ */
+export function fitTimelineSidebarWidth(
+  timelineWidth: number,
+  userWidth: number | null,
+  layout: EditorLayout = EDITOR_LAYOUT,
+): number {
+  if (timelineWidth <= 0) return userWidth ?? layout.timelineSidebarWidth
+  const preferred =
+    userWidth ?? Math.min(layout.timelineSidebarWidth, timelineWidth * layout.timelineSidebarShare)
+  return Math.round(
+    Math.max(layout.timelineSidebarMinWidth, Math.min(preferred, timelineWidth / 2)),
+  )
+}
+
+/**
+ * The sidebar widths that leave the preview `previewMinWidth` in an editor
+ * `editorWidth` wide, beside `reservedWidth` of other fixed columns. Each
+ * sidebar gives up width in proportion to what it holds above its minimum, and
+ * never goes below it. A closed sidebar is 0 wide and gives up nothing.
+ */
+export function fitEditorSidebarWidths(
+  editorWidth: number,
+  widths: { left: number; right: number },
+  reservedWidth: number,
+  layout: EditorLayout = EDITOR_LAYOUT,
+): { left: number; right: number } {
+  const excess = widths.left + widths.right + reservedWidth + layout.previewMinWidth - editorWidth
+  const leftSlack = Math.max(0, widths.left - layout.leftSidebarMinWidth)
+  const rightSlack = Math.max(0, widths.right - layout.rightSidebarMinWidth)
+  const slack = leftSlack + rightSlack
+  if (excess <= 0 || slack === 0) return widths
+
+  const share = Math.min(1, excess / slack)
+  return {
+    left: Math.round(widths.left - leftSlack * share),
+    right: Math.round(widths.right - rightSlack * share),
+  }
 }
