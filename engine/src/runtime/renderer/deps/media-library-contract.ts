@@ -6,7 +6,11 @@
 import { useMediaLibraryStore } from '@/features/media-library/stores/media-library-store'
 import { isVideoMimeType } from '@/shared/utils/media-mime'
 
-export { resolveMediaUrl, resolveProxyUrl } from '@/features/media-library/utils/media-resolver'
+export {
+  resolveMediaUrl,
+  resolveMediaUrls,
+  resolveProxyUrl,
+} from '@/features/media-library/utils/media-resolver'
 
 export function getMediaAudioCodecById(mediaId: string | undefined): string | undefined {
   if (!mediaId) return undefined

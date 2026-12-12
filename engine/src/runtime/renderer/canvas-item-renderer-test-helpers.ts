@@ -57,6 +57,7 @@ export function createItemRenderContext(
     textMeasureCache: {} as ItemRenderContext['textMeasureCache'],
     renderMode: 'export',
     renderItem: vi.fn(),
+    renderTransition: vi.fn(),
     videoExtractors: new Map(),
     videoElements: new Map(),
     useMediabunny: new Set(),

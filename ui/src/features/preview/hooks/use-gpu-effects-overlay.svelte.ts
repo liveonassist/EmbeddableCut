@@ -10,13 +10,14 @@ import {
 import { usePlaybackStore } from '@/shared/state/playback'
 import { useGizmoStore } from '@/features/preview/stores/gizmo-store'
 import type { ItemEffect } from '@/types/effects'
-import type { TimelineItem } from '@/types/timeline'
+import type { CompositionItem, TimelineItem } from '@/types/timeline'
 import type { Transition } from '@/types/transition'
 import {
   resolveTransitionWindows,
   type ResolvedTransitionWindow,
 } from '@/shared/timeline/transitions/transition-planner'
-import { hasCornerPin } from '@/features/preview/deps/composition-runtime'
+import { hasCornerPin, resolveTrackRenderState } from '@/features/preview/deps/composition-runtime'
+import { mapTimelineFrameToSubCompositionFrame } from '@/features/preview/utils/render-pump-preseek'
 import { isTextMotionActive } from '@/shared/typography/text-motion'
 
 function hasEnabledGpuEffect(effects: ItemEffect[] | undefined): boolean {
@@ -80,6 +81,92 @@ function subCompositionNeedsRenderedOverlayPath(
   })
 }
 
+interface SubCompositionTransitionPlan {
+  windows: ResolvedTransitionWindow[]
+  wrappers: CompositionItem[]
+}
+
+const subCompositionTransitionPlans = new WeakMap<SubComposition, SubCompositionTransitionPlan>()
+
+function getSubCompositionTransitionPlan(subComp: SubComposition): SubCompositionTransitionPlan {
+  const cached = subCompositionTransitionPlans.get(subComp)
+  if (cached) return cached
+
+  const visibleTrackIds = subComp.tracks.length
+    ? resolveTrackRenderState(subComp.tracks).visibleTrackIds
+    : null
+  const clips = subComp.items.filter(
+    (item) =>
+      (!visibleTrackIds || visibleTrackIds.has(item.trackId)) &&
+      (item.type === 'composition' || item.type === 'video' || item.type === 'image'),
+  )
+  const plan = {
+    windows: subComp.transitions.length
+      ? resolveTransitionWindows(subComp.transitions, new Map(clips.map((item) => [item.id, item])))
+      : [],
+    wrappers: clips.filter((item) => item.type === 'composition'),
+  }
+  subCompositionTransitionPlans.set(subComp, plan)
+  return plan
+}
+
+function subCompositionHasTransitions(
+  compositionId: string,
+  compositionById: Record<string, SubComposition>,
+  visited: Set<string> = new Set(),
+): boolean {
+  const subComp = compositionById[compositionId]
+  if (!subComp || visited.has(compositionId)) return false
+  visited.add(compositionId)
+  const { windows, wrappers } = getSubCompositionTransitionPlan(subComp)
+  return (
+    windows.length > 0 ||
+    wrappers.some((item) =>
+      subCompositionHasTransitions(item.compositionId, compositionById, visited),
+    )
+  )
+}
+
+function hasNestedTransitionInWindow(
+  item: CompositionItem,
+  { startFrame, endFrameExclusive }: ContinuousPreviewOverlayFrameWindow,
+  fps: number,
+  compositionById: Record<string, SubComposition>,
+  path: Set<string> = new Set(),
+): boolean {
+  const firstFrame = Math.ceil(Math.max(item.from, startFrame))
+  const lastFrame = Math.ceil(Math.min(item.from + item.durationInFrames, endFrameExclusive)) - 1
+  if (firstFrame > lastFrame) return false
+
+  const subComp = compositionById[item.compositionId]
+  if (!subComp || path.has(subComp.id)) return false
+
+  // The lookahead may include skipped source frames. A one-frame query maps exactly.
+  const first = mapTimelineFrameToSubCompositionFrame(item, firstFrame, fps, subComp.fps)
+  const last = mapTimelineFrameToSubCompositionFrame(item, lastFrame, fps, subComp.fps)
+  if (first === null || last === null) return false
+  const localStart = Math.max(0, Math.min(first, last))
+  const localEnd = Math.min(subComp.durationInFrames, Math.max(first, last) + 1)
+  if (localStart >= localEnd) return false
+
+  const { windows, wrappers } = getSubCompositionTransitionPlan(subComp)
+  if (
+    windows.some(({ startFrame, endFrame }) =>
+      rangesOverlap(localStart, localEnd, startFrame, endFrame),
+    )
+  ) {
+    return true
+  }
+
+  path.add(subComp.id)
+  const localWindow = { startFrame: localStart, endFrameExclusive: localEnd }
+  const active = wrappers.some((wrapper) =>
+    hasNestedTransitionInWindow(wrapper, localWindow, subComp.fps, compositionById, path),
+  )
+  path.delete(subComp.id)
+  return active
+}
+
 const PLAYBACK_OVERLAY_LOOKAHEAD_SECONDS = 0.25
 
 const PLAYBACK_OVERLAY_HOLD_SECONDS = 0.1
@@ -94,11 +181,13 @@ export interface ContinuousPreviewOverlayFrameWindow {
 interface ContinuousPreviewOverlayWindowOptions {
   forceTransitionFrames?: boolean
   checkTransitions?: boolean
+  fps?: number
 }
 
 export interface ContinuousPreviewOverlayIndex {
   candidateItems: TimelineItem[]
   transitionWindows: ResolvedTransitionWindow[]
+  nestedTransitionItems: CompositionItem[]
 }
 
 interface ContinuousPreviewOverlayFrameWindowInput {
@@ -217,6 +306,13 @@ export function buildContinuousPreviewOverlayIndex(
   return {
     candidateItems,
     transitionWindows: resolveTransitionWindows(transitions, clipsById),
+    nestedTransitionItems: compositionById
+      ? items.filter(
+          (item): item is CompositionItem =>
+            item.type === 'composition' &&
+            subCompositionHasTransitions(item.compositionId, compositionById),
+        )
+      : [],
   }
 }
 
@@ -260,6 +356,15 @@ export function shouldForceContinuousPreviewOverlayFromIndex(
     }
   }
 
+  if (
+    compositionById &&
+    index.nestedTransitionItems.some((item) =>
+      hasNestedTransitionInWindow(item, window, options.fps ?? 30, compositionById),
+    )
+  ) {
+    return true
+  }
+
   return index.candidateItems.some((item) => {
     if (
       !rangesOverlap(startFrame, endFrameExclusive, item.from, item.from + item.durationInFrames)
@@ -282,7 +387,7 @@ export function shouldForceContinuousPreviewOverlayFromIndex(
 /**
  * Frame-independent scan: does the timeline contain ANY content that can only
  * be shown through the GPU overlay (enabled GPU effects, non-normal blend modes,
- * corner pin, text motion, a held frame rate) — anywhere, on any clip, at any time?
+ * corner pin, text motion, a held frame rate or a nested transition) — anywhere?
  *
  * This is an inventory helper only. Presentation routing must remain bounded to
  * the playhead so one effected clip cannot force the expensive renderer across
@@ -297,6 +402,7 @@ export function timelineHasContinuousOverlayContent(
     if (item.type === 'composition' && compositionById) {
       const subComp = compositionById[item.compositionId]
       if (subComp && subCompositionNeedsRenderedOverlayPath(subComp, compositionById)) return true
+      if (subCompositionHasTransitions(item.compositionId, compositionById)) return true
     }
     return false
   })
@@ -309,8 +415,8 @@ export function timelineHasContinuousOverlayContent(
  * Returns true when any of these conditions exist:
  * - GPU effects enabled on any item
  * - Non-normal blend modes
- * - An active compound clip whose sub-composition contains GPU effects,
- *   adjustment-layer GPU effects, or non-normal blend modes
+ * - An active compound clip whose sub-composition contains rendered-only content
+ * - A visual transition at the current frame inside a compound clip
  */
 export function shouldForceContinuousPreviewOverlay(
   items: TimelineItem[],
@@ -318,7 +424,7 @@ export function shouldForceContinuousPreviewOverlay(
   frame: number,
   previewEffectsByItemId?: ReadonlyMap<string, ItemEffect[]>,
   compositionById?: Record<string, SubComposition>,
-  options: { forceTransitionFrames?: boolean } = {},
+  options: ContinuousPreviewOverlayWindowOptions = {},
 ): boolean {
   return shouldForceContinuousPreviewOverlayInWindow(
     items,
@@ -399,6 +505,7 @@ export function shouldForceContinuousPreviewOverlayInWindow(
     if (item.type === 'composition' && compositionById) {
       const subComp = compositionById[item.compositionId]
       if (subComp && subCompositionNeedsRenderedOverlayPath(subComp, compositionById)) return true
+      return hasNestedTransitionInWindow(item, window, options.fps ?? 30, compositionById)
     }
     return false
   })
@@ -516,9 +623,9 @@ export function useGpuEffectsOverlay(getFps: () => number) {
             frameWindow,
             previewEffectsByItemId,
             compositionById,
-            { checkTransitions: false },
+            { checkTransitions: false, fps },
           ) ||
-          // Transition pre-rendering has its own runway and buffer ownership.
+          // Root transition pre-rendering has its own runway and buffer ownership.
           // Only route an actual transition frame here so effect lookahead does
           // not turn the pre-render runway itself into presented overlay frames.
           shouldForceContinuousPreviewOverlayFromIndex(
@@ -526,7 +633,7 @@ export function useGpuEffectsOverlay(getFps: () => number) {
             { startFrame: frame, endFrameExclusive: frame + 1 },
             previewEffectsByItemId,
             compositionById,
-            { forceTransitionFrames: isPreviewing || playback.isPlaying },
+            { forceTransitionFrames: isPreviewing || playback.isPlaying, fps },
           )
         return prev === next ? prev : next
       })

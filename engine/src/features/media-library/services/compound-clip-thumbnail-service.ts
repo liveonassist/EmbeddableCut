@@ -2,11 +2,8 @@ import { createLogger } from '@/shared/logging/logger'
 import {
   buildSubCompositionInput,
   buildSubCompositionPreviewSignature,
-  collectSubCompositionMediaIds,
   getSubCompositionThumbnailFrame,
   importCanvasRenderOrchestrator,
-  resolveMediaUrl,
-  resolveMediaUrls,
   useCompositionsStore,
   type SubComposition,
 } from '../deps/timeline-contract'
@@ -41,14 +38,12 @@ class CompoundClipThumbnailService {
       return pending.promise
     }
 
-    const promise = this.generateThumbnailBlobUrl(composition, compositionById, signature).finally(
-      () => {
-        const currentPending = this.pending.get(compositionId)
-        if (currentPending?.promise === promise) {
-          this.pending.delete(compositionId)
-        }
-      },
-    )
+    const promise = this.generateThumbnailBlobUrl(composition, signature).finally(() => {
+      const currentPending = this.pending.get(compositionId)
+      if (currentPending?.promise === promise) {
+        this.pending.delete(compositionId)
+      }
+    })
 
     this.pending.set(compositionId, { signature, promise })
     return promise
@@ -56,17 +51,11 @@ class CompoundClipThumbnailService {
 
   private async generateThumbnailBlobUrl(
     composition: SubComposition,
-    compositionById: Record<string, SubComposition | undefined>,
     signature: string,
   ): Promise<string | null> {
     const compositionId = composition.id
 
     try {
-      const mediaIds = collectSubCompositionMediaIds(compositionId, compositionById)
-      await Promise.all(mediaIds.map((mediaId) => resolveMediaUrl(mediaId)))
-
-      const compositionInput = buildSubCompositionInput(composition)
-      const resolvedTracks = await resolveMediaUrls(compositionInput.tracks, { useProxy: false })
       const thumbnailDimensions = getThumbnailDimensions(
         composition.width,
         composition.height,
@@ -75,10 +64,7 @@ class CompoundClipThumbnailService {
       const { renderSingleFrame } = await importCanvasRenderOrchestrator()
 
       const thumbnailBlob = await renderSingleFrame({
-        composition: {
-          ...compositionInput,
-          tracks: resolvedTracks,
-        },
+        composition: buildSubCompositionInput(composition),
         frame: getSubCompositionThumbnailFrame(composition.durationInFrames),
         width: thumbnailDimensions.width,
         height: thumbnailDimensions.height,

@@ -384,6 +384,65 @@ async function main() {
       `${cancellation.deliveredBytes} bytes`,
     )
 
+    const stalledStillUrl = server.mediaUrl('stalled-still.png')
+    // Abort as soon as the image is requested, leaving its response stalled.
+    await page.route(stalledStillUrl, () => page.evaluate(() => window.cancelStalledStill()))
+    const stalledStill = await page.evaluate(
+      async ({ input, src }) => {
+        const controller = new AbortController()
+        window.cancelStalledStill = () => controller.abort(new Error('cancelled by host'))
+        let delivered = false
+        let lastFrame = -1
+        let timeout
+        const cutFrame = 3
+        const render = window.embeddablecut.renderTimeline({
+          ...input,
+          items: [
+            { ...input.items[0], durationInFrames: cutFrame },
+            {
+              id: 'stalled-still',
+              trackId: input.tracks[0].id,
+              type: 'image',
+              label: 'Stalled still',
+              src,
+              from: cutFrame,
+              durationInFrames: 2,
+            },
+          ],
+          settings: { ...input.settings, composeOn: 'canvas' },
+          signal: controller.signal,
+          deliver: () => (delivered = true),
+          onProgress: (progress) => {
+            if (progress.phase === 'rendering') lastFrame = progress.currentFrame ?? -1
+          },
+        })
+        try {
+          const outcome = await Promise.race([
+            render.then(
+              () => 'resolved',
+              (error) => error?.name ?? String(error),
+            ),
+            new Promise((resolve) => {
+              timeout = setTimeout(() => resolve('timed out'), 10_000)
+            }),
+          ])
+          return { outcome, delivered, lastFrame, expectedLastFrame: cutFrame - 1 }
+        } finally {
+          clearTimeout(timeout)
+          delete window.cancelStalledStill
+        }
+      },
+      { input: TEXT_TIMELINE, src: stalledStillUrl },
+    )
+    await page.unroute(stalledStillUrl)
+    check(
+      'aborting while a still is loading rejects with AbortError before delivering an output',
+      stalledStill.outcome === 'AbortError' &&
+        !stalledStill.delivered &&
+        stalledStill.lastFrame === stalledStill.expectedLastFrame,
+      JSON.stringify(stalledStill),
+    )
+
     // --- Edit path ---
     console.log('\nEdit:')
     const edit = await page.evaluate((input) => window.embeddablecut.editProject(input), {

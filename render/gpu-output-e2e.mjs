@@ -88,27 +88,30 @@ const fade = (id, trackId, leftClipId, rightClipId) => ({
 })
 
 /** A compound clip of `children`, at half the frame's resolution. */
-function compound(children, effects = []) {
+function compound(
+  children,
+  { id = 'compound', trackId = 'c1', transitions = [], durationInFrames = CUT, effects = [] } = {},
+) {
   const composition = {
-    id: 'compound',
-    name: 'compound',
+    id,
+    name: id,
     editorKind: 'sequence',
     items: children,
-    tracks: [track('c1', 0)],
-    transitions: [],
+    tracks: [track(trackId, 0)],
+    transitions,
     keyframes: [],
     fps: FPS,
     width: WIDTH / 2,
     height: HEIGHT / 2,
-    durationInFrames: CUT,
+    durationInFrames,
   }
   const item = {
-    id: 'compound-item',
+    id: `${id}-item`,
     type: 'composition',
     trackId: 'v1',
     from: 0,
-    durationInFrames: CUT,
-    label: 'compound',
+    durationInFrames,
+    label: id,
     compositionId: composition.id,
     compositionWidth: composition.width,
     compositionHeight: composition.height,
@@ -138,6 +141,7 @@ function project({
 }
 
 const near = (actual, expected, tolerance) =>
+  actual.length === expected.length &&
   actual.every((value, channel) => Math.abs(value - expected[channel]) <= tolerance)
 
 /** A fade's midpoint: `from` and `to` mixed by one progress, whatever it is. */
@@ -158,7 +162,35 @@ function mixOf(from, to) {
 const compoundOfEffect = compound([
   image('inner', 'red', 'c1', 0, { effects: [gpuEffect('gpu-invert')] }),
 ])
-const effectOnCompound = compound([image('inner', 'red', 'c1', 0)], [gpuEffect('gpu-invert')])
+const effectOnCompound = compound([image('inner', 'red', 'c1', 0)], {
+  effects: [gpuEffect('gpu-invert')],
+})
+
+const compoundOfFade = compound(
+  [image('nested-left', 'red', 'c2', 0), image('nested-right', 'blue', 'c2', CUT)],
+  {
+    id: 'inner-compound',
+    trackId: 'c2',
+    transitions: [fade('nested-fade', 'c2', 'nested-left', 'nested-right')],
+    durationInFrames: CUT * 2,
+  },
+)
+const nestedOffset = 6
+const nestedFade = compound([{ ...compoundOfFade.item, trackId: 'c1', from: nestedOffset }], {
+  durationInFrames: CUT * 2 + nestedOffset,
+})
+const nestedFadeProject = project({
+  items: [nestedFade.item],
+  compositions: [nestedFade.composition, compoundOfFade.composition],
+})
+// Sample before, during and after the fade. The interior frames have progress
+// 5/19 and 14/19, with equal-power weights cos² and sin² of progress × π/2.
+const nestedFadeFrames = [
+  [nestedOffset + 10, [255, 0, 0]],
+  [nestedOffset + CUT - 5, [214, 0, 41]],
+  [nestedOffset + CUT + 4, [41, 0, 214]],
+  [nestedOffset + 50, [0, 0, 255]],
+]
 
 const CASES = [
   {
@@ -257,6 +289,26 @@ const CASES = [
     expect: [[MIDDLE, [0, 255, 255]]],
   },
   {
+    // Before the outer cut, the incoming compound is already mixing red and blue.
+    name: 'transition into a compound during its own transition',
+    project: project({
+      items: [
+        image('green-lead', 'green', 'v1', 0),
+        { ...compoundOfFade.item, from: CUT, sourceStart: CUT, durationInFrames: CUT },
+      ],
+      transitions: [fade('outer-fade', 'v1', 'green-lead', compoundOfFade.item.id)],
+      compositions: [compoundOfFade.composition],
+    }),
+    frame: CUT - 1,
+    expect: [[MIDDLE, [63, 138, 54]]],
+  },
+  ...nestedFadeFrames.map(([frame, expected]) => ({
+    name: `GPU transition inside nested compound clips at frame ${frame}`,
+    project: nestedFadeProject,
+    frame,
+    expect: [[MIDDLE, expected]],
+  })),
+  {
     // A blend mode composites the frame on the GPU, out through its own canvas.
     name: 'GPU blend compositing',
     project: project({
@@ -331,9 +383,9 @@ async function videoPixels(file, frame, points) {
   })
 }
 
-async function renderVideo(page, { project, media }) {
+async function renderVideo(page, { project, media, composeOn }) {
   const bytes = await page.evaluate(
-    async ({ project, media }) => {
+    async ({ project, media, composeOn }) => {
       let delivered = null
       await window.embeddablecut.renderProject({
         project,
@@ -346,12 +398,13 @@ async function renderVideo(page, { project, media }) {
           resolution: { width: project.metadata.width, height: project.metadata.height },
           fps: project.metadata.fps,
           videoBitrate: 8_000_000,
+          composeOn,
         },
         deliver: (blob) => (delivered = blob),
       })
       return Array.from(new Uint8Array(await delivered.arrayBuffer()))
     },
-    { project, media },
+    { project, media, composeOn },
   )
   return Buffer.from(bytes)
 }
@@ -419,6 +472,20 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
           )
         })
         check(`${name}: no fallback`, warnings.length === 0, warnings.join(', '))
+      }
+
+      const file = path.join(tempDir, `${label.replace(/\W+/g, '-')}-nested-${composeOn}.webm`)
+      fs.writeFileSync(
+        file,
+        await renderVideo(page, { project: nestedFadeProject, media, composeOn }),
+      )
+      for (const [frame, expected] of nestedFadeFrames) {
+        const [pixel] = await videoPixels(file, frame, [MIDDLE])
+        check(
+          `exported video: GPU transition inside nested compound clips at frame ${frame} (${composeOn})`,
+          near(pixel, expected, 16),
+          `got ${JSON.stringify(pixel)}, want ${JSON.stringify(expected)}`,
+        )
       }
     }
 

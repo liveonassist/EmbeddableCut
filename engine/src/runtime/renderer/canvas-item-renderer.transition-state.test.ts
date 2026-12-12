@@ -882,6 +882,7 @@ describe('renderTransitionToGpuTexture', () => {
       textMeasureCache: {} as ItemRenderContext['textMeasureCache'],
       renderMode: 'preview',
       renderItem: vi.fn(),
+      renderTransition: vi.fn(),
       videoExtractors: new Map([
         [leftClip.id, leftExtractor as unknown as VideoFrameSource],
         [rightClip.id, rightExtractor as unknown as VideoFrameSource],
@@ -1732,6 +1733,7 @@ describe('renderTransitionToGpuTexture', () => {
       } as unknown as ItemRenderContext['textMeasureCache'],
       renderMode: 'export',
       renderItem: vi.fn(),
+      renderTransition: vi.fn(),
       videoExtractors: new Map(),
       videoElements: new Map(),
       useMediabunny: new Set(),

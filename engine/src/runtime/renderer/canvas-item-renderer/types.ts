@@ -31,6 +31,7 @@ import type { ShapeRenderPipeline } from '@/infrastructure/gpu-shapes'
 import type { GlyphAtlasTextPipeline } from '@/infrastructure/gpu-text'
 import type { MaskCombinePipeline } from '@/infrastructure/gpu-masks'
 import type { AdjustmentLayerWithTrackOrder, EffectSourceMask } from '../canvas-effects'
+import type { ResolvedTransitionWindow } from '@/shared/timeline/transitions/transition-planner'
 import type { RenderTimelineSpan } from '../render-span'
 import type { calculateMediaCropLayout } from '@/shared/utils/media-crop'
 import type {
@@ -101,10 +102,11 @@ export type RenderItemDelegate = (
 export interface ItemRenderContext {
   fps: number
   canvasSettings: CanvasSettings
-  canvasPool: CanvasPool
+  canvasPool: Pick<CanvasPool, 'acquire' | 'release'>
   textMeasureCache: TextMeasurementCache
   renderMode: 'export' | 'preview'
   renderItem: RenderItemDelegate
+  renderTransition: typeof import('./transition').renderTransitionToCanvas
   scrubbingCache?: ScrubbingCache | null
   /** Skip the expensive full-resolution per-video ImageBitmap copy on isolated seeks. */
   captureDecodedVideoFrames?: boolean
@@ -268,6 +270,7 @@ export interface SubCompRenderData {
   sortedTracks: Array<{
     order: number
     visible: boolean
+    transitionWindows?: ResolvedTransitionWindow[]
     items: TimelineItem[]
   }>
   /** O(1) keyframe lookup by item ID */

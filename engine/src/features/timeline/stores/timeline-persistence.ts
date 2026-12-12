@@ -48,7 +48,6 @@ import {
   importCanvasRenderOrchestrator,
   convertTimelineToComposition,
 } from '@/features/timeline/deps/export-contract'
-import { resolveMediaUrls } from '@/features/timeline/deps/media-library-resolver'
 import { importMediaLibraryService } from '@/features/timeline/deps/media-library-service'
 import { validateProjectMediaReferences } from '@/features/timeline/utils/media-validation'
 import { useMediaLibraryStore } from '@/features/timeline/deps/media-library-store'
@@ -1015,11 +1014,10 @@ export async function saveTimeline(projectId: string): Promise<void> {
             keyframesState.keyframes,
             backgroundColor,
           )
-          const resolvedTracks = await resolveMediaUrls(composition.tracks)
-          const resolvedComposition = { ...composition, tracks: resolvedTracks }
           const { renderSingleFrame } = await importCanvasRenderOrchestrator()
           thumbnailBlob = await renderSingleFrame({
-            composition: resolvedComposition,
+            composition,
+            useProxyMedia: true,
             frame: currentFrame,
             width: thumbWidth,
             height: thumbHeight,

@@ -161,7 +161,7 @@ export function drawContainedMediaSource(
   canvas: CanvasSettings,
   crop?: VideoItem['crop'],
   sourceRect?: { x: number; y: number; width: number; height: number },
-  canvasPool?: CanvasPool,
+  canvasPool?: Pick<CanvasPool, 'acquire' | 'release'>,
   fitMode: MediaCropFitMode = 'contain',
 ): boolean {
   const drawLayout = calculateContainedMediaDrawLayout(

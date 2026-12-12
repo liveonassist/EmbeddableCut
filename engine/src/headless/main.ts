@@ -63,6 +63,7 @@ import {
   type SubComposition,
 } from '@/features/export/deps/timeline-compositions'
 import { seedMediaLibrary } from './seed-media'
+import { useMediaLibraryStore } from '@/features/media-library/stores/media-library-store'
 import { abortableStep, throwIfRenderAborted } from './render-abort'
 import { gpuFallbackFindings, type GpuEffectsPolicy } from './gpu-effects-policy'
 import {
@@ -579,7 +580,9 @@ async function assertGpuForComposition(
   policy?: GpuEffectsPolicy,
 ): Promise<HeadlessRenderWarning[]> {
   const needsGpuEffects = compositionUsesGpuEffects(composition, compositions)
-  const hasTransitions = (composition.transitions?.length ?? 0) > 0
+  const hasTransitions =
+    (composition.transitions?.length ?? 0) > 0 ||
+    compositions.some((comp) => comp.transitions?.length)
   if (!needsGpuEffects && !hasTransitions) return []
 
   const warnings = gpuFallbackFindings({
@@ -1060,7 +1063,9 @@ export async function renderFrame(input: HeadlessFrameInput): Promise<HeadlessFr
     ...sourceRangeWarnings(
       view.items,
       view.compositions,
-      buildMediaMetadataMap(input.media),
+      input.liveCompositions && !input.media
+        ? new Map(Object.entries(useMediaLibraryStore.getState().mediaById))
+        : buildMediaMetadataMap(input.media),
       view.fps,
     ),
     ...transitionWarnings(view.transitions, view.items, { gpuAvailable }),
@@ -1079,7 +1084,6 @@ export async function renderFrame(input: HeadlessFrameInput): Promise<HeadlessFr
   warnings.push(
     ...(await assertGpuForComposition(composition, view.compositions, input.gpuEffects)),
   )
-  composition.tracks = await resolveMediaUrls(composition.tracks, { useProxy: false })
 
   const outWidth = input.width ?? view.width
   const outHeight = input.height ?? view.height

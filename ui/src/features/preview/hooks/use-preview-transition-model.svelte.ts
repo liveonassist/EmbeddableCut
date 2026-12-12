@@ -111,6 +111,7 @@ export function usePreviewTransitionModel(params: () => UsePreviewTransitionMode
       frame,
       undefined,
       compositionById,
+      { fps },
     )
   }
 

@@ -41,7 +41,10 @@ function createCompositionItem(overrides: Partial<TimelineItem> = {}): TimelineI
   } as TimelineItem
 }
 
-function createSubComposition(items: TimelineItem[]): SubComposition {
+function createSubComposition(
+  items: TimelineItem[],
+  overrides: Partial<SubComposition> = {},
+): SubComposition {
   return {
     id: 'sub-1',
     name: 'Sub',
@@ -53,6 +56,7 @@ function createSubComposition(items: TimelineItem[]): SubComposition {
     transitions: [],
     keyframes: [],
     items,
+    ...overrides,
   }
 }
 
@@ -609,6 +613,66 @@ describe('bounded continuous overlay routing', () => {
         endFrameExclusive: 512,
       }),
     ).toBe(false)
+  })
+
+  it('routes a nested fade within the window mapped through both compound wrappers', () => {
+    const left = createVideoItem({ id: 'left', durationInFrames: 30 })
+    const right = createVideoItem({ id: 'right', from: 30, durationInFrames: 30 })
+    const inner = createSubComposition([left, right], {
+      id: 'inner',
+      fps: 48,
+      transitions: [
+        {
+          id: 'fade',
+          type: 'crossfade',
+          presentation: 'fade',
+          timing: 'linear',
+          leftClipId: left.id,
+          rightClipId: right.id,
+          trackId: left.trackId,
+          durationInFrames: 20,
+        },
+      ],
+    })
+    const outer = createSubComposition(
+      [
+        createCompositionItem({
+          id: 'inner-wrapper',
+          compositionId: inner.id,
+          from: 12,
+          trimStart: 7,
+          speed: 0.5,
+        }),
+      ],
+      { fps: 24 },
+    )
+    const items = [createCompositionItem({ from: 100, sourceStart: 4, sourceFps: 48, speed: 2 })]
+    const compositions = { [outer.id]: outer, [inner.id]: inner }
+    const fps = 60
+    const index = buildContinuousPreviewOverlayIndex(items, [], undefined, compositions)
+
+    // The leaf fade spans [20, 40), which maps back to root frames [113, 126).
+    const frames = [112, 113, 125, 126]
+    expect(
+      frames.map((frame) =>
+        shouldForceContinuousPreviewOverlay(items, 0, frame, undefined, compositions, { fps }),
+      ),
+    ).toEqual([false, true, true, false])
+    const query = (startFrame: number, endFrameExclusive: number) =>
+      shouldForceContinuousPreviewOverlayFromIndex(
+        index,
+        { startFrame, endFrameExclusive },
+        undefined,
+        compositions,
+        { checkTransitions: false, fps },
+      )
+    expect([query(108, 113), query(108, 114), query(125, 129), query(126, 129)]).toEqual([
+      false,
+      true,
+      true,
+      false,
+    ])
+    expect(timelineHasContinuousOverlayContent(items, compositions)).toBe(true)
   })
 })
 

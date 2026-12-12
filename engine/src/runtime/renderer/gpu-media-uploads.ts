@@ -19,12 +19,13 @@ export interface MediaTexture {
 /**
  * How a renderer that composes whole frames on the GPU gets media there.
  * Decoded frames go through `VideoFrameUploader`, skipping a 2D canvas. Still
- * images upload once and stay: an image's pixels don't change, and uploading
+ * images stay while drawn: an image's pixels don't change, and uploading
  * it on a device that reads back costs a canvas readback every frame.
  */
 export class GpuMediaUploads {
   private readonly video: VideoFrameUploader
   private readonly images = new Map<ImageBitmap | HTMLImageElement, GPUTexture>()
+  private readonly drawn = new Set<GPUTexture>()
 
   constructor(
     private readonly device: GPUDevice,
@@ -61,12 +62,23 @@ export class GpuMediaUploads {
       copyImageToTexture(this.device, image, { texture }, { width, height })
       this.images.set(image, texture)
     }
+    this.drawn.add(texture)
     return { texture, width, height, release: () => {} }
+  }
+
+  endFrame(): void {
+    for (const [image, texture] of this.images) {
+      if (this.drawn.has(texture)) continue
+      texture.destroy()
+      this.images.delete(image)
+    }
+    this.drawn.clear()
   }
 
   destroy(): void {
     this.video.destroy()
     for (const texture of this.images.values()) texture.destroy()
     this.images.clear()
+    this.drawn.clear()
   }
 }

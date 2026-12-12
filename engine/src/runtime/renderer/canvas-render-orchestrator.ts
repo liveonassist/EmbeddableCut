@@ -383,6 +383,7 @@ export interface ExportVideoFrameSink {
 type AudioRenderOptions = RenderEngineOptions
 
 interface SingleFrameOptions {
+  useProxyMedia?: boolean
   composition: CompositionInputProps
   frame: number
   width?: number
@@ -890,9 +891,11 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
   }
 
   try {
-    frameRenderer = await createCompositionRenderer(renderCompositionInput, renderCanvas, ctx)
+    frameRenderer = await createCompositionRenderer(renderCompositionInput, renderCanvas, ctx, {
+      signal,
+    })
     // Preload media
-    await frameRenderer.preload()
+    await frameRenderer.preload({ signal })
     videoRenderingStarted = true
     if (audioError) throw audioError
 
@@ -1029,6 +1032,7 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
     }
     if (audioTask) await Promise.allSettled([audioTask])
     await outputTarget.discard()
+    if (signal?.aborted) throw new DOMException('Render cancelled', 'AbortError')
     throw error
   }
 }
@@ -1077,7 +1081,10 @@ export async function renderSingleFrame(options: SingleFrameOptions): Promise<Bl
   renderCtx.imageSmoothingQuality = 'high'
 
   // Use the SAME renderer as export – single source of truth
-  const renderer = await createCompositionRenderer(composition, renderCanvas, renderCtx)
+  const renderer = await createCompositionRenderer(composition, renderCanvas, renderCtx, {
+    singleFrame: frame,
+    useProxyMedia: options.useProxyMedia,
+  })
   try {
     await renderer.preload()
     const gpuDevice = await renderer.startGpuFrames(composeOn)

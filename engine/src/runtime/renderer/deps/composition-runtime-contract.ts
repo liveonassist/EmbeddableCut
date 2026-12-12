@@ -16,11 +16,14 @@ export {
   applyPreviewPathVerticesToShape,
   type PreviewPathVerticesOverride,
 } from '@/runtime/composition-runtime/utils/preview-path-override'
+export { resolveTransitionFrameState } from '@/runtime/composition-runtime/utils/transition-scene'
 export { expandTextTransformToFitContent } from '@/runtime/composition-runtime/utils/text-layout'
 export {
   resolveCompositionRenderPlan,
   resolveLiveTransitionRenderPlan,
   collectFrameVideoCandidates,
+  collectTransitionClipItems,
+  resolveTransitionWindowsForItems,
   resolveFrameRenderScene,
   resolveTrackRenderState,
 } from '@/runtime/composition-runtime/utils/scene-assembly'

@@ -90,6 +90,7 @@ function createCompositionMaskRenderHarness(params: {
     textMeasureCache: {} as ItemRenderContext['textMeasureCache'],
     renderMode: 'export',
     renderItem,
+    renderTransition: vi.fn(),
     videoExtractors: new Map(),
     videoElements: new Map(),
     useMediabunny: new Set(),

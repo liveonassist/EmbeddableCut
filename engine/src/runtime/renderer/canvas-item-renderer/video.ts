@@ -139,7 +139,7 @@ function drawTier2VideoFrame(
   transform: ItemTransform,
   canvas: CanvasSettings,
   crop?: VideoItem['crop'],
-  canvasPool?: CanvasPool,
+  canvasPool?: Pick<CanvasPool, 'acquire' | 'release'>,
 ): boolean {
   try {
     const maybeVideoFrame = frame as VideoFrame & {

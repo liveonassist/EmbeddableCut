@@ -919,7 +919,6 @@ export class Editor {
     let image: Blob | null = null
     await renderFrame({
       project: document.project as unknown as Project,
-      media: await this.renderSources(document),
       frame: request.frame ?? (request.atSeconds === undefined ? this.frame : undefined),
       atSeconds: request.atSeconds,
       width: request.width,

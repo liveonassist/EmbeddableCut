@@ -66,6 +66,7 @@ import {
   createSubCompositionRenderContext,
   findSubCompOcclusionCutoffOrder,
   getActiveSubCompMasks,
+  hasActiveTrackTransition,
   type ActiveSubCompMask,
 } from './composition'
 import { resolveVideoParticipantSourceTime } from './video'
@@ -763,6 +764,9 @@ async function resolveGpuMediaParticipantSource(
   }
 
   if (participant.item.type === 'image') {
+    if (!rctx.imageElements.has(participant.item.id)) {
+      await rctx.ensureImageItemReady?.(participant.item)
+    }
     return resolveGpuImageParticipantSource(participant.item, rctx)
   }
 
@@ -1213,6 +1217,16 @@ async function renderGpuSubCompChildrenToTexture(
     effectiveRenderSpan,
   )
   if (localFrame < 0 || localFrame >= subData.durationInFrames) return null
+
+  // The direct child-layer path only draws individual items. Let the compound
+  // renderer blend both handles before the outer transition samples it.
+  if (
+    subData.sortedTracks.some(
+      (track) => track.visible && hasActiveTrackTransition(track, localFrame),
+    )
+  ) {
+    return null
+  }
 
   const activeMasks = getActiveSubCompMasks(
     subData,

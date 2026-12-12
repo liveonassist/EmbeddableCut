@@ -205,7 +205,12 @@ describe('comparison preview resource selection', () => {
 })
 
 describe('collectPriorityNestedVideoItemIds', () => {
-  it('initializes only video leaves visible at the mapped nested frame', () => {
+  it.each([
+    [5, ['visible-video']],
+    [9, ['visible-video', 'deferred-video']],
+    [11, ['visible-video', 'deferred-video']],
+    [12, ['deferred-video']],
+  ] as const)('initializes only the nested clips needed at frame %i', (frame, expected) => {
     const rootWrapper = {
       id: 'root-wrapper',
       type: 'composition',
@@ -265,7 +270,7 @@ describe('collectPriorityNestedVideoItemIds', () => {
             items: [rootWrapper],
           },
         ],
-        frame: 5,
+        frame,
         fps: 30,
         compositionById: {
           outer: {
@@ -324,12 +329,24 @@ describe('collectPriorityNestedVideoItemIds', () => {
                 items: [hiddenVideo],
               },
             ],
-            transitions: [],
+            // Root frames 9 and 11 map to 18 and 22, on opposite sides of the cut.
+            transitions: [
+              {
+                id: 'inner-fade',
+                trackId: 'inner-track',
+                type: 'crossfade',
+                presentation: 'fade',
+                timing: 'linear',
+                leftClipId: visibleVideo.id,
+                rightClipId: deferredVideo.id,
+                durationInFrames: 8,
+              },
+            ],
             keyframes: [],
           },
         },
       }),
-    ).toEqual(['visible-video'])
+    ).toEqual(expected)
   })
 
   it('collects exact-frame image and Lottie leaves without unrelated media', () => {

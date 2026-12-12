@@ -6,7 +6,10 @@ import type { CompositionItem, ShapeItem, TimelineItem } from '@/types/timeline'
 import type { ItemKeyframes } from '@/types/keyframe'
 import { doesMaskAffectTrack } from '@/shared/utils/mask-scope'
 import { hasMediaCrop } from '@/shared/utils/media-crop'
-import { applyPreviewPathVerticesToShape } from '@/runtime/renderer/deps/composition-runtime-contract'
+import {
+  applyPreviewPathVerticesToShape,
+  resolveTransitionFrameState,
+} from '@/runtime/renderer/deps/composition-runtime-contract'
 import { hasCornerPin } from '@/runtime/renderer/deps/composition-runtime-contract'
 import { getAnimatedCrop, getAnimatedTransform } from '../canvas-keyframes'
 import {
@@ -173,7 +176,15 @@ export async function renderCompositionItem(
         doesMaskAffectTrack(mask.trackOrder, track.order),
       )
 
+      const transitions = track.transitionWindows?.length
+        ? resolveTransitionFrameState({
+            transitionWindows: track.transitionWindows,
+            frame: localFrame,
+          })
+        : null
+
       for (const subItem of track.items) {
+        if (transitions?.transitionClipIds.has(subItem.id)) continue
         // Check if item is visible at this local frame
         if (localFrame < subItem.from || localFrame >= subItem.from + subItem.durationInFrames) {
           continue
@@ -281,6 +292,33 @@ export async function renderCompositionItem(
         }
         renderedSubItems++
       }
+
+      if (!transitions) continue
+      for (const transition of transitions.activeTransitions) {
+        const { canvas, ctx: transitionCtx } = subRctx.canvasPool.acquire()
+        try {
+          await subRctx.renderTransition(
+            transitionCtx,
+            transition,
+            localFrame,
+            subRctx,
+            track.order,
+            applicableMasks,
+          )
+          if (
+            applicableMasks.length &&
+            !hasCornerPin(transition.leftClip.cornerPin) &&
+            !hasCornerPin(transition.rightClip.cornerPin)
+          ) {
+            applyMasks(subContentCtx, canvas, applicableMasks, subMaskSettings)
+          } else {
+            subContentCtx.drawImage(canvas, 0, 0)
+          }
+        } finally {
+          subRctx.canvasPool.release(canvas)
+        }
+        renderedSubItems++
+      }
     }
 
     if (frame === 0) {
@@ -333,10 +371,32 @@ export function createSubCompositionRenderContext(
     ...rctx,
     fps: subData.fps,
     canvasSettings,
+    adjustmentLayers: subData.adjustmentLayers ?? [],
+    getCurrentItemSnapshot: undefined,
+    // Transition participants need cleared canvases at the compound's size.
+    canvasPool: {
+      acquire() {
+        const entry = acquireScratchCanvas(canvasSettings.width, canvasSettings.height)
+        if (!entry) throw new Error('Failed to acquire a composition canvas')
+        return entry
+      },
+      release: releaseScratchCanvas,
+    },
     keyframesMap: subData.keyframesMap,
     getCurrentKeyframes: (itemId) =>
       subData.keyframesMap.get(itemId) ?? rctx.getCurrentKeyframes?.(itemId),
   }
+}
+
+export function hasActiveTrackTransition(
+  track: SubCompRenderData['sortedTracks'][number],
+  frame: number,
+): boolean {
+  return (
+    track.transitionWindows?.some(
+      ({ startFrame, endFrame }) => frame >= startFrame && frame < endFrame,
+    ) ?? false
+  )
 }
 
 export function findSubCompOcclusionCutoffOrder(
@@ -349,6 +409,7 @@ export function findSubCompOcclusionCutoffOrder(
 ): number | null {
   for (const track of [...subData.sortedTracks].sort((a, b) => a.order - b.order)) {
     if (!track.visible) continue
+    if (hasActiveTrackTransition(track, localFrame)) continue
     if (activeMasks.some((mask) => doesMaskAffectTrack(mask.trackOrder, track.order))) {
       continue
     }

@@ -62,10 +62,6 @@ const exportMocks = vi.hoisted(() => {
   return mocks
 })
 
-const mediaResolverMocks = vi.hoisted(() => ({
-  resolveMediaUrls: vi.fn(),
-}))
-
 const mediaValidationMocks = vi.hoisted(() => ({
   validateProjectMediaReferences: vi.fn(),
 }))
@@ -98,7 +94,6 @@ vi.mock('./zoom-store', () => ({
 }))
 
 vi.mock('@/features/timeline/deps/export-contract', () => exportMocks)
-vi.mock('@/features/timeline/deps/media-library-resolver', () => mediaResolverMocks)
 vi.mock('@/features/timeline/utils/media-validation', () => mediaValidationMocks)
 vi.mock('@/features/timeline/deps/media-library-store', () => ({
   useMediaLibraryStore: {

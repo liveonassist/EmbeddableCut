@@ -236,6 +236,36 @@ describe('runPipelinedFrameLoop', () => {
     expect(events).not.toContain('capture-2')
   })
 
+  it('drains the in-flight encode when a stalled frame rejects on abort', async () => {
+    const controller = new AbortController()
+    const startedFrame = deferred()
+    const stalledFrame = deferred()
+    const encode = deferred()
+    const { events, samples, run } = createHarness(2, {
+      signal: controller.signal,
+      renderImpl: (frame) => {
+        if (frame === 0) return
+        startedFrame.resolve()
+        return stalledFrame.promise
+      },
+      encodeImpl: () => encode.promise,
+    })
+
+    const cancelled = expect(run()).rejects.toMatchObject({ name: 'AbortError' })
+    await startedFrame.promise
+    const reason = new Error('cancelled by host')
+    controller.abort(reason)
+    stalledFrame.reject(reason)
+    await tick()
+    expect(events).not.toContain('abort-cancel')
+
+    encode.reject(new Error('encoder failed during cancellation'))
+    await cancelled
+    expect(events).toContain('abort-cancel')
+    expect(events).not.toContain('capture-1')
+    expect(samples[0]?.closed).toBe(true)
+  })
+
   it('throws a pending error at the top of the next iteration', async () => {
     const pendingError = new Error('audio task failed')
     let raised: unknown

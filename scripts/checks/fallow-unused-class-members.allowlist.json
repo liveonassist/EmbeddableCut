@@ -5,6 +5,11 @@
       "reason": "Audited as a live typed-call surface after the unused-class-members cleanup pass.",
       "members": [
         {
+          "parentName": "CanvasPool",
+          "memberName": "acquire",
+          "kind": "class_method"
+        },
+        {
           "parentName": "TextMeasurementCache",
           "memberName": "measure",
           "kind": "class_method"
@@ -80,6 +85,11 @@
         {
           "parentName": "GpuMediaUploads",
           "memberName": "imageTexture",
+          "kind": "class_method"
+        },
+        {
+          "parentName": "GpuMediaUploads",
+          "memberName": "endFrame",
           "kind": "class_method"
         },
         {

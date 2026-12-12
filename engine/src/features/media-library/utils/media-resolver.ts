@@ -163,7 +163,7 @@ export function resolveProxyUrl(mediaId: string): string | null {
  */
 export async function resolveMediaUrls(
   tracks: TimelineTrack[],
-  options?: { useProxy?: boolean; signal?: AbortSignal },
+  options?: { useProxy?: boolean; signal?: AbortSignal; itemIds?: ReadonlySet<string> },
 ): Promise<TimelineTrack[]> {
   const useProxy = options?.useProxy ?? true
   const signal = options?.signal
@@ -176,6 +176,7 @@ export async function resolveMediaUrls(
 
   for (const track of resolvedTracks) {
     for (const item of track.items) {
+      if (options?.itemIds && !options.itemIds.has(item.id)) continue
       // Only resolve media items with mediaId
       if (
         item.mediaId &&

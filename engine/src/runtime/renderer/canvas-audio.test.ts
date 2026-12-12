@@ -4,7 +4,10 @@ import type { AudioItem, CompositionItem, TimelineTrack, VideoItem } from '@/typ
 import type { Transition } from '@/types/transition'
 import { useCompositionsStore } from '@/runtime/renderer/deps/timeline-compositions-contract'
 
-const { inputConstructor } = vi.hoisted(() => ({ inputConstructor: vi.fn() }))
+const { inputConstructor, inputDispose } = vi.hoisted(() => ({
+  inputConstructor: vi.fn(),
+  inputDispose: vi.fn(),
+}))
 
 vi.mock('mediabunny', () => {
   class UrlSource {
@@ -16,8 +19,8 @@ vi.mock('mediabunny', () => {
     private disposed = false
 
     constructor(params: { source: UrlSource }) {
-      inputConstructor()
       this.source = params.source
+      inputConstructor(this.source.url)
     }
 
     async getFormat() {
@@ -34,6 +37,7 @@ vi.mock('mediabunny', () => {
 
     dispose() {
       this.disposed = true
+      inputDispose(this.source.url)
     }
   }
 
@@ -659,13 +663,130 @@ describe('windowed audio processing', () => {
 
   it('reuses one media input across successive windows of the same source', async () => {
     inputConstructor.mockClear()
-    const composition = simpleComposition({ durationInFrames: 1_830 })
+    const composition = simpleComposition({ src: 'blob:audio-long', durationInFrames: 1_830 })
     composition.durationInFrames = 1_830
 
     const windows = []
     for await (const window of processAudioWindows(composition)) windows.push(window)
 
     expect(windows).toHaveLength(3)
+    expect(inputConstructor).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps overlapping sources open across a window edge while evicting idle inputs', async () => {
+    inputConstructor.mockClear()
+    inputDispose.mockClear()
+    const sustained = Array.from({ length: 9 }, (_, index) => `blob:long-${index}`)
+    const recurring = Array.from({ length: 9 }, (_, index) => `blob:recurring-${index}`)
+    const composition = simpleComposition()
+    composition.durationInFrames = 960
+    composition.tracks[0]!.items = [0, 930].flatMap((start) =>
+      recurring.map((src, index) =>
+        makeAudioItem({
+          id: `${start}-${index}`,
+          src,
+          from: start + index * 3,
+          durationInFrames: 3,
+        }),
+      ),
+    )
+    composition.tracks.push(
+      ...sustained.map((src, index) => {
+        const trackId = `sustained-${index}`
+        return makeTrack({
+          id: trackId,
+          order: index + 1,
+          kind: 'audio',
+          items: [makeAudioItem({ id: src, trackId, src, from: 870, durationInFrames: 60 })],
+        })
+      }),
+    )
+    const windows = processAudioWindows(composition)
+
+    try {
+      await windows.next()
+      expect(inputDispose.mock.calls).toEqual([[recurring[0]]])
+
+      const second = await windows.next()
+      expect(second.value?.samples[0]?.[100]).toBeCloseTo(0.9, 4)
+      expect(inputConstructor.mock.calls.filter(([src]) => sustained.includes(src))).toEqual(
+        sustained.map((src) => [src]),
+      )
+    } finally {
+      await windows.return(undefined)
+    }
+  })
+
+  it('releases finished inputs before yielding and closes recurring inputs on cancellation', async () => {
+    inputDispose.mockClear()
+    const composition = simpleComposition({ id: 'first', src: 'blob:recurring' })
+    composition.durationInFrames = 1_890
+    composition.tracks[0]!.items.push(
+      makeAudioItem({ id: 'finished', src: 'blob:finished', from: 90 }),
+      makeAudioItem({ id: 'last', src: 'blob:recurring', from: 1_800 }),
+    )
+    const controller = new AbortController()
+    const windows = processAudioWindows(composition, controller.signal)
+
+    try {
+      await windows.next()
+      expect(inputDispose.mock.calls).toEqual([['blob:finished']])
+
+      controller.abort()
+      await expect(windows.next()).rejects.toMatchObject({ name: 'AbortError' })
+      expect(inputDispose.mock.calls).toEqual([['blob:finished'], ['blob:recurring']])
+    } finally {
+      await windows.return(undefined)
+    }
+  })
+
+  it('evicts the least recently used input before opening another and reopens it when needed', async () => {
+    inputConstructor.mockClear()
+    inputDispose.mockClear()
+    const sources = Array.from({ length: 9 }, (_, index) => `blob:source-${index}`)
+    const firstWindow = [...sources.slice(0, 8), sources[0]!, sources[8]!]
+    const clips = (urls: string[], windowStart: number) =>
+      urls.map((src, index) =>
+        makeAudioItem({
+          id: `${windowStart}-${index}`,
+          src,
+          from: windowStart + index * 12,
+          durationInFrames: 6,
+        }),
+      )
+    const composition = simpleComposition()
+    composition.durationInFrames = 1_008
+    composition.tracks[0]!.items = [...clips(firstWindow, 0), ...clips(sources, 900)]
+    const windows = processAudioWindows(composition)
+
+    try {
+      await windows.next()
+      expect(inputDispose.mock.calls).toEqual([[sources[1]]])
+      expect(inputDispose.mock.invocationCallOrder[0]).toBeLessThan(
+        inputConstructor.mock.invocationCallOrder[8]!,
+      )
+
+      const second = await windows.next()
+      expect(inputConstructor.mock.calls).toEqual([...sources, sources[1]].map((src) => [src]))
+      for (let index = 0; index < sources.length; index++) {
+        expect(second.value?.samples[0]?.[index * 19_200 + 100]).toBeCloseTo(0.1, 4)
+      }
+    } finally {
+      await windows.return(undefined)
+    }
+  })
+
+  it('does not decode a finished EQ clip again in later windows', async () => {
+    inputConstructor.mockClear()
+    const composition = simpleComposition({ audioEqOutputGainDb: -6 })
+    composition.durationInFrames = 1_830
+
+    const levels = []
+    for await (const window of processAudioWindows(composition)) {
+      levels.push(window.samples[0]![24_000])
+    }
+
+    expect(levels).toEqual([expect.closeTo(0.05, 3), 0, 0])
     expect(inputConstructor).toHaveBeenCalledTimes(1)
   })
 

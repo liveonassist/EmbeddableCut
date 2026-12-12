@@ -29,10 +29,14 @@ const execFileAsync = promisify(execFile)
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const VIDEO_MEDIA_ID = 'generated-clip'
 const AUDIO_MEDIA_ID = 'generated-tone'
+const CROSSFADE_LEFT_MEDIA_ID = 'crossfade-left'
+const CROSSFADE_RIGHT_MEDIA_ID = 'crossfade-right'
+const LATER_MEDIA_ID = 'later-clip'
 
 const FPS = 30
 const DURATION_SECONDS = 1
 const DURATION_FRAMES = FPS * DURATION_SECONDS
+const CROSSFADE_CUT_FRAME = DURATION_FRAMES / 3
 const WIDTH = 320
 const HEIGHT = 180
 /** testsrc2 animates, so two sampled frames must differ. */
@@ -217,45 +221,57 @@ function projectInput(videoUrl, audioUrl, fps) {
 }
 
 /**
- * Two cuts of the clip with a crossfade between them, each leaving the other a
- * handle. A frame inside the transition draws both, through the GPU transition
- * pipeline or its Canvas2D fallback.
+ * Separate URLs for each cut make it possible to see which sources the frame
+ * render opens even though they all use the same fixture.
  */
-function crossfadeProject(videoUrl, audioUrl) {
-  const { project, media } = projectInput(videoUrl, audioUrl, FPS)
+function crossfadeProject(mediaUrl) {
+  const {
+    project,
+    media: [video],
+  } = projectInput('', '', FPS)
   const [clip] = project.timeline.items
-  const half = DURATION_FRAMES / 2
-  const cut = (id, from, sourceStart) => ({
+  const cut = (mediaId, from, sourceStart) => ({
     ...clip,
-    id,
+    id: mediaId,
+    mediaId,
     from,
-    durationInFrames: half,
+    durationInFrames: CROSSFADE_CUT_FRAME,
     sourceStart,
-    sourceEnd: sourceStart + half,
+    sourceEnd: sourceStart + CROSSFADE_CUT_FRAME,
   })
+  const items = [
+    cut(CROSSFADE_LEFT_MEDIA_ID, 0, 0),
+    cut(CROSSFADE_RIGHT_MEDIA_ID, CROSSFADE_CUT_FRAME, CROSSFADE_CUT_FRAME / 2),
+    cut(LATER_MEDIA_ID, CROSSFADE_CUT_FRAME * 2, 0),
+  ]
   return {
     project: {
       ...project,
       timeline: {
         ...project.timeline,
         tracks: project.timeline.tracks.slice(0, 1),
-        items: [cut('left', 0, 0), cut('right', half, half / 2)],
+        items,
         transitions: [
           {
             id: 'crossfade',
-            leftClipId: 'left',
-            rightClipId: 'right',
+            leftClipId: CROSSFADE_LEFT_MEDIA_ID,
+            rightClipId: CROSSFADE_RIGHT_MEDIA_ID,
             trackId: clip.trackId,
             type: 'crossfade',
             presentation: 'fade',
             timing: 'linear',
             alignment: 0.5,
-            durationInFrames: half / 2,
+            durationInFrames: CROSSFADE_CUT_FRAME / 2,
           },
         ],
       },
     },
-    media: media.filter((entry) => entry.mediaId === VIDEO_MEDIA_ID),
+    media: items.map(({ mediaId }) => ({
+      ...video,
+      mediaId,
+      url: mediaUrl(mediaId),
+      metadata: { ...video.metadata, id: mediaId },
+    })),
   }
 }
 
@@ -371,10 +387,17 @@ async function main() {
   const mediaFiles = {
     [VIDEO_MEDIA_ID]: clipPath,
     [AUDIO_MEDIA_ID]: tonePath,
+    [CROSSFADE_LEFT_MEDIA_ID]: clipPath,
+    [CROSSFADE_RIGHT_MEDIA_ID]: clipPath,
+    [LATER_MEDIA_ID]: clipPath,
   }
+  const requestedMedia = new Set()
   const server = await createHarnessServer({
     distDir,
-    resolveMedia: (mediaId) => mediaFiles[mediaId] ?? null,
+    resolveMedia: (mediaId) => {
+      requestedMedia.add(mediaId)
+      return mediaFiles[mediaId] ?? null
+    },
   })
   const browser = await chromium.launch({
     ...chromeLaunchTarget(),
@@ -481,18 +504,25 @@ async function main() {
     )
 
     // Headless Chrome has drawn every transition black, GPU or not.
+    requestedMedia.clear()
     const crossfadePath = path.join(tempDir, 'crossfade.png')
     const crossfadeDownload = page.waitForEvent('download', { timeout: 180_000 })
     crossfadeDownload.catch(() => {})
     const crossfade = await page.evaluate((input) => window.embeddablecut.renderFrame(input), {
-      ...crossfadeProject(server.mediaUrl(VIDEO_MEDIA_ID), server.mediaUrl(AUDIO_MEDIA_ID)),
-      frame: DURATION_FRAMES / 2,
+      ...crossfadeProject(server.mediaUrl),
+      // Before the cut, the incoming clip is available only through its handle.
+      frame: CROSSFADE_CUT_FRAME - 1,
     })
     await (await crossfadeDownload).saveAs(crossfadePath)
     assert.equal(
       crossfade.ok,
       true,
       `crossfade frame failed: ${JSON.stringify(crossfade.warnings)}`,
+    )
+    assert.deepEqual(
+      requestedMedia,
+      new Set([CROSSFADE_LEFT_MEDIA_ID, CROSSFADE_RIGHT_MEDIA_ID]),
+      'a frame inside the crossfade should open only its two sources',
     )
     const crossfadeContrast = frameContrast(
       await decodeFrame(crossfadePath, path.join(tempDir, 'crossfade.raw')),

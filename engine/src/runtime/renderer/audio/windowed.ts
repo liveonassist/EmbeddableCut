@@ -28,6 +28,7 @@ import { extractAudioSegments, supportsWindowedAudioSegment } from './planning'
 const log = createLogger('CanvasAudio/windowed')
 
 const STREAMING_AUDIO_CHUNK_SECONDS = 30
+const MAX_IDLE_AUDIO_DECODER_SESSIONS = 8
 
 type FramesToSamples = (frames: number | undefined) => number
 
@@ -158,7 +159,14 @@ interface AudioWindowIntersection {
 }
 
 interface WindowedAudioDecoderPool {
-  decode: (segment: AudioSegment, startTime: number, endTime: number) => Promise<DecodedAudio>
+  decode: (
+    segment: AudioSegment,
+    startTime: number,
+    endTime: number,
+    continues: boolean,
+  ) => Promise<DecodedAudio>
+  release: (src: string) => Promise<void>
+  endWindow: () => Promise<void>
   dispose: () => Promise<void>
 }
 
@@ -172,15 +180,48 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
     origin: number
   }
   const sessions = new Map<string, Promise<Session>>()
+  const idleSources = new Set<string>()
+  let activeSources = new Set<string>()
+  let nextWindowSources = new Set<string>()
 
-  const getSession = (segment: AudioSegment): Promise<Session> => {
-    const existing = sessions.get(segment.src)
-    if (existing) return existing
+  const release = async (src: string): Promise<void> => {
+    const session = sessions.get(src)
+    sessions.delete(src)
+    idleSources.delete(src)
+    const opened = await session?.catch(() => undefined)
+    opened?.input.dispose()
+  }
+
+  const trimIdleSources = async (limit: number): Promise<void> => {
+    for (const src of idleSources) {
+      if (idleSources.size <= limit) break
+      await release(src)
+    }
+  }
+
+  const getSession = async (src: string, continues: boolean): Promise<Session> => {
+    const existing = sessions.get(src)
+    if (continues) {
+      activeSources.add(src)
+      nextWindowSources.add(src)
+    }
+    idleSources.delete(src)
+    if (!activeSources.has(src)) {
+      if (idleSources.size === MAX_IDLE_AUDIO_DECODER_SESSIONS) {
+        await trimIdleSources(MAX_IDLE_AUDIO_DECODER_SESSIONS - 1)
+      }
+      idleSources.add(src)
+    }
+    if (existing) {
+      sessions.delete(src)
+      sessions.set(src, existing)
+      return existing
+    }
     const created = (async () => {
       const input = new mb.Input({
         formats: mb.ALL_FORMATS,
         formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
-        source: createMediabunnyInputSource(mb, segment.src, { read: { purpose: 'export' } }),
+        source: createMediabunnyInputSource(mb, src, { read: { purpose: 'export' } }),
       })
       try {
         const track = await input.getPrimaryAudioTrack()
@@ -197,14 +238,14 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
         throw error
       }
     })()
-    sessions.set(segment.src, created)
+    sessions.set(src, created)
     return created
   }
 
   return {
-    async decode(segment, startTime, endTime) {
+    async decode(segment, startTime, endTime, continues) {
       try {
-        const session = await getSession(segment)
+        const session = await getSession(segment.src, continues)
         return await decodeAudioRangeFromSink(
           session.sink,
           segment.itemId,
@@ -225,12 +266,20 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
         )
       }
     },
-    async dispose() {
-      const settledSessions = await Promise.allSettled(sessions.values())
-      for (const result of settledSessions) {
-        if (result.status === 'fulfilled') result.value.input.dispose()
+    release,
+    async endWindow() {
+      // Keep clips that cross a window edge out of the LRU so stacked clips do
+      // not evict one another before the next window can use them.
+      activeSources = nextWindowSources
+      nextWindowSources = new Set()
+      idleSources.clear()
+      for (const src of sessions.keys()) {
+        if (!activeSources.has(src)) idleSources.add(src)
       }
-      sessions.clear()
+      await trimIdleSources(MAX_IDLE_AUDIO_DECODER_SESSIONS)
+    },
+    async dispose() {
+      await Promise.all([...sessions.keys()].map(release))
     },
   }
 }
@@ -248,6 +297,28 @@ function resolveAudioWindowIntersection(
   const intersectionEnd = Math.min(chunkEnd, segmentStart + segmentLength)
   if (intersectionEnd <= intersectionStart) return null
   return { segmentStart, segmentLength, intersectionStart, intersectionEnd }
+}
+
+function collectLastWindowedDecoderUses(
+  segments: AudioSegment[],
+  totalSamples: number,
+  chunkSamples: number,
+  sampleRate: number,
+  fps: number,
+): Map<string, { segment: AudioSegment; chunkStart: number }> {
+  const lastUses = new Map<string, { segment: AudioSegment; chunkStart: number }>()
+  for (const segment of segments) {
+    if (!supportsWindowedAudioSegment(segment)) continue
+    const intersection = resolveAudioWindowIntersection(segment, 0, totalSamples, sampleRate, fps)
+    if (!intersection) continue
+
+    const chunkStart = Math.floor((intersection.intersectionEnd - 1) / chunkSamples) * chunkSamples
+    // Within the last window, release after the last segment in mix order.
+    if (chunkStart >= (lastUses.get(segment.src)?.chunkStart ?? -1)) {
+      lastUses.set(segment.src, { segment, chunkStart })
+    }
+  }
+  return lastUses
 }
 
 async function processAudioWindowChannels(
@@ -333,13 +404,23 @@ async function mixSegmentIntoAudioWindow(params: {
   mixed: Float32Array[]
   chunkStart: number
   chunkEnd: number
+  hasNextWindow: boolean
   sampleRate: number
   fps: number
   decoderPool: WindowedAudioDecoderPool
   duckingSources: readonly DuckingSource[]
 }): Promise<void> {
-  const { segment, mixed, chunkStart, chunkEnd, sampleRate, fps, decoderPool, duckingSources } =
-    params
+  const {
+    segment,
+    mixed,
+    chunkStart,
+    chunkEnd,
+    hasNextWindow,
+    sampleRate,
+    fps,
+    decoderPool,
+    duckingSources,
+  } = params
   const intersection = resolveAudioWindowIntersection(
     segment,
     chunkStart,
@@ -356,6 +437,7 @@ async function mixSegmentIntoAudioWindow(params: {
     segment,
     sourceStartTime,
     sourceStartTime + requestedFrames / sampleRate,
+    hasNextWindow && intersection.segmentStart + intersection.segmentLength > chunkEnd,
   )
   const processed = await processAudioWindowChannels(
     decoded,
@@ -406,7 +488,8 @@ async function mixWholeSegmentIntoAudioWindow(
   }
   if (!whole) return
   const segmentEnd = whole.startSample + (whole.samples[0]?.length ?? 0)
-  if (segmentEnd <= chunkEnd) wholeSegments.delete(segment)
+  // A missing entry means “not decoded yet” when the next window visits this clip.
+  if (segmentEnd <= chunkEnd) wholeSegments.set(segment, null)
   const from = Math.max(chunkStart, whole.startSample)
   const to = Math.min(chunkEnd, segmentEnd)
   for (let channel = 0; channel < mixed.length; channel++) {
@@ -466,6 +549,13 @@ export async function* processAudioWindows(
   }
   const wholeSegments = new Map<AudioSegment, WholeSegment | null>()
 
+  const lastDecoderUses = collectLastWindowedDecoderUses(
+    segments,
+    totalSamples,
+    chunkSamples,
+    sampleRate,
+    fps,
+  )
   const decoderPool = await createWindowedAudioDecoderPool()
   try {
     for (let chunkStart = 0; chunkStart < totalSamples; chunkStart += chunkSamples) {
@@ -489,13 +579,19 @@ export async function* processAudioWindows(
           mixed,
           chunkStart,
           chunkEnd,
+          hasNextWindow: chunkEnd < totalSamples,
           sampleRate,
           fps,
           decoderPool,
           duckingSources,
         })
+        const lastUse = lastDecoderUses.get(segment.src)
+        if (lastUse?.segment === segment && lastUse.chunkStart === chunkStart) {
+          await decoderPool.release(segment.src)
+        }
       }
 
+      await decoderPool.endWindow()
       softClipAudioMix(mixed)
       applyAudioWindowMasterGain(mixed, masterGain)
 

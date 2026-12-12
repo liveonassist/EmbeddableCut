@@ -64,30 +64,29 @@ export async function runPipelinedFrameLoop<S extends CloseableSample>(
   } = deps
 
   let pendingEncode: Promise<void> | null = null
+  const cancel = async () => {
+    // Leave the encoder idle before cancelling the output. Cancellation wins
+    // over any error from the last encode.
+    await pendingEncode?.catch(() => {})
+    await onAbort()
+    throw new DOMException('Render cancelled', 'AbortError')
+  }
 
   for (let frame = 0; frame < totalFrames; frame++) {
     const pendingError = getPendingError?.()
     if (pendingError) throw pendingError
 
-    // Check for abort — drain any in-flight encode first so the encoder
-    // is idle before we cancel the output. Discard encoder errors since
-    // we are aborting anyway and must always surface AbortError.
-    if (signal?.aborted) {
-      if (pendingEncode) {
-        try {
-          await pendingEncode
-        } catch {
-          /* discarded — aborting */
-        }
-      }
-      await onAbort()
-      throw new DOMException('Render cancelled', 'AbortError')
-    }
+    if (signal?.aborted) await cancel()
 
     // Render frame first — this overlaps with the previous frame's encode
     // that is still in flight. The previous sample already copied its
     // pixels, so writing to the capture surface here cannot corrupt it.
-    await renderFrame(frame)
+    try {
+      await renderFrame(frame)
+    } catch (error) {
+      if (signal?.aborted) await cancel()
+      throw error
+    }
 
     // Now wait for the previous encode to finish before capturing a new
     // sample. This ensures at most one encode is in flight and that frames
@@ -111,6 +110,8 @@ export async function runPipelinedFrameLoop<S extends CloseableSample>(
         sample.close()
       }
     })()
+    // The next frame can wait on media while this encode rejects.
+    void pendingEncode.catch(() => {})
 
     onFrameProgress(frame)
   }

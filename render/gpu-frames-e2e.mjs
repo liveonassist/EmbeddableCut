@@ -48,6 +48,7 @@ const PALETTE = [
 
 const geqChannel = (channel) =>
   PALETTE.map((color, index) => `eq(mod(N\\,8)\\,${index})*${color[channel]}`).join('+')
+const RGB_STEPS = `format=gbrp,geq=r='${geqChannel(0)}':g='${geqChannel(1)}':b='${geqChannel(2)}'`
 
 /**
  * Generated colors converted and tagged as BT.709: untagged, ffmpeg would
@@ -180,7 +181,7 @@ const SOURCES = {
       '-i',
       `color=black:size=${WIDTH}x${HEIGHT}:rate=${FPS}`,
       '-vf',
-      `format=gbrp,geq=r='${geqChannel(0)}':g='${geqChannel(1)}':b='${geqChannel(2)}',${TO_BT709}`,
+      `${RGB_STEPS},${TO_BT709}`,
       '-c:v',
       'libx264',
       '-pix_fmt',
@@ -231,6 +232,26 @@ async function writeSources(dir) {
     logo,
   ])
   files.logo = logo
+  await execFileAsync('ffmpeg', [
+    '-v',
+    'error',
+    '-y',
+    '-f',
+    'lavfi',
+    '-i',
+    `color=black:size=96x64:rate=${FPS}`,
+    '-vf',
+    RGB_STEPS,
+    '-frames:v',
+    String(PALETTE.length),
+    '-start_number',
+    '0',
+    path.join(dir, 'slide-%d.png'),
+  ])
+  for (const index of PALETTE.keys()) {
+    const name = `slide-${index}`
+    files[name] = path.join(dir, `${name}.png`)
+  }
   return files
 }
 
@@ -624,6 +645,86 @@ function check(name, condition, detail) {
   }
 }
 
+async function checkImageTextures(page, media, file) {
+  const slides = [0, ...PALETTE.keys(), 0]
+  const framesPerSlide = 4
+  const duration = slides.length * framesPerSlide
+  const slideshow = project({
+    items: slides.map((source, index) => ({
+      id: `slide-${index}`,
+      label: `slide-${index}`,
+      mediaId: `slide-${source}`,
+      type: 'image',
+      src: '',
+      trackId: 'v1',
+      from: index * framesPerSlide,
+      durationInFrames: framesPerSlide,
+      sourceWidth: 96,
+      sourceHeight: 64,
+    })),
+  })
+
+  const counter = await page.evaluateHandle(() => {
+    const { createTexture } = GPUDevice.prototype
+    const { destroy } = GPUTexture.prototype
+    const textures = new WeakSet()
+    let created = 0
+    let live = 0
+    let peak = 0
+    GPUDevice.prototype.createTexture = function (descriptor) {
+      const texture = createTexture.call(this, descriptor)
+      if (descriptor.label === 'gpu-media-image') {
+        textures.add(texture)
+        created++
+        peak = Math.max(peak, ++live)
+      }
+      return texture
+    }
+    GPUTexture.prototype.destroy = function () {
+      destroy.call(this)
+      if (textures.delete(this)) live--
+    }
+    return () => {
+      GPUDevice.prototype.createTexture = createTexture
+      GPUTexture.prototype.destroy = destroy
+      return { created, live, peak }
+    }
+  })
+  let stats
+  try {
+    fs.writeFileSync(
+      file,
+      await renderVideo(page, {
+        project: { ...slideshow, duration },
+        media,
+        composeOn: 'gpu',
+        width: WIDTH,
+        height: HEIGHT,
+      }),
+    )
+  } finally {
+    stats = await counter.evaluate((stop) => stop())
+    await counter.dispose()
+  }
+  check(
+    'a slideshow releases GPU image textures as its items end',
+    stats.created === PALETTE.length + 1 && stats.peak <= 2 && stats.live === 0,
+    `${stats.created} created, ${stats.peak} live at peak, ${stats.live} live after export`,
+  )
+
+  const frames = await decodeFrames(file, WIDTH, HEIGHT)
+  const center = ((HEIGHT / 2) * WIDTH + WIDTH / 2) * 3
+  const wrong = frames.findIndex((frame, index) => {
+    const color = PALETTE[slides[Math.floor(index / framesPerSlide)]]
+    return !color || !near([...frame.subarray(center, center + 3)], color, 24)
+  })
+  check(
+    'each slideshow frame shows its image, including the repeated source',
+    frames.length === duration && wrong === -1,
+    `${frames.length} frames${wrong === -1 ? '' : `, first wrong at ${wrong}`}`,
+  )
+}
+
 async function runAdapter(label, extraArgs, server, media, tempDir) {
   console.log(`\n${label}:`)
   const browser = await chromium.launch({
@@ -801,6 +902,12 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
         near(at(15, 260), [0, 255, 0], 40) &&
         !near(at(5, 260), [0, 255, 0], 60),
       JSON.stringify({ 5: [at(5, 60), at(5, 260)], 15: [at(15, 60), at(15, 260)] }),
+    )
+
+    await checkImageTextures(
+      page,
+      media,
+      path.join(tempDir, `${label.replace(/\W+/g, '-')}-slideshow.mp4`),
     )
 
     // A shape moving by keyframes is drawn anew each frame, never cached.
