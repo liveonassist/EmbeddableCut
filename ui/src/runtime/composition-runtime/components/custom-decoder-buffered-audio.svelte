@@ -130,7 +130,6 @@
   const lastStartRateRef = { current: untrack(() => mediaPlaybackRate) }
   const lastBufferStartTimeRef = { current: 0 }
   const needsInitialSyncRef = { current: true }
-  const pendingExtensionKeyRef: { current: string | null } = { current: null }
   const latestSliceRequestIdRef = { current: 0 }
   const activeSliceRequestRef: { current: PendingSliceRequest | null } = { current: null }
   const pausedSeekPrefetchTimerRef: { current: ReturnType<typeof setTimeout> | null } = {
@@ -167,7 +166,7 @@
   }
 
   const acceptPartialSlice = (requestId: number, slice: PlaybackAudioSlice): boolean => {
-    if (requestId !== latestSliceRequestIdRef.current) {
+    if (requestId !== activeSliceRequestRef.current?.requestId) {
       return false
     }
 
@@ -280,10 +279,7 @@
   $effect(() => {
     void [frame, fps, mediaId, playbackRate, playing, sourceFps, src, trimBefore]
     const currentSlice = audioSlice
-    if (!currentSlice || currentSlice.isComplete || !playing) {
-      pendingExtensionKeyRef.current = null
-      return
-    }
+    if (!currentSlice || currentSlice.isComplete || !playing) return
 
     const effectiveSourceFps = sourceFps ?? fps
     const targetTime = getAudioTargetTimeSeconds(
@@ -318,26 +314,18 @@
       return
     }
 
-    const requestKey = `${mediaId}:${src}:${playbackRate}:${targetTime.toFixed(3)}`
-    if (pendingExtensionKeyRef.current === requestKey) {
-      return
-    }
-    pendingExtensionKeyRef.current = requestKey
-
-    let cancelled = false
+    // A decode can span several video frames. Only a superseding request or
+    // teardown invalidates it, not the next run of this frame effect.
     const extensionSliceRequest = requestPartialSlice(
       Math.max(0, targetTime),
       PARTIAL_BUFFER_EXTENSION_READY_SECONDS,
     )
     extensionSliceRequest.promise
       .then((nextSlice) => {
-        if (cancelled) {
-          return
-        }
         acceptPartialSlice(extensionSliceRequest.requestId, nextSlice)
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (activeSliceRequestRef.current?.requestId === extensionSliceRequest.requestId) {
           log.warn('Failed to extend buffered custom decoder audio slice', {
             mediaId,
             targetTime,
@@ -349,17 +337,7 @@
         if (activeSliceRequestRef.current?.requestId === extensionSliceRequest.requestId) {
           activeSliceRequestRef.current = null
         }
-        if (!cancelled && pendingExtensionKeyRef.current === requestKey) {
-          pendingExtensionKeyRef.current = null
-        }
       })
-
-    return () => {
-      cancelled = true
-      if (pendingExtensionKeyRef.current === requestKey) {
-        pendingExtensionKeyRef.current = null
-      }
-    }
   })
 
   $effect(() => {
@@ -661,6 +639,23 @@
     }
   }
 
+  const sourceEnded = (source: AudioBufferSourceNode) => {
+    source.disconnect()
+    const queued = queuedSourceRef.current
+    if (queued?.node === source) queuedSourceRef.current = null
+    if (sourceRef.current !== source) return
+    if (queued?.predecessor !== source) {
+      sourceRef.current = null
+      return
+    }
+    queuedSourceRef.current = null
+    sourceRef.current = queued.node
+    lastSyncContextTimeRef.current = queued.startAtContextTime
+    lastStartOffsetRef.current = queued.startOffset
+    lastStartRateRef.current = queued.playbackRate
+    lastBufferStartTimeRef.current = queued.bufferStartTime
+  }
+
   const scheduleQueuedSource = (
     ctx: AudioContext,
     graph: PreviewClipAudioGraph,
@@ -688,10 +683,6 @@
     const sourceRate = Math.max(0.0001, lastStartRateRef.current)
     const startAtContextTime =
       lastSyncContextTimeRef.current + (handoffTime - currentSourceTimeAtStart) / sourceRate
-    if (!Number.isFinite(startAtContextTime) || startAtContextTime <= ctx.currentTime + 0.02) {
-      return false
-    }
-
     const queuedSource = queuedSourceRef.current
     if (
       queuedSource &&
@@ -703,6 +694,9 @@
       return true
     }
 
+    if (!Number.isFinite(startAtContextTime) || startAtContextTime <= ctx.currentTime + 0.02) {
+      return false
+    }
     clearQueuedSource()
 
     const nextSource = ctx.createBufferSource()
@@ -721,15 +715,7 @@
     }
     queuedSourceRef.current = scheduledSource
 
-    nextSource.onended = () => {
-      nextSource.disconnect()
-      if (queuedSourceRef.current?.node === nextSource) {
-        queuedSourceRef.current = null
-      }
-      if (sourceRef.current === nextSource) {
-        sourceRef.current = null
-      }
-    }
+    nextSource.onended = () => sourceEnded(nextSource)
 
     try {
       nextSource.start(
@@ -867,23 +853,7 @@
             source.buffer = audioBuffer
             source.playbackRate.value = startRate
             source.connect(liveGraph.sourceInputNode)
-            source.onended = () => {
-              source.disconnect()
-              const queuedSource = queuedSourceRef.current
-              if (queuedSource?.predecessor === source) {
-                queuedSourceRef.current = null
-                sourceRef.current = queuedSource.node
-                lastSyncContextTimeRef.current = queuedSource.startAtContextTime
-                lastStartOffsetRef.current = queuedSource.startOffset
-                lastStartRateRef.current = queuedSource.playbackRate
-                lastBufferStartTimeRef.current = queuedSource.bufferStartTime
-                return
-              }
-
-              if (sourceRef.current === source) {
-                sourceRef.current = null
-              }
-            }
+            source.onended = () => sourceEnded(source)
 
             const clampedOffset = Math.max(
               0,

@@ -22,6 +22,7 @@ const playbackStateMocks = vi.hoisted(() =>
 const audioContextStateMocks = vi.hoisted(() => ({
   createdSources: [] as Array<{
     startCalls: Array<{ when?: number; offset?: number }>
+    onended: (() => void) | null
   }>,
 }))
 
@@ -189,6 +190,10 @@ describe('CustomDecoderBufferedAudio queued handoff', () => {
       expect(audioContextStateMocks.createdSources).toHaveLength(1)
     })
 
+    // Decoding takes longer than one video frame, but the request still covers playback.
+    await act(() => {
+      playbackStateMocks.current = { ...playbackStateMocks.current, frame: 93 }
+    })
     await act(async () => {
       pendingExtension.resolve({
         buffer: makeAudioBuffer(3.5),
@@ -207,5 +212,23 @@ describe('CustomDecoderBufferedAudio queued handoff', () => {
     expect(audioContextStateMocks.createdSources[0]?.startCalls[0]?.offset).toBeCloseTo(3, 5)
     expect(audioContextStateMocks.createdSources[1]?.startCalls[0]?.when).toBeCloseTo(1, 5)
     expect(audioContextStateMocks.createdSources[1]?.startCalls[0]?.offset).toBeCloseTo(1.25, 5)
+
+    // The queued node must hand off to its successor just as the first node did.
+    audioContextStateMocks.createdSources[0]?.onended?.()
+    audioDecodeMocks.getOrDecodeAudioSliceForPlayback.mockResolvedValueOnce({
+      buffer: makeAudioBuffer(3.5),
+      startTime: 4.75,
+      isComplete: false,
+    })
+    await act(() => {
+      playbackStateMocks.current = { ...playbackStateMocks.current, frame: 150 }
+    })
+    await waitFor(() => expect(audioContextStateMocks.createdSources).toHaveLength(3))
+    expect(audioContextStateMocks.createdSources[2]?.startCalls[0]?.when).toBeCloseTo(3.25, 5)
+    audioContextStateMocks.createdSources[1]?.onended?.()
+    await act(() => {
+      playbackStateMocks.current = { ...playbackStateMocks.current, frame: 190 }
+    })
+    expect(audioContextStateMocks.createdSources).toHaveLength(3)
   })
 })

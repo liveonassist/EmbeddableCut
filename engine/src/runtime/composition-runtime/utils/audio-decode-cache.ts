@@ -269,6 +269,10 @@ export async function startPreviewAudioConform(
   mediaId: string,
   src: PreviewAudioSource,
 ): Promise<void> {
+  // A drop or visible waveform must not turn a playback window into a full
+  // download and WAV build. Whole-file jobs like transcription pass a Blob.
+  if (typeof src === 'string' && !src.startsWith('blob:')) return
+
   // Bail before the decode/AudioBuffer rebuild when the conform asset already
   // exists. Otherwise every time the clip scrolls back into view we pay the
   // full `loadFromBins` Int16→Float32 reconstruction (~hundreds of ms, on the

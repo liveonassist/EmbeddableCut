@@ -460,6 +460,23 @@ describe('audio-decode-cache targeted slice reuse', () => {
     expect(mediabunnyMocks.__stats.sinkConstructed).toBe(0)
   })
 
+  it('keeps remote AC-3 playback windowed when background conform follows warmup', async () => {
+    const url = 'https://media.example/game.mp4'
+    mediaDbMocks.getMedia.mockResolvedValue({ mimeType: 'video/mp4', audioCodec: 'ac-3' })
+    ac3Mocks.isAc3AudioCodec.mockReturnValue(true)
+    mediabunnyMocks.__setPendingSamples([makeSample(22050, 22050, 25)])
+
+    const request = { targetTimeSeconds: 25, minReadySeconds: 1, preRollSeconds: 0 }
+    const warm = await getOrDecodeAudioSliceForPlayback('game', url, request)
+    await startPreviewAudioConform('game', url)
+    const playback = await getOrDecodeAudioSliceForPlayback('game', url, request)
+
+    expect(playback.buffer).toBe(warm.buffer)
+    expect(playback.startTime).toBe(25)
+    expect(mediabunnyMocks.__stats.sequentialSamplesCalls).toBe(0)
+    expect(decodedPreviewAudioMocks.saveDecodedPreviewAudio).not.toHaveBeenCalled()
+  })
+
   it('accepts Blob sources for background conform', async () => {
     mediabunnyMocks.__setPendingSamples([makeSample(4)])
 
