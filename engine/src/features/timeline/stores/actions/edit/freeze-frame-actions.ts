@@ -1,5 +1,10 @@
 import type { ImageItem } from '@/types/timeline'
 import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
+import {
+  createMediabunnyInputSource,
+  MEDIA_INPUT_FORMAT_OPTIONS,
+} from '@/infrastructure/browser/mediabunny-input-source'
+import { resolveMediaUrl } from '@/features/timeline/deps/media-library-resolver'
 import { useItemsStore } from '../../items-store'
 import { useTransitionsStore } from '../../transitions-store'
 import { useTimelineSettingsStore } from '../../timeline-settings-store'
@@ -10,6 +15,27 @@ import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
 import { execute, applyTransitionRepairs, getLogger } from '../shared'
 import { timelineToSourceFrames } from '../../../utils/source-calculations'
 import { isInTransitionOverlap } from './shared'
+
+async function readFreezeFrame(mediaId: string, timestampSeconds: number) {
+  const src = await resolveMediaUrl(mediaId)
+  if (!src) return null
+
+  const mb = await import('mediabunny')
+  const input = new mb.Input({
+    source: createMediabunnyInputSource(mb, src, { read: { purpose: 'export' } }),
+    formats: mb.ALL_FORMATS,
+    formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
+  })
+  try {
+    const track = await input.getPrimaryVideoTrack()
+    if (!track) return null
+    const sink = new mb.CanvasSink(track)
+    const frame = await sink.getCanvas(timestampSeconds + (await getMediaTimeOrigin(input)))
+    return frame?.canvas ?? null
+  } finally {
+    input.dispose()
+  }
+}
 
 /**
  * Insert a freeze frame at the playhead position.
@@ -56,47 +82,13 @@ export async function insertFreezeFrame(itemId: string, playheadFrame: number): 
   const timestampSeconds = sourceFrame / mediaFps
 
   try {
-    const { mediaLibraryService } = await importMediaLibraryService()
-
-    // Step 1: Get the media file blob
-    const blob = await mediaLibraryService.getMediaFile(media.id)
-    if (!blob) {
-      getLogger().error('[insertFreezeFrame] Could not access media file')
-      return false
-    }
-
-    // Step 2: Extract frame using mediabunny at native resolution
-    const { Input, BlobSource, CanvasSink, ALL_FORMATS } = await import('mediabunny')
-    const input = new Input({
-      source: new BlobSource(blob as File),
-      formats: ALL_FORMATS,
-    })
-
-    const videoTrack = await input.getPrimaryVideoTrack()
-    if (!videoTrack) {
-      input.dispose()
-      getLogger().error('[insertFreezeFrame] No video track found')
-      return false
-    }
-
-    const frameWidth = videoTrack.displayWidth
-    const frameHeight = videoTrack.displayHeight
-
-    const sink = new CanvasSink(videoTrack, {
-      width: frameWidth,
-      height: frameHeight,
-      fit: 'fill',
-    })
-
-    const wrapped = await sink.getCanvas(timestampSeconds + (await getMediaTimeOrigin(input)))
-    if (!wrapped) {
-      ;(sink as unknown as { dispose?: () => void }).dispose?.()
-      input.dispose()
+    const canvas = await readFreezeFrame(media.id, timestampSeconds)
+    if (!canvas) {
       getLogger().error('[insertFreezeFrame] Failed to extract frame')
       return false
     }
 
-    const canvas = wrapped.canvas as OffscreenCanvas | HTMLCanvasElement
+    const { width: frameWidth, height: frameHeight } = canvas
     let frameBlob: Blob
     if ('convertToBlob' in canvas) {
       frameBlob = await canvas.convertToBlob({ type: 'image/png' })
@@ -109,11 +101,7 @@ export async function insertFreezeFrame(itemId: string, playheadFrame: number): 
       })
     }
 
-    // Clean up mediabunny resources
-    ;(sink as unknown as { dispose?: () => void }).dispose?.()
-    input.dispose()
-
-    // Step 3: Persist the frame as a media item. Delegates to the shared
+    // Persist the frame as a media item. Delegates to the shared
     // import path (mediaLibraryService -> persistGeneratedMediaAsset) which
     // handles OPFS write, thumbnail generation, metadata persist, project
     // association, and workspace mirroring — plus rollback of all of those
@@ -132,6 +120,7 @@ export async function insertFreezeFrame(itemId: string, playheadFrame: number): 
       lastModified: Date.now(),
     })
 
+    const { mediaLibraryService } = await importMediaLibraryService()
     const mediaMetadata = await mediaLibraryService.importGeneratedImage(
       frameFile,
       currentProjectId,
@@ -145,7 +134,7 @@ export async function insertFreezeFrame(itemId: string, playheadFrame: number): 
     const frameMediaId = mediaMetadata.id
     const frameBlobUrl = blobUrlManager.acquire(frameMediaId, frameBlob)
 
-    // Step 4: Perform timeline mutations atomically (split + insert + shift).
+    // Perform timeline mutations atomically (split + insert + shift).
     // Prepend the media item to the store only after execute() succeeds so a
     // failed _splitItem (e.g. the source clip was removed between validation
     // and execute) doesn't leave an orphaned entry in the media library UI.
