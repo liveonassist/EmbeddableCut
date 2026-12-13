@@ -10,6 +10,7 @@ import { Zip, ZipDeflate } from 'fflate'
 import type { AnimationPreset } from '@/infrastructure/storage/workspace-fs/animation-presets'
 import { sanitizeAnimationPresets } from '@/infrastructure/storage/workspace-fs/animation-presets'
 import type { Project } from '@/types/project'
+import { CURRENT_SCHEMA_VERSION } from '@/shared/projects/migrations/types'
 import { BUNDLE_VERSION } from '../types/bundle'
 import { computeBundleManifestChecksum } from './pure-utils'
 
@@ -69,6 +70,7 @@ function makeProject(): Project {
     createdAt: 1,
     updatedAt: 2,
     duration: 0,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
     metadata: { width: 1920, height: 1080, fps: 30 },
   } as Project
 }
@@ -197,6 +199,17 @@ describe('bundle animation presets round-trip', () => {
 
     // No sidecar written on export → nothing restored on import.
     expect(storageMocks.saveAnimationPresets).not.toHaveBeenCalled()
+  })
+
+  it('keeps the project schemaVersion, since an unversioned project is refused on open', async () => {
+    storageMocks.readAnimationPresets.mockResolvedValue([])
+
+    const file = await exportToFile()
+    await importProjectBundle(file, destinationDirectory)
+
+    expect(storageMocks.createProject).toHaveBeenCalledWith(
+      expect.objectContaining({ schemaVersion: CURRENT_SCHEMA_VERSION }),
+    )
   })
 
   it('sanitizes a malformed presets file instead of crashing', async () => {

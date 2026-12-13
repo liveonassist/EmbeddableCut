@@ -183,6 +183,7 @@ export async function importProjectBundle(
     createdAt: Date.now(),
     updatedAt: Date.now(),
     duration: bundleProject.duration,
+    schemaVersion: bundleProject.schemaVersion,
     thumbnail: bundleProject.thumbnail,
     metadata: bundleProject.metadata,
     // Store the project folder handle for smarter relinking and path display
