@@ -10,7 +10,7 @@
 | `mountEditorFrame(target, { src })` | The full editor in an iframe, driven by a `RemoteEditor` over the [bridge](BRIDGE.md) | any number |
 | `mountPreview(target, { editor })` | Only the playable composition, for hosts with their own editing UI | one, beside the editor's engine |
 | `mountApp(target)` | The whole app: landing page, projects, docs, editor (what `web/` ships) | one |
-| `createEditor()` from the SDK | No UI: edit, play, render and export headless | one per page |
+| `createEditor()` from the SDK (the kit's library exports it too) | No UI: edit, play, render and export headless | one per page |
 
 The engine's state is per page, so a second `mountEditor` is refused until the first is unmounted. Editors in iframes each have their own engine.
 

@@ -4,8 +4,11 @@
  * EmbeddableCut's editor UI: `mountEditor` for the full editor in any page,
  * `mountEditorFrame` for isolated editors in iframes, `mountPreview` for just
  * the playable composition, `mountApp` for the whole app, and the
- * theme, contribution and action types hosts customize it with.
+ * theme, contribution and action types hosts customize it with. The SDK's
+ * `createEditor` comes along, for the headless editor `mountPreview` plays.
  */
+
+export { createEditor } from '@embeddablecut/sdk'
 
 export { mountApp, type MountedApp } from './app/mount-app'
 export {

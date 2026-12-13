@@ -114,9 +114,9 @@ if (unresolved.length > 0) {
   throw new Error(`Declarations import modules that weren't emitted:\n  ${unresolved.join('\n  ')}`)
 }
 
-// One entry for hosts. The library bundle exports the UI's API at runtime; the
-// SDK's is re-exported as types, for the `Editor` a mount hands back and the
-// documents and operations it takes.
+// One entry for hosts. The library bundle exports the UI's API (and the SDK's
+// `createEditor`) at runtime; the rest of the SDK's is re-exported as types, for
+// the `Editor` a mount hands back and the documents and operations it takes.
 writeFileSync(
   join(typesDir, 'index.d.ts'),
   "export * from './ui/src/index'\nexport type * from './sdk/src/index'\n",
