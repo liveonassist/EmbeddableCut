@@ -8,6 +8,7 @@ import type { AudioEqSettings, ResolvedAudioEqSettings } from '@/types/audio'
 import type { Keyframe as VolumeKeyframe } from '@/types/keyframe'
 import type { AudioItem, VideoItem } from '@/types/timeline'
 import type { Transition } from '@/types/transition'
+import { canShareDuckingTarget } from '@/runtime/composition-runtime/utils/audio-ducking'
 import { resolveTransitionWindows } from '@/shared/timeline/transitions/transition-planner'
 import {
   timelineToSourceFrames,
@@ -384,6 +385,7 @@ function haveMergeableBoundaries(
   right: ExpandedTransitionAudioSegment,
 ): boolean {
   if (left.afterFrames !== 0 || right.beforeFrames !== 0) return false
+  if (!canShareDuckingTarget(left.clip, right.clip)) return false
   return !left.volumeKeyframes && !right.volumeKeyframes
 }
 

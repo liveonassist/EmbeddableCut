@@ -142,6 +142,7 @@
   import { hasKeyframeAnimation } from '@/runtime/composition-runtime/deps/keyframes'
   import { useVideoConfig } from '../hooks/use-player-compat.svelte'
   import { KeyframesProvider } from '../contexts/keyframes-context'
+  import { inheritDuckingTrack } from '../contexts/audio-ducking-context.svelte'
   import { useKeyframesContext } from '../contexts/keyframes-context-core'
   import { useRuntimeItemKeyframes } from './hooks/use-runtime-item-keyframes.svelte'
   import { useVisualFreezeFrame } from './hooks/use-visual-freeze-frame.svelte'
@@ -181,6 +182,7 @@
   // Compared by value, as React's memo dependencies were: a parent re-creating
   // the objects these are read from must not rebuild the derived item lists.
   const item = $derived(props.item)
+  inheritDuckingTrack(() => item.trackId)
   const parentMuted = $derived(props.parentMuted ?? false)
   const parentVisible = $derived(props.parentVisible ?? true)
   const renderDepth = $derived(props.renderDepth ?? 0)

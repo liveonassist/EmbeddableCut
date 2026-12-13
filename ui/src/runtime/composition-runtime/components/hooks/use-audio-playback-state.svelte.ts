@@ -6,6 +6,7 @@ import { useVideoConfig, useIsPlaying } from '../../hooks/use-player-compat.svel
 import { useGizmoStore } from '@/runtime/composition-runtime/deps/stores'
 import { usePlaybackStore } from '@/runtime/composition-runtime/deps/stores'
 import { useKeyframesStore } from '@/runtime/composition-runtime/deps/stores'
+import { useDuckingGain } from '../../contexts/audio-ducking-context.svelte'
 import { useItemKeyframesFromContext } from '../../contexts/keyframes-context'
 import {
   getPropertyKeyframes,
@@ -33,6 +34,7 @@ interface AudioPlaybackState {
 
 export function useAudioPlaybackState(props: () => AudioPlaybackProps): AudioPlaybackState {
   const itemId = () => props().itemId
+  const duckingGain = useDuckingGain(itemId)
   const sequenceContext = useSequenceContext()
   const frame = $derived(sequenceContext?.localFrame ?? 0)
   const videoConfig = useVideoConfig()
@@ -133,6 +135,7 @@ export function useAudioPlaybackState(props: () => AudioPlaybackProps): AudioPla
 
     return (
       itemVolume *
+      duckingGain.current *
       masterBusGain *
       effectiveMonitorVolume *
       Math.max(0, volumeMultiplier) *

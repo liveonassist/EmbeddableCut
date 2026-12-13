@@ -1124,6 +1124,27 @@ describe('sidechain ducking', () => {
     expect(at(out, 75)).toBeCloseTo(1, 5) // recovered
   })
 
+  it('keeps a duck source separate across continuous cuts so only the next clip gets release', () => {
+    const items = ['before', 'voice', 'after'].map((id, i) =>
+      makeVideoItem({
+        id,
+        from: i * FPS,
+        sourceStart: i * FPS,
+        durationInFrames: FPS,
+        audioDucking: id === 'voice' ? { duckOthersDb: -12, releaseSec: 0.2 } : undefined,
+      }),
+    )
+    const composition = { fps: FPS, tracks: [makeTrack({ id: 'track-v1', order: 0, items })] }
+    const segments = extractAudioSegments(composition, FPS)
+    expect(segments.map((segment) => segment.itemId)).toEqual(['before', 'voice', 'after'])
+    const sources = collectDuckingSources(composition, FPS)
+    const gains = segments.map((segment) =>
+      applyDucking(ones(1), sources, segment, segment.startFrame, FPS, RATE),
+    )
+    expect(at(gains[1]!, FPS / 2)).toBe(1)
+    expect(at(gains[2]!, 0)).toBeCloseTo(gainDb(-12))
+  })
+
   it('applyDucking never ducks the source itself and honors targetTrackIds', () => {
     const untouched = applyDucking(
       ones(3),

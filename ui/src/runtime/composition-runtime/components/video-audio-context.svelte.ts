@@ -16,6 +16,7 @@ import {
   evaluateAudioFadeInCurve,
   evaluateAudioFadeOutCurve,
 } from '@/shared/utils/audio-fade-curve'
+import { useDuckingGain } from '../contexts/audio-ducking-context.svelte'
 import { resolvePreviewAudioEqStages } from '@/shared/utils/audio-eq'
 import { useMixerLiveGain, clearMixerLiveGain } from '@/shared/state/mixer-live-gain'
 import type { ResolvedAudioEqSettings } from '@/types/audio'
@@ -177,6 +178,7 @@ export function useVideoAudioState(
   // Get local frame from Sequence context (0-based within this Sequence)
   const sequenceContext = useSequenceContext()
   const itemId = $derived(item().id)
+  const duckingGain = useDuckingGain(() => itemId)
 
   // Read preview values from unified preview system
   const itemPreview = useStoreSelector(useGizmoStore, (s) => s.preview?.[itemId])
@@ -284,7 +286,9 @@ export function useVideoAudioState(
     const masterBusGain = Math.pow(10, masterBusDb.current / 20)
     const effectiveMonitorVolume = previewMasterMuted.current ? 0 : previewMasterVolume.current
 
-    return itemVolume * masterBusGain * effectiveMonitorVolume * mixerGain.current
+    return (
+      itemVolume * duckingGain.current * masterBusGain * effectiveMonitorVolume * mixerGain.current
+    )
   })
 
   return {

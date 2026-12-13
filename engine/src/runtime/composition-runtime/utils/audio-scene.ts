@@ -5,6 +5,7 @@ import {
   timelineToSourceFrames,
   sourceToTimelineFrames,
 } from '@/runtime/composition-runtime/deps/timeline'
+import { canShareDuckingTarget } from './audio-ducking'
 import { resolveTransitionWindowsForItems } from './scene-assembly'
 import type { AudioClipFadeSpan } from '@/shared/utils/audio-fade-curve'
 import {
@@ -338,7 +339,8 @@ export function buildStandaloneAudioSegments(
       active.muted === segment.muted &&
       active.audioPitchSemitones === segment.audioPitchSemitones &&
       active.audioPitchCents === segment.audioPitchCents &&
-      areAudioEqStagesEqual(active.audioEqStages, segment.audioEqStages)
+      areAudioEqStagesEqual(active.audioEqStages, segment.audioEqStages) &&
+      canShareDuckingTarget(active.clip, segment.clip)
 
     if (canMerge) {
       const activeFrom = active.from
@@ -595,6 +597,7 @@ export function buildTransitionVideoAudioSegments(
       active.audioPitchSemitones === segment.audioPitchSemitones &&
       active.audioPitchCents === segment.audioPitchCents &&
       areAudioEqStagesEqual(active.audioEqStages, segment.audioEqStages) &&
+      canShareDuckingTarget(active.clip, segment.clip) &&
       active.afterFrames === 0 &&
       segment.beforeFrames === 0
 

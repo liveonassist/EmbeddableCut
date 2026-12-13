@@ -102,6 +102,7 @@
   import ItemEffectWrapper from '../components/item-effect-wrapper.svelte'
   import type { AdjustmentLayerWithTrackOrder } from '../components/item-effect-wrapper-types'
   import { KeyframesProvider } from '../contexts/keyframes-context'
+  import { provideAudioDucking } from '../contexts/audio-ducking-context.svelte'
   import CompositionSpaceProvider from '../contexts/composition-space-provider.svelte'
   import NestedMediaResolutionProvider from '../contexts/nested-media-resolution-provider.svelte'
   import type { LiveItemTransformSource } from '../contexts/live-item-transform-context.svelte'
@@ -199,6 +200,7 @@
   // This prevents audio from being affected by visual layer changes (mask add/delete, item moves)
   // Use ALL tracks for stable DOM structure, with trackVisible for conditional playback
   const audioItems = $derived(renderPlan.audioItems)
+  provideAudioDucking(() => tracks, () => fps)
 
   const managedLinkedAudioTransitions = $derived(
     getManagedLinkedAudioTransitions(
