@@ -328,6 +328,14 @@ const opSchemas = [
       ),
     })
     .strict(),
+  // Both null clears the points. Past the timeline's end they're clamped to it, as the editor's
+  // markers are: the content's end, or 10 s into a shorter timeline.
+  z.union([
+    z
+      .object({ op: z.literal('setInOutPoints'), inPoint: frame, outPoint: positiveFrames })
+      .strict(),
+    z.object({ op: z.literal('setInOutPoints'), inPoint: z.null(), outPoint: z.null() }).strict(),
+  ]),
 ]
 
 export const EDIT_OPERATION_NAMES = [
@@ -350,6 +358,7 @@ export const EDIT_OPERATION_NAMES = [
   'addEffect',
   'removeEffect',
   'setTransform',
+  'setInOutPoints',
 ]
 const EDIT_OPERATION_DESCRIPTIONS = Object.fromEntries(
   EDIT_OPERATION_NAMES.map((name) => [name, samplesDescription(name)]),
@@ -376,6 +385,8 @@ function samplesDescription(name) {
     addEffect: 'Add a registered GPU effect',
     removeEffect: 'Remove an existing item effect',
     setTransform: 'Update an item transform',
+    setInOutPoints:
+      "Set the timeline's in and out points, the range the editor's export offers (both null clear them)",
   }
   return descriptions[name]
 }

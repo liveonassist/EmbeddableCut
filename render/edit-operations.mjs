@@ -451,6 +451,13 @@ const cases = [
       ),
     failure: { op: 'setTransform', id: 'missing', transform: { opacity: 0.4 } },
   },
+  {
+    name: 'setInOutPoints',
+    op: { op: 'setInOutPoints', inPoint: 15, outPoint: 60 },
+    assert: (project) =>
+      assert.deepEqual([project.timeline.inPoint, project.timeline.outPoint], [15, 60]),
+    failure: { op: 'setInOutPoints', inPoint: 60, outPoint: 15 },
+  },
 ]
 
 async function edit(page, project, ops, media) {

@@ -619,4 +619,47 @@ describe('editProject', () => {
       easingConfig: { type: 'spring', spring: { tension: 300, friction: 10, mass: 1 } },
     })
   })
+
+  it('setInOutPoints sets the range, clamped to the timeline end, and clears it', async () => {
+    // No items: the timeline ends at the 10 s floor, 250 frames at 25 fps.
+    const set = await editProject({
+      project: baseProject(),
+      ops: [
+        { op: 'setInOutPoints', inPoint: 25, outPoint: 100 } as EditOp,
+        { op: 'setInOutPoints', inPoint: 50, outPoint: 1000 } as EditOp,
+      ],
+    })
+    expect(set.results.map((result) => result.detail)).toEqual([
+      { inPoint: 25, outPoint: 100 },
+      { inPoint: 50, outPoint: 250 },
+    ])
+    expect(set.project.timeline).toMatchObject({ inPoint: 50, outPoint: 250 })
+
+    const cleared = await editProject({
+      project: set.project,
+      ops: [{ op: 'setInOutPoints', inPoint: null, outPoint: null } as EditOp],
+    })
+    expect(cleared.results[0]!.detail).toEqual({ inPoint: null, outPoint: null })
+    expect(cleared.project.timeline!.inPoint).toBeUndefined()
+    expect(cleared.project.timeline!.outPoint).toBeUndefined()
+  })
+
+  it('setInOutPoints refuses half a range, non-finite frames and an empty range', async () => {
+    for (const points of [
+      { inPoint: null, outPoint: 100 },
+      { inPoint: 25 },
+      { inPoint: Number.NaN, outPoint: 100 },
+      { inPoint: 25, outPoint: Number.POSITIVE_INFINITY },
+      { inPoint: 100, outPoint: 100 },
+      { inPoint: 100, outPoint: 25 },
+    ]) {
+      await expect(
+        editProject({
+          project: baseProject({ inPoint: 10, outPoint: 50 }),
+          ops: [{ op: 'setInOutPoints', ...points } as EditOp],
+        }),
+        JSON.stringify(points),
+      ).rejects.toThrow(/setInOutPoints/)
+    }
+  })
 })

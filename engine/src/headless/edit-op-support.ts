@@ -35,6 +35,7 @@ export type EditOperationName =
   | 'addEffect'
   | 'removeEffect'
   | 'setTransform'
+  | 'setInOutPoints'
 
 /** A wire operation. Runtime dispatch validates its discriminator before invoking a handler. */
 export type EditOp = Record<string, unknown> & { op: EditOperationName }

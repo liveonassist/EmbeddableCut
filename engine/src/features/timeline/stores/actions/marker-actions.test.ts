@@ -13,6 +13,7 @@ import {
   clearAllMarkers,
   clearInOutPoints,
   removeMarker,
+  setInOutPoints,
   setInOutPointsWithoutHistory,
   setInPoint,
   setOutPoint,
@@ -165,6 +166,21 @@ describe('marker actions', () => {
 
         expect(useMarkersStore.getState().outPoint).toBe(120)
       })
+    })
+
+    it('setInOutPoints moves both points in one undo step and marks the project dirty', () => {
+      setInPoint(10)
+      setOutPoint(50)
+      useTimelineSettingsStore.setState({ isDirty: false })
+      const undoDepth = useTimelineCommandStore.getState().undoStack.length
+
+      expect(setInOutPoints(100, 900)).toEqual({ inPoint: 100, outPoint: 400 })
+
+      expect(useTimelineCommandStore.getState().undoStack.length).toBe(undoDepth + 1)
+      expect(useTimelineSettingsStore.getState().isDirty).toBe(true)
+      useTimelineCommandStore.getState().undo()
+      expect(useMarkersStore.getState().inPoint).toBe(10)
+      expect(useMarkersStore.getState().outPoint).toBe(50)
     })
 
     it('setInOutPointsWithoutHistory writes without undo entry or dirty flag', () => {

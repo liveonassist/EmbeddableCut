@@ -73,6 +73,7 @@ const samples = {
   },
   removeEffect: { op: 'removeEffect', itemId: 'i', effectId: 'e' },
   setTransform: { op: 'setTransform', id: 'i', transform: { opacity: 0.5, rotation: 2 } },
+  setInOutPoints: { op: 'setInOutPoints', inPoint: 30, outPoint: 90 },
 }
 
 test('every published edit discriminator has a valid strict schema', () => {
@@ -94,6 +95,16 @@ test('every published edit discriminator has a valid strict schema', () => {
     editOpSchema.safeParse({ op: 'setTransform', id: 'i', transform: {} }).success,
     false,
   )
+  assert.equal(
+    editOpSchema.safeParse({ op: 'setInOutPoints', inPoint: null, outPoint: null }).success,
+    true,
+  )
+  for (const half of [
+    { inPoint: null, outPoint: 90 },
+    { inPoint: 30, outPoint: null },
+    { inPoint: 30 },
+  ])
+    assert.equal(editOpSchema.safeParse({ op: 'setInOutPoints', ...half }).success, false)
 })
 
 test('edit request requires exactly one project source and nonempty valid ops', () => {

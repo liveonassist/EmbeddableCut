@@ -92,6 +92,24 @@ describe('editor', () => {
     expect(e.timeline.items).toHaveLength(2)
   })
 
+  it('trims with in and out points that undo with the rest of the batch', async () => {
+    const e = await newEditor()
+    await e.createProject({ name: 'Demo', fps: 30 })
+    e.apply({ op: 'setInOutPoints', inPoint: 30, outPoint: 120 })
+    const tracks = e.timeline.tracks.length
+
+    const [, trim] = e.apply([
+      { op: 'addTrack', kind: 'video' },
+      { op: 'setInOutPoints', inPoint: 60, outPoint: 240 },
+    ])
+    expect(trim!.detail).toEqual({ inPoint: 60, outPoint: 240 })
+    expect(e.timeline).toMatchObject({ inPoint: 60, outPoint: 240 })
+
+    e.undo()
+    expect(e.timeline).toMatchObject({ inPoint: 30, outPoint: 120 })
+    expect(e.timeline.tracks).toHaveLength(tracks)
+  })
+
   it('announces an edit once, however many stores it writes', async () => {
     const e = await newEditor()
     await e.createProject({ name: 'Demo' })

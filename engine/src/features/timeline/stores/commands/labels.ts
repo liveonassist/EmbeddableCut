@@ -96,6 +96,7 @@ export function formatTimelineCommandLabel(command: TimelineCommand): string {
 
   if (command.type === 'SET_IN_POINT') return 'Set In point'
   if (command.type === 'SET_OUT_POINT') return 'Set Out point'
+  if (command.type === 'SET_IN_OUT_POINTS') return 'Set In/Out points'
   if (command.type === 'CLEAR_IN_OUT_POINTS') return 'Clear In/Out points'
   if (command.type === 'CLEAR_MARKERS') return 'Clear markers'
   if (command.type === 'CLEAR_TIMELINE') return 'Clear timeline'

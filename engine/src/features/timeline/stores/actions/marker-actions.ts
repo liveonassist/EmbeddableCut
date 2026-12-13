@@ -114,6 +114,27 @@ export function clearInOutPoints(): void {
   })
 }
 
+/** Sets both points in one undoable step, sanitized against the timeline end. Returns what landed. */
+export function setInOutPoints(
+  inPoint: number,
+  outPoint: number,
+): { inPoint: number | null; outPoint: number | null } {
+  return execute(
+    'SET_IN_OUT_POINTS',
+    () => {
+      const sanitized = sanitizeInOutPoints({
+        inPoint,
+        outPoint,
+        maxFrame: getActiveInOutMaxFrame(),
+      })
+      useMarkersStore.getState().setInOutPoints(sanitized.inPoint, sanitized.outPoint)
+      useTimelineSettingsStore.getState().markDirty()
+      return sanitized
+    },
+    { inPoint, outPoint },
+  )
+}
+
 /**
  * Atomic, non-undoable in/out point write used by continuous UI interactions
  * (range drag, post-edit sanitization sync). Sanitizes against the current

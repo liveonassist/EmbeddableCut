@@ -39,6 +39,8 @@ import {
   removeEffect,
   updateItemTransform,
   insertSpace,
+  setInOutPoints,
+  clearInOutPoints,
 } from '@/features/timeline/stores/timeline-actions'
 import {
   type EditOp,
@@ -473,6 +475,28 @@ function applySetTransform(op: EditOp): unknown {
   return { id }
 }
 
+/**
+ * EmbeddableCut: the timeline's in/out points, the range the editor's export offers. They're bounded
+ * as the editor's markers are: by the content's end, or 10 s into a shorter timeline.
+ */
+function applySetInOutPoints(op: EditOp): unknown {
+  if (op.inPoint === null && op.outPoint === null) {
+    clearInOutPoints()
+    return { inPoint: null, outPoint: null }
+  }
+  const inPoint = asNumber(op.inPoint)
+  const outPoint = asNumber(op.outPoint)
+  if (inPoint === undefined || outPoint === undefined) {
+    throw new Error(
+      'setInOutPoints requires finite `inPoint` and `outPoint` frames, or both null to clear them',
+    )
+  }
+  if (inPoint >= outPoint) {
+    throw new Error(`setInOutPoints: inPoint ${inPoint} must be before outPoint ${outPoint}`)
+  }
+  return setInOutPoints(inPoint, outPoint)
+}
+
 const OP_HANDLERS: Record<EditOperationName, (op: EditOp) => unknown> = {
   addText: applyAddText,
   addItem: applyAddItem,
@@ -493,6 +517,7 @@ const OP_HANDLERS: Record<EditOperationName, (op: EditOp) => unknown> = {
   addEffect: applyAddEffect,
   removeEffect: applyRemoveEffect,
   setTransform: applySetTransform,
+  setInOutPoints: applySetInOutPoints,
 }
 
 /** Ops added by SDK extensions, beside the built-in table. */
