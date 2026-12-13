@@ -97,7 +97,7 @@ function project() {
     createdAt: 0,
     updatedAt: 0,
     duration: SECONDS,
-    schemaVersion: 15,
+    schemaVersion: 1,
     metadata: { width: WIDTH, height: HEIGHT, fps: FPS },
     timeline: {
       tracks: [

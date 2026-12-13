@@ -18,7 +18,7 @@ function baseProject(timeline?: Partial<ProjectTimeline>): Project {
     createdAt: 0,
     updatedAt: 0,
     duration: 300,
-    schemaVersion: 14,
+    schemaVersion: 1,
     metadata: { width: 1920, height: 1080, fps: 25 },
     timeline: {
       tracks: [

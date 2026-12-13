@@ -10,7 +10,7 @@ import type { Project } from '@/types/project'
  * Current schema version.
  * Increment this when adding a new migration.
  */
-export const CURRENT_SCHEMA_VERSION = 15
+export const CURRENT_SCHEMA_VERSION = 1
 
 /**
  * A project written by a newer editor than this one. Loading it would drop
@@ -28,6 +28,20 @@ export class ProjectSchemaTooNewError extends Error {
     this.name = 'ProjectSchemaTooNewError'
     this.projectVersion = projectVersion
     this.supportedVersion = CURRENT_SCHEMA_VERSION
+  }
+}
+
+/**
+ * A project without a usable schemaVersion. The numbering restarted at 1 when
+ * FreeCut's fifteen versions were collapsed, so an unversioned project can't be
+ * placed on it and is refused rather than guessed at.
+ */
+export class ProjectSchemaTooOldError extends Error {
+  constructor(projectVersion: unknown) {
+    super(
+      `This project has no valid schemaVersion (${String(projectVersion)}); it predates the current project schema and can't be opened.`,
+    )
+    this.name = 'ProjectSchemaTooOldError'
   }
 }
 

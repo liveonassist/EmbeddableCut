@@ -27,8 +27,8 @@ export interface Project {
   updatedAt: number
   duration: number
   /**
-   * Schema version for migrations. Projects without this field are version 1.
-   * Increment CURRENT_SCHEMA_VERSION in lib/migrations when adding migrations.
+   * Schema version for migrations. Projects without this field are refused.
+   * Increment CURRENT_SCHEMA_VERSION in shared/projects/migrations when adding migrations.
    */
   schemaVersion?: number
   thumbnailId?: string // Reference to workspace-backed ThumbnailData

@@ -185,7 +185,7 @@ const project = (id, { tracks, items, transitions = [] }) => ({
   createdAt: 1735689600000,
   updatedAt: 1735689600000,
   duration: FRAMES,
-  schemaVersion: 10,
+  schemaVersion: 1,
   metadata: { width: WIDTH, height: HEIGHT, fps: FPS, backgroundColor: '#000000' },
   timeline: { tracks, items, transitions, keyframes: [], compositions: [] },
 })

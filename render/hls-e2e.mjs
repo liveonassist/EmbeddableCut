@@ -106,7 +106,7 @@ function project(sourceStart, frames) {
     createdAt: 0,
     updatedAt: 0,
     duration: frames / FPS,
-    schemaVersion: 15,
+    schemaVersion: 1,
     metadata: { width: WIDTH, height: HEIGHT, fps: FPS },
     timeline: {
       tracks: [

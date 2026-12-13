@@ -85,14 +85,13 @@ describe('project documents', () => {
     expect(warnings).toEqual([])
   })
 
-  it('migrates an older project inside the document', () => {
+  it('refuses a project with no schemaVersion rather than reading it as current', () => {
     const written = writeProjectDocument(makeProject(), [asset])
-    const older = { ...written, project: { ...written.project, schemaVersion: 7 } }
+    const { schemaVersion: _schemaVersion, ...unversioned } = written.project
 
-    const { document, migrated } = readProjectDocument(older)
-
-    expect(migrated).toBe(true)
-    expect(document.project.schemaVersion).toBe(CURRENT_SCHEMA_VERSION)
+    expect(codeOf(() => readProjectDocument({ ...written, project: unversioned }))).toBe(
+      'SCHEMA_MIGRATION_FAILED',
+    )
   })
 
   it('refuses newer envelopes and newer projects rather than reading what it can', () => {

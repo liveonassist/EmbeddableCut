@@ -210,7 +210,7 @@ function projectInput(videoUrl, audioUrl, fps) {
       createdAt: 1735689600000,
       updatedAt: 1735689600000,
       duration: DURATION_SECONDS,
-      schemaVersion: 10,
+      schemaVersion: 1,
       metadata: { width: WIDTH, height: HEIGHT, fps: FPS, backgroundColor: '#000000' },
       timeline: { masterBusDb: 0, tracks, items, transitions: [] },
     },

@@ -217,7 +217,7 @@ function documentOf(items, assets) {
     schemaVersion: 1,
     project: {
       ...{ id: 'sources', name: 'Sources', description: '', createdAt: 0, updatedAt: 0 },
-      ...{ duration: frames / FPS, schemaVersion: 15 },
+      ...{ duration: frames / FPS, schemaVersion: 1 },
       metadata: { width: WIDTH, height: HEIGHT, fps: FPS, backgroundColor: '#000000' },
       timeline: { tracks: [track('v1', 0)], items, transitions: [] },
     },

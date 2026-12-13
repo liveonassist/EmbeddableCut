@@ -113,7 +113,7 @@ function document({ requires = [{ kind: 'transition', id: TRANSITION }] } = {}) 
       createdAt: 0,
       updatedAt: 0,
       duration: (CUT * 2) / FPS,
-      schemaVersion: 15,
+      schemaVersion: 1,
       metadata: { width: WIDTH, height: HEIGHT, fps: FPS, backgroundColor: '#000000' },
       timeline: {
         tracks: [

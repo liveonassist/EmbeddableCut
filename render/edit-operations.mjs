@@ -16,7 +16,7 @@ function baseProject() {
     id: 'edit-contract',
     name: 'Edit contract',
     description: '',
-    schemaVersion: 10,
+    schemaVersion: 1,
     createdAt: 1_735_689_600_000,
     updatedAt: 1_735_689_600_000,
     duration: 120,

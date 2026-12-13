@@ -348,7 +348,7 @@ function project({
     createdAt: 1735689600000,
     updatedAt: 1735689600000,
     duration: SECONDS * FPS,
-    schemaVersion: 10,
+    schemaVersion: 1,
     metadata: { width, height, fps: FPS, ...(background ? { backgroundColor: background } : {}) },
     timeline: { masterBusDb: 0, tracks, items, transitions, keyframes, compositions: [] },
   }

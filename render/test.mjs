@@ -73,7 +73,7 @@ const SAMPLE_PROJECT = {
   createdAt: 1735689600000,
   updatedAt: 1735689600000,
   duration: 90,
-  schemaVersion: 10,
+  schemaVersion: 1,
   metadata: { width: 1280, height: 720, fps: 30, backgroundColor: '#000000' },
   timeline: {
     masterBusDb: 0,

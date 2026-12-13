@@ -8,6 +8,7 @@
 import type { Project, ProjectTimeline } from '@/types/project'
 import type { ProjectSnapshot } from '../types/snapshot'
 import { SNAPSHOT_VERSION } from '../types/snapshot'
+import { CURRENT_SCHEMA_VERSION } from '@/shared/projects/migrations/types'
 
 // ============================================================================
 // Types
@@ -106,6 +107,7 @@ function createBaseProject(options: FixtureOptions = {}): Project {
     createdAt: Date.now(),
     updatedAt: Date.now(),
     duration: 0,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
     metadata: {
       width: opts.width,
       height: opts.height,

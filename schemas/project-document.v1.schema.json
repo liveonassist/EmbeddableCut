@@ -44,7 +44,7 @@
         },
         "schemaVersion": {
           "type": "number",
-          "const": 15
+          "const": 1
         },
         "thumbnail": {
           "type": "string"

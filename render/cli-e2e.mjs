@@ -105,7 +105,7 @@ function clip(id, from, frames = CUT) {
 }
 
 /** Red, then blue: a document whose assets come from `source`. */
-function document(source, { projectSchema = 15 } = {}) {
+function document(source, { projectSchema = 1 } = {}) {
   return documentOf(
     [clip('red', 0), clip('blue', CUT)],
     [asset('red', source), asset('blue', source)],
@@ -128,7 +128,7 @@ const marker = {
   transform: { x: 0, y: 0, width: 80, height: 60 },
 }
 
-function documentOf(items, assets, { projectSchema = 15 } = {}) {
+function documentOf(items, assets, { projectSchema = 1 } = {}) {
   const frames = Math.max(...items.map((item) => item.from + item.durationInFrames))
   return {
     format: 'embeddablecut.project',

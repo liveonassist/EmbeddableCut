@@ -18,7 +18,7 @@
 
 import type { Project } from '@/types/project'
 import type { MigrationResult, ProjectWarning } from './types'
-import { CURRENT_SCHEMA_VERSION, ProjectSchemaTooNewError } from './types'
+import { CURRENT_SCHEMA_VERSION, ProjectSchemaTooNewError, ProjectSchemaTooOldError } from './types'
 import { getMigrationsToApply } from './migrations'
 import { normalizeProject, didNormalizationChange } from './normalize'
 import { createLogger } from '@/shared/logging/logger'
@@ -26,15 +26,15 @@ import { createLogger } from '@/shared/logging/logger'
 const log = createLogger('Migrations')
 
 // Re-export types and constants
-export { CURRENT_SCHEMA_VERSION, ProjectSchemaTooNewError } from './types'
+export { CURRENT_SCHEMA_VERSION, ProjectSchemaTooNewError, ProjectSchemaTooOldError } from './types'
 export type { ProjectWarning } from './types'
 
-/**
- * Get the schema version from a project.
- * Projects without a schemaVersion are assumed to be version 1.
- */
 function getSchemaVersion(project: Project): number {
-  return (project as Project & { schemaVersion?: number }).schemaVersion ?? 1
+  const version = project.schemaVersion
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+    throw new ProjectSchemaTooOldError(version)
+  }
+  return version
 }
 
 /**

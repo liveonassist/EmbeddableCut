@@ -25,7 +25,7 @@ The project document is the portable format: a project, the asset record for eve
 {
   "format": "embeddablecut.project",
   "schemaVersion": 1,
-  "project": { "id": "…", "schemaVersion": 15, "metadata": { "width": 1920, "height": 1080, "fps": 30 }, "timeline": { "…": "…" } },
+  "project": { "id": "…", "schemaVersion": 1, "metadata": { "width": 1920, "height": 1080, "fps": 30 }, "timeline": { "…": "…" } },
   "assets": [{ "id": "…", "fileName": "clip.mp4", "mimeType": "video/mp4", "source": { "type": "url", "url": "https://…" }, "…": "…" }],
   "requires": [{ "kind": "effect", "id": "acme.glow" }]
 }
@@ -43,11 +43,12 @@ JSON Schema for each portable format is generated from the zod schema the engine
 - **Every change to a format bumps its version,** additive ones included, so a reader knows exactly what it's reading. One change, one bump, one migration.
 - **Until EmbeddableCut's first release, its own formats change in place.** Nothing outside the repo reads them yet, so the project document, the asset record and the bridge stay at v1 and change without a bump or a migration. Versioning starts with the first release.
 - **A version has one owner,** the module in the table above. Only that module defines the version, the schema and the migrations.
-- **No implicit versions.** Everything new is written with its version. Projects from before `schemaVersion` existed are read as version 1, the one exception, and are written back versioned.
+- **No implicit versions.** Everything is written with its version, and a project without one is refused.
 
 ## Reading
 
 - **Older versions are migrated** forward step by step, each migration a pure function from version N to N+1 (`shared/projects/migrations/migrations.ts`), then normalized.
+- **Unversioned projects are refused** with `SCHEMA_MIGRATION_FAILED` (`ProjectSchemaTooOldError` for a bare project). No migration reaches them.
 - **Newer versions are refused** with `SCHEMA_TOO_NEW` (`ProjectSchemaTooNewError` for a bare project). Reading what it can and saving it back would silently drop what the newer version added, so an older engine never opens one.
 - **Then the whole is validated.** A document that doesn't match its schema is refused with `SCHEMA_INVALID` and the paths of what's wrong. Nothing is partially read.
 - **Unknown fields are errors, not losses.** The document, its project and its assets are strict, so a misspelled or foreign field is reported rather than dropped on the next save.
@@ -67,7 +68,7 @@ Breaking changes are allowed when they make the format better; pre-1.0 they land
 
 ### The project schema
 
-EmbeddableCut forked the project schema from FreeCut's at version 15, and its numbering continues from there. Unlike the formats EmbeddableCut started, it already has data in the wild, in workspaces at every version up to 15, so it changes with a bump and a migration from now on, pre-1.0 included. A project from a FreeCut release after the fork isn't supported: its version 16 and ours mean different things.
+EmbeddableCut forked the project schema from FreeCut's at version 15, then collapsed those fifteen versions into a new version 1 and dropped their migrations. Projects saved before the reset, FreeCut's included, aren't read: one without a `schemaVersion` is refused as too old, and one at 2 to 15 as too new, since those numbers now belong to EmbeddableCut's own later versions. From version 1 on, the project schema changes with a bump and a migration, pre-1.0 included.
 
 Fields EmbeddableCut added before the full fork, without a bump, which projects from before them simply lack:
 

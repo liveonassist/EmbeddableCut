@@ -207,58 +207,7 @@ function textItemWith(id: string, textMotion: unknown): ProjectTimeline['items']
   }
 }
 
-describe('migration v12: textMotion sanitization', () => {
-  it('bumps old projects to the current schema version and sanitizes textMotion', () => {
-    const spec = validSpec()
-    const project = createProjectAtVersion(11, {
-      tracks: [createTrack('track-1')],
-      items: [
-        textItemWith('text-valid', spec),
-        textItemWith('text-broken', {
-          in: { presetId: 'not-a-real-preset', durationFrames: 12 },
-          loop: {
-            presetId: 'swing',
-            durationFrames: -5,
-            staggerFrames: 1,
-            intensity: 3,
-            order: 'forward',
-            easing: 'ease-out',
-            seed: 1,
-          },
-        }),
-      ],
-      compositions: [
-        {
-          id: 'comp-1',
-          name: 'Comp 1',
-          fps: 30,
-          width: 1920,
-          height: 1080,
-          durationInFrames: 60,
-          tracks: [createTrack('track-1')],
-          items: [textItemWith('comp-text', { in: 'garbage', out: null })],
-        },
-      ],
-    })
-
-    const result = migrateProject(project)
-    expect(result.migrated).toBe(true)
-    expect(result.appliedMigrations).toContain(12)
-    expect(result.project.schemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-
-    const itemById = Object.fromEntries(
-      result.project.timeline!.items.map((item) => [item.id, item]),
-    )
-    // Valid spec is preserved
-    expect(itemById['text-valid']?.textMotion).toEqual(spec)
-    // Unknown preset slot dropped, loop numerics clamped
-    expect(itemById['text-broken']?.textMotion).toEqual({
-      loop: expect.objectContaining({ presetId: 'swing', durationFrames: 1, intensity: 2 }),
-    })
-    // Composition text items are walked too — empty spec collapses to undefined
-    expect(result.project.timeline?.compositions?.[0]?.items[0]?.textMotion).toBeUndefined()
-  })
-
+describe('textMotion normalization on load', () => {
   it('sanitizes textMotion via normalization even when the project is already at the current version', () => {
     const project = createProjectAtVersion(CURRENT_SCHEMA_VERSION, {
       tracks: [createTrack('track-1')],
