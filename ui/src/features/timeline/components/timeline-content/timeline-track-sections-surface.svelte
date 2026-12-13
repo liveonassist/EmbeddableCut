@@ -30,6 +30,7 @@
     bottomZoneAnchorTrackId: string | null
     singleSectionAnchorTrackId: string | null
     onSectionDividerMouseDown?: (event: MouseEvent) => void
+    onSectionDividerDoubleClick?: () => void
     allTracksScroll?: HTMLDivElement | null
     videoTracksScroll?: HTMLDivElement | null
     audioTracksScroll?: HTMLDivElement | null
@@ -57,6 +58,7 @@
     bottomZoneAnchorTrackId,
     singleSectionAnchorTrackId,
     onSectionDividerMouseDown,
+    onSectionDividerDoubleClick,
     allTracksScroll = $bindable(null),
     videoTracksScroll = $bindable(null),
     audioTracksScroll = $bindable(null),
@@ -206,7 +208,10 @@
         firstTrackFrame: 'with-top-divider',
         attachScroll: attachVideoTracksScroll,
       })}
-      <TrackSectionDivider onMouseDown={onSectionDividerMouseDown} />
+      <TrackSectionDivider
+        onMouseDown={onSectionDividerMouseDown}
+        onDoubleClick={onSectionDividerDoubleClick}
+      />
       {@render trackSection(audioTracks, {
         section: 'audio',
         height: audioPaneHeight,

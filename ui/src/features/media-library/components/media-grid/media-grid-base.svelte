@@ -221,7 +221,7 @@
     </div>
   {:else if !items && filteredItems.length === 0 && !localImport}
     <!-- The host turned local media off: offer URL media, or nothing to import. -->
-    <div class="flex items-center justify-center py-24">
+    <div class="flex items-center justify-center py-6">
       {#if onAddFromUrl}
         <button
           type="button"
@@ -259,21 +259,21 @@
       {/if}
     </div>
   {:else if !items && filteredItems.length === 0}
-    <div class="flex items-center justify-center py-24">
+    <div class="flex items-center justify-center py-6">
       <button
         type="button"
         class="text-center max-w-md rounded-xl border border-dashed border-border/80 p-6 transition-colors hover:border-primary/60 hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         onclick={handleEmptyStateClick}
       >
         <div
-          class="w-20 h-20 mx-auto mb-6 rounded-full border-2 border-dashed border-border flex items-center justify-center bg-secondary transition-colors"
+          class="w-14 h-14 mx-auto mb-4 rounded-full border border-border flex items-center justify-center bg-secondary transition-colors"
         >
-          <Upload class="w-10 h-10 text-muted-foreground" />
+          <Upload class="w-7 h-7 text-muted-foreground" />
         </div>
         <p class="text-base font-bold text-foreground mb-2 tracking-wide">
           {t('media.grid.emptyTitle')}
         </p>
-        <p class="text-sm text-muted-foreground font-light mb-4">
+        <p class="text-sm text-muted-foreground mb-4">
           {t('media.grid.emptyHint')}
         </p>
         <span
@@ -281,7 +281,7 @@
         >
           {t('media.grid.importButton')}
         </span>
-        <div class="flex flex-wrap justify-center gap-2">
+        <div class="flex flex-wrap justify-center gap-1.5">
           {#each getSupportedMediaFormatLabels() as label (label)}
             <span
               class="px-2 py-0.5 bg-secondary border border-border rounded text-xs font-mono text-muted-foreground"

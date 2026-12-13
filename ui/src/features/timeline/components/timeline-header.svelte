@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
   import { t } from '$lib/i18n.svelte'
+  import { scrollToolStrip } from '../utils/wheel-scroll'
   import { select } from '$lib/store.svelte'
   import { Button } from '@/components/ui/button'
   import {
@@ -117,13 +118,13 @@
 {/snippet}
 
 <div
-  class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-border px-3"
+  class="@container flex items-center gap-3 border-b border-border px-3"
   style:height={EDITOR_LAYOUT_CSS_VALUES.timelineHeaderHeight}
   role="toolbar"
   aria-label={t('timeline.header.controls')}
 >
   <!-- Left: Title -->
-  <div class="flex min-w-0 items-center gap-2.5">
+  <div class="hidden shrink-0 items-center gap-2.5 @min-[940px]:flex">
     <h2
       class="text-xs font-semibold tracking-wide uppercase text-muted-foreground flex items-center gap-2"
     >
@@ -133,8 +134,10 @@
   </div>
 
   <!-- Middle: Timeline Controls -->
-  <div class="min-w-0 overflow-x-auto overflow-y-hidden">
-    <div class="flex w-max min-w-full items-center justify-center gap-2.5">
+  <div {@attach scrollToolStrip} class="min-w-0 flex-1 overflow-x-auto overflow-y-hidden">
+    <div
+      class="flex w-max min-w-full items-center justify-center gap-0.5 @min-[750px]:gap-1 @min-[860px]:gap-2.5 @max-[750px]:[&>[data-separator-root]]:mx-0"
+    >
       <!-- Timeline Tools -->
       <div class="flex items-center gap-1">
         <Button

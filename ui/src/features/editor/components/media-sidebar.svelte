@@ -764,7 +764,7 @@
 
       <!-- Text Tab -->
       <div
-        class="min-h-0 flex-1 overflow-y-auto p-3 {activeBuiltInTab === 'text' ? 'block' : 'hidden'}"
+        class="@container min-h-0 flex-1 overflow-y-auto p-3 {activeBuiltInTab === 'text' ? 'block' : 'hidden'}"
       >
         <div class="space-y-3">
           <div class="space-y-3">
@@ -779,7 +779,7 @@
                   <div class="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
                     {t(group.labelKey)}
                   </div>
-                  <div class="grid grid-cols-3 gap-1.5">
+                  <div class="grid grid-cols-2 gap-1.5 @min-[276px]:grid-cols-3">
                     {#if showAddText}
                       <button
                         draggable={true}

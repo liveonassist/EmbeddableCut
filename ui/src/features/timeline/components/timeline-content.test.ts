@@ -438,6 +438,35 @@ describe('TimelineContent playback selection behavior', () => {
     unmount()
   })
 
+  it('pans by the horizontal swipe distance without amplifying vertical noise', async () => {
+    const { container } = renderContent({ duration: 100, tracks: [VIDEO_TRACK] })
+    const scroll = getScrollContainer(container)
+    const liveScroll = vi.fn()
+    scroll.addEventListener(TIMELINE_LIVE_SCROLL_EVENT, liveScroll)
+
+    await fireEvent.wheel(scroll, { deltaX: 37, deltaY: -1 })
+    await fireEvent.wheel(scroll, { deltaX: -2 })
+
+    expect(scroll.scrollLeft).toBe(35)
+    expect(liveScroll).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps Shift-wheel movement in the hovered pane across a change of axis and section', async () => {
+    const tracks = [VIDEO_TRACK, { ...VIDEO_TRACK, id: 'audio', kind: 'audio' as const }]
+    const { container } = renderContent({ duration: 100, tracks })
+    const video = container.querySelector<HTMLElement>('[data-track-section-scroll="video"]')!
+    const audio = container.querySelector<HTMLElement>('[data-track-section-scroll="audio"]')!
+    video.scrollTop = 100
+    audio.scrollTop = 20
+
+    await fireEvent.wheel(video, { shiftKey: true, deltaX: 1, deltaY: -22 })
+    await fireEvent.wheel(audio, { shiftKey: true, deltaX: 13, deltaY: -1 })
+
+    expect(video.scrollTop).toBe(78)
+    expect(audio.scrollTop).toBe(33)
+    expect(getScrollContainer(container).scrollLeft).toBe(0)
+  })
+
   it('preserves the mouse pivot when wheel-zooming immediately after zoom to fit', async () => {
     let zoomToFit: (() => void) | undefined
     const frameCallbacks: FrameRequestCallback[] = []
@@ -763,7 +792,7 @@ describe('TimelineContent playback selection behavior', () => {
       items: [],
     })
 
-    const { container } = renderContent({ duration: 10, tracks })
+    const { container, rerender } = renderContent({ duration: 10, tracks })
     const videoScrollContainer = container.querySelector(
       '[data-track-section-scroll="video"]',
     ) as HTMLDivElement | null
@@ -856,6 +885,16 @@ describe('TimelineContent playback selection behavior', () => {
       expect(videoScrollContainer!.scrollTop).toBe(0)
     })
     expect(audioScrollContainer!.scrollTop).toBe(55)
+
+    // Adding audio must not reveal the previous video selection again.
+    videoScrollContainer!.scrollTop = 120
+    await rerender({
+      tracks: [
+        ...tracks,
+        { ...VIDEO_TRACK, kind: 'audio', id: 'track-audio-2', name: 'A2', order: 4 },
+      ],
+    })
+    expect(videoScrollContainer!.scrollTop).toBe(120)
   })
 
   it('does not clear previewFrame on ruler mousedown before the ruler handler runs', async () => {

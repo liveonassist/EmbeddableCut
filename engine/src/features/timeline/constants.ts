@@ -67,7 +67,7 @@ export const DRAG_THRESHOLD_PIXELS = 3 // Min movement to start drag
 export const DRAG_OPACITY = 0.8
 
 // =============================================================================
-// MOMENTUM PHYSICS (scroll & zoom)
+// SCROLL & ZOOM
 // =============================================================================
 
 // Scroll momentum
@@ -80,11 +80,6 @@ export const MOMENTUM_REF_FRAME_MS = 1000 / 60
 export const SCROLL_SMOOTHING = 0.15
 export const SCROLL_GESTURE_TIMEOUT = 100 // ms
 
-// Zoom momentum (shared between ctrl+scroll and slider)
-export const ZOOM_FRICTION = 0 // 0 = instant zoom (no momentum drift after gesture)
-export const ZOOM_MIN_VELOCITY = 0.001
-
-// Aliases for zoom limits (used by momentum code)
 export const ZOOM_MIN = MIN_ZOOM_LEVEL
 export const ZOOM_MAX = MAX_ZOOM_LEVEL
 

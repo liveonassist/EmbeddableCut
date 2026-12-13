@@ -212,8 +212,9 @@ export function getTrackSectionLayout({
     : videoSectionHeight > 0
       ? availablePaneHeight
       : 0
+  // Give the odd pixel to video rather than letting flexbox shrink both panes.
   const audioPaneHeight = hasTrackSections
-    ? Math.max(0, availablePaneHeight - clampedSectionDividerPosition)
+    ? Math.max(0, availablePaneHeight - Math.round(videoPaneHeight))
     : audioSectionHeight > 0
       ? availablePaneHeight
       : 0

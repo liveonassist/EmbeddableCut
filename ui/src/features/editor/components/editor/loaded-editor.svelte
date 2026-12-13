@@ -389,6 +389,15 @@
   const hidesDefaultSidebars = $derived(isColorWorkspace)
 
   let editorWidth = $state(0)
+  let editorHeight = $state(0)
+  // Below 800px the toolbar, tabs, ruler and navigator leave less than a
+  // label per lane. Paneforge keys saved splits by the panel constraints,
+  // so use one compact preset rather than a new split for every pixel.
+  const timelineDefaultSize = $derived(
+    editorHeight > 0 && editorHeight < 800 && !isMotionWorkspace && !replacement('timeline')
+      ? 36
+      : editorLayout.timelineDefaultSize,
+  )
   const leftSidebarOpen = select(useEditorStore, (s) => s.leftSidebarOpen)
   const rightSidebarOpen = select(useEditorStore, (s) => s.rightSidebarOpen)
   const leftSidebarWidth = select(useEditorStore, (s) => s.sidebarWidth)
@@ -554,7 +563,7 @@
   </InteractionLockRegion>
 
   <!-- Main Layout: Full-height sidebar + vertical split -->
-  <div class="flex-1 flex overflow-hidden" bind:clientWidth={editorWidth}>
+  <div class="flex-1 flex overflow-hidden" bind:clientWidth={editorWidth} bind:clientHeight={editorHeight}>
     <!-- Left Sidebar - Media Library (full column mode) -->
     {#if mediaFullColumn.current && !hidesDefaultSidebars}
       {@render mediaSidebar()}
@@ -587,7 +596,7 @@
       <ResizablePanelGroup direction="vertical" class="flex-1 min-w-0" autoSaveId="editor:timeline-layout">
         <!-- Top - Preview + Properties (inline mode) -->
         <ResizablePanel
-          defaultSize={100 - editorLayout.timelineDefaultSize}
+          defaultSize={100 - timelineDefaultSize}
           minSize={100 - editorLayout.timelineMaxSize}
           maxSize={100 - editorLayout.timelineMinSize}
         >
@@ -625,7 +634,7 @@
         <!-- Bottom - Timeline -->
         <ResizablePanel
           bind:this={timelinePanel}
-          defaultSize={editorLayout.timelineDefaultSize}
+          defaultSize={timelineDefaultSize}
           minSize={editorLayout.timelineMinSize}
           maxSize={editorLayout.timelineMaxSize}
         >

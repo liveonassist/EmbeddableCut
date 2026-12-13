@@ -82,6 +82,7 @@
   } from '@/features/timeline/utils/track-resize'
   import { clearMediaDragData } from '@/features/timeline/deps/media-library-resolver'
   import { useNewTrackZonePreviewStore } from '@/features/timeline/stores/new-track-zone-preview-store'
+  import { wheelScrollDelta } from '../utils/wheel-scroll'
   import { useTrackDropPreviewStore } from '@/features/timeline/stores/track-drop-preview-store'
   import { clearAllTimelineDropPreviewOwners } from '@/features/timeline/utils/drop-preview-owner'
   import {
@@ -343,7 +344,7 @@
 
       if (event.altKey) {
         event.preventDefault()
-        if (!zone) return
+        if (!zone || !event.deltaY) return
         const delta = event.deltaY > 0 ? -4 : 4
         const currentTracks = useItemsStore.getState().tracks
         const nextTracks = resizeTracksOfKindByDelta(currentTracks, zone, delta)
@@ -360,15 +361,20 @@
           : videoTrackContentScroll
         : allTrackContentScroll
       if (!contentScroll) return
-      contentScroll.scrollTop += event.deltaY || event.deltaX
+      contentScroll.scrollTop += wheelScrollDelta(event, contentScroll, 'y')
     }
 
     el.addEventListener('wheel', handler, { passive: false })
     return () => el.removeEventListener('wheel', handler)
   })
 
+  function distanceFromDivider(element: HTMLDivElement | null) {
+    if (!element || !element.clientHeight) return 0
+    return Math.max(0, element.scrollHeight - element.clientHeight - element.scrollTop)
+  }
+
   function handleSectionDividerMouseDown(event: MouseEvent) {
-    if (!hasTrackSections) return
+    if (!hasTrackSections || event.button > 1) return
 
     event.preventDefault()
     event.stopPropagation()
@@ -385,6 +391,7 @@
     const trackTitleBarHeight = editorLayout.timelineClipLabelRowHeight
     const dragVideoDisplayHeight = videoDisplayHeight
     const dragAudioDisplayHeight = audioDisplayHeight
+    const videoOffset = distanceFromDivider(videoTrackContentScroll)
 
     let latestPosition = clampedSectionDividerPosition
     const dividerPreview = createRafCoalescedCallback((position: number) => {
@@ -405,14 +412,12 @@
         root.style.setProperty('--timeline-audio-zone-height', `${audioZoneHeight}px`)
       }
 
-      // Video tracks grow upward from the divider. Keep both synchronized
-      // scroll surfaces bottom-anchored during the RAF preview so the rows
-      // move with MMB instead of snapping into place on mouse release.
+      // Move the visible rows with the divider, even when scrolled away from V1.
       const videoScrollTop = getBottomAnchoredSectionScrollTop(
         previewLayout.videoPaneHeight,
         dragVideoDisplayHeight,
         videoZoneHeight,
-      )
+      ) - videoOffset
       if (videoTrackContentScroll) {
         videoTrackContentScroll.scrollTop = videoScrollTop
       }
@@ -444,14 +449,38 @@
       setGlobalCursorStyle('cursor', '')
       window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('mouseup', handleMouseUp)
-      sectionDividerPosition = latestPosition
-      // Persist to localStorage so the split survives a refresh (one write
-      // per gesture, on release — not on every mousemove frame).
-      useSettingsStore.getState().setSetting('timelineSectionDividerPosition', latestPosition)
+      window.removeEventListener('blur', handleMouseUp)
+      if (latestPosition !== clampedSectionDividerPosition) setSectionDivider(latestPosition)
     }
 
     window.addEventListener('mousemove', handleMouseMove)
     window.addEventListener('mouseup', handleMouseUp)
+    window.addEventListener('blur', handleMouseUp)
+  }
+
+  function setSectionDivider(position: number | null) {
+    sectionDividerPosition = position
+    useSettingsStore.getState().setSetting('timelineSectionDividerPosition', position)
+  }
+
+  function handleSectionDividerKeyDown(event: KeyboardEvent) {
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      const step = event.shiftKey ? 1 : 8
+      setSectionDivider(
+        clampSectionDividerPosition({
+          viewportHeight: trackRowsViewportHeight,
+          tracks: visibleTracks,
+          requestedDividerPosition: videoPaneHeight + (event.key === 'ArrowUp' ? -step : step),
+          trackTitleBarHeight: editorLayout.timelineClipLabelRowHeight,
+        }),
+      )
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      setSectionDivider(null)
+    } else {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
   }
 
   function handleTrackHeaderResizeStart(event: MouseEvent) {
@@ -519,9 +548,17 @@
           }
         }
 
+        // Tabbing to a control on another track scrolls the header, not the lanes.
+        const handleFocus = () => {
+          source.scrollTop = target.scrollTop
+        }
         handleScroll()
         source.addEventListener('scroll', handleScroll, { passive: true })
-        return () => source.removeEventListener('scroll', handleScroll)
+        target.addEventListener('focusin', handleFocus)
+        return () => {
+          source.removeEventListener('scroll', handleScroll)
+          target.removeEventListener('focusin', handleFocus)
+        }
       })
 
       return () => {
@@ -532,12 +569,19 @@
     })
   })
 
+  const videoScroller = $derived(
+    hasTrackSections ? videoTrackContentScroll : videoTracks.length > 0 ? allTrackContentScroll : null,
+  )
+  let previousScroller: HTMLDivElement | null = null
+  let videoOffset = 0
+  $effect.pre(() => {
+    void [videoPaneHeight, videoDisplayHeight]
+    videoOffset = videoScroller === previousScroller ? distanceFromDivider(videoScroller) : 0
+    previousScroller = videoScroller
+  })
+
   $effect(() => {
-    const content = hasTrackSections
-      ? videoTrackContentScroll
-      : videoTracks.length > 0
-        ? allTrackContentScroll
-        : null
+    const content = videoScroller
     const header = hasTrackSections
       ? videoTrackHeadersScroll
       : videoTracks.length > 0
@@ -552,7 +596,7 @@
       }
 
       const anchor = () => {
-        element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight)
+        element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight - videoOffset)
       }
       // paneforge sizes its panes in an effect that runs after this one, where
       // React's layout effect saw them laid out: anchor once the pane has a height.
@@ -1081,7 +1125,11 @@
               dropIndicatorLocalIndex: videoDropIndicatorIndex,
               firstTrackFrame: 'with-top-divider',
             })}
-            <TrackSectionDivider onMouseDown={handleSectionDividerMouseDown} />
+            <TrackSectionDivider
+              onMouseDown={handleSectionDividerMouseDown}
+              onDoubleClick={() => setSectionDivider(null)}
+              onKeyDown={handleSectionDividerKeyDown}
+            />
             {@render trackHeadersSection(audioTracks, {
               section: 'audio',
               height: audioPaneHeight,
@@ -1123,6 +1171,7 @@
       {videoPaneHeight}
       {audioPaneHeight}
       onSectionDividerMouseDown={hasTrackSections ? handleSectionDividerMouseDown : undefined}
+      onSectionDividerDoubleClick={() => setSectionDivider(null)}
       onZoomHandlersReady={(handlers) => (zoomHandlers = handlers)}
     />
   </div>

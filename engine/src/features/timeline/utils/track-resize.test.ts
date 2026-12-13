@@ -110,10 +110,11 @@ describe('track-resize', () => {
       trackTitleBarHeight,
     })
 
-    // The default divider centers the available pane height (viewport minus the
-    // divider), so both panes get equal height regardless of track content.
     expect(layout.videoPaneHeight).toBe(209)
-    expect(layout.audioPaneHeight).toBe(209)
+    expect(layout.audioPaneHeight).toBe(208)
+    expect(layout.videoPaneHeight + TRACK_SECTION_DIVIDER_HEIGHT + layout.audioPaneHeight).toBe(
+      viewportHeight,
+    )
   })
 
   it('keeps a manual divider position stable when track heights change', () => {

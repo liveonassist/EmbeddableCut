@@ -11,7 +11,6 @@
 
   const FINE_ZOOM_FACTOR = 1.1
   const DENSE_TIMELINE_HOVER_PREVIEW_DELAY_MS = 150
-  const ZOOM_UPDATE_INTERVAL = 50 // Match store throttle - update at most 20fps during momentum
   const SCROLL_PERSIST_DEBOUNCE_MS = 150
 
   function revealTrackInScrollContainer(
@@ -37,6 +36,7 @@
     const viewTop = container.scrollTop
     const viewBottom = viewTop + container.clientHeight
 
+    if (trackTop <= viewTop && trackBottom >= viewBottom) return true
     if (trackTop < viewTop) {
       container.scrollTop = Math.max(0, trackTop)
     } else if (trackBottom > viewBottom) {
@@ -56,7 +56,8 @@
 </script>
 
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
+  import { wheelScrollDelta } from '../../utils/wheel-scroll'
   import { t } from '$lib/i18n.svelte'
   import { select } from '$lib/store.svelte'
 
@@ -85,10 +86,8 @@
     MOMENTUM_REF_FRAME_MS,
     SCROLL_SMOOTHING,
     SCROLL_GESTURE_TIMEOUT,
-    ZOOM_FRICTION,
     ZOOM_MAX,
     ZOOM_MIN,
-    ZOOM_MIN_VELOCITY,
     TIMELINE_RULER_HEIGHT,
     TRACK_SECTION_DIVIDER_HEIGHT,
     computeWheelZoomStep,
@@ -153,6 +152,7 @@
     videoPaneHeight = 0,
     audioPaneHeight = 0,
     onSectionDividerMouseDown,
+    onSectionDividerDoubleClick,
     onZoomHandlersReady,
   }: TimelineContentProps = $props()
 
@@ -214,7 +214,6 @@
   let dragWasActive = false
   let scrubWasActive = false
   let scrubTimeout: ReturnType<typeof setTimeout> | null = null
-  let verticalScrollTarget: HTMLDivElement | null = null
 
   // Preview frame hover state
   const setPreviewFrame = (frame: number | null, itemId?: string) =>
@@ -276,8 +275,6 @@
 
   // Momentum scrolling state
   let velocityX = 0
-  let velocityY = 0
-  let velocityZoom = 0
   let momentumId: number | null = null
   // Last momentum-frame timestamp; drives frame-rate-independent decay so flick
   // and smoothed-wheel scrolling feel identical on 60/120/144Hz displays.
@@ -285,7 +282,6 @@
   let lastWheelTime = 0
   let zoomCursorX = 0 // Cursor X position (relative to container) for zoom anchor
   let pendingScroll: number | null = null // Queued scroll to apply after the next update
-  let lastZoomApplyTime = 0 // Throttle zoom updates in momentum loop
   let viewportSyncRaf: number | null = null
   let queuedZoomLevel: number | null = null
   let queuedZoomScrollLeft: number | null = null
@@ -527,12 +523,15 @@
       return
     }
 
-    void [videoTracks.length, audioTracks.length, tracks.length]
-    const scrollContainers = [videoTracksScroll ?? null, audioTracksScroll ?? null, allTracksScroll ?? null]
+    // Track counts change before Add Track selects the new row. React only
+    // to selection and pane mounts, or the other pane jumps to its old selection.
+    const scrollContainers = [videoTracksScroll, audioTracksScroll, allTracksScroll]
 
-    untrack(() => {
+    // Reveal after the parent has anchored the stack to the divider.
+    void tick().then(() => {
+      if (activeTrackId !== activeTrackIdState.current) return
       for (const container of scrollContainers) {
-        if (revealTrackInScrollContainer(container, activeTrackId)) {
+        if (revealTrackInScrollContainer(container ?? null, activeTrackId)) {
           break
         }
       }
@@ -693,6 +692,7 @@
 
   // Preview scrubber: show ghost playhead on hover
   function handleTimelineMouseDownCapture(e: MouseEvent) {
+    velocityX = 0
     if (e.button !== 0) return
 
     const target = e.target as HTMLElement
@@ -1170,9 +1170,8 @@
     }
   })
 
-  // Momentum scroll/zoom loop using requestAnimationFrame
   function startMomentumScroll() {
-    // Already running: the wheel handler has updated the velocities in place,
+    // Already running: the wheel handler has updated the velocity in place,
     // so let the active RAF pick them up next frame. Cancelling and restarting on
     // every wheel event during a continuous gesture would reset the frame-time to
     // 0 each frame, corrupting the frame-rate-independent decay below.
@@ -1191,9 +1190,6 @@
     }
 
     const momentumLoopBody = (container: HTMLDivElement) => {
-      let hasScrollMomentum = false
-      let hasZoomMomentum = false
-
       // Frame-rate-independent decay: normalise to a 60Hz reference frame so the
       // hand-tuned feel is preserved at 60Hz (frames ≈ 1) but no longer dies
       // twice as fast on 120/144Hz displays. Clamp to avoid a jump on the first
@@ -1212,50 +1208,9 @@
         // the same RAF so their ruler/playhead update before this frame paints.
         notifyTimelineLiveScroll(container)
         velocityX *= scrollDecay
-        hasScrollMomentum = true
-      } else {
-        velocityX = 0
-      }
-
-      const scrollTarget = verticalScrollTarget
-      if (scrollTarget && Math.abs(velocityY) > SCROLL_MIN_VELOCITY) {
-        scrollTarget.scrollTop += velocityY * frames
-        velocityY *= scrollDecay
-        hasScrollMomentum = true
-      } else {
-        velocityY = 0
-      }
-
-      // Apply velocity to zoom using logarithmic scale for symmetric feel
-      // This makes zoom in and zoom out feel equally fast
-      if (Math.abs(velocityZoom) > ZOOM_MIN_VELOCITY) {
-        const timeSinceLastApply = now - lastZoomApplyTime
-
-        // Calculate new velocity after decay
-        const newVelocity = velocityZoom * ZOOM_FRICTION
-        const isFinalUpdate = Math.abs(newVelocity) <= ZOOM_MIN_VELOCITY
-
-        // Apply zoom to store at throttled rate, or always on final update
-        if (timeSinceLastApply >= ZOOM_UPDATE_INTERVAL || isFinalUpdate) {
-          const currentZoom = useZoomStore.getState().level
-          // Work in log space: add velocity to log(zoom), then exponentiate
-          const logZoom = Math.log(currentZoom)
-          const newLogZoom = logZoom - velocityZoom * 1.2 // Scale factor for feel
-          const newZoomLevel = Math.exp(newLogZoom)
-          applyZoomWithCursorAnchor(newZoomLevel)
-          lastZoomApplyTime = now
-        }
-
-        velocityZoom = newVelocity
-        hasZoomMomentum = !isFinalUpdate
-      } else {
-        velocityZoom = 0
-      }
-
-      // Continue loop if still moving
-      if (hasScrollMomentum || hasZoomMomentum) {
         momentumId = requestAnimationFrame(momentumLoop)
       } else {
+        velocityX = 0
         momentumId = null
       }
     }
@@ -1327,18 +1282,14 @@
       const timeDelta = now - lastWheelTime
       lastWheelTime = now
 
-      // If a new gesture starts (after pause), reset all velocities
-      if (timeDelta > SCROLL_GESTURE_TIMEOUT) {
+      const modified = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+      if (modified || timeDelta > SCROLL_GESTURE_TIMEOUT) {
         velocityX = 0
-        velocityY = 0
-        velocityZoom = 0
       }
 
-      // Ctrl/Cmd + scroll = discrete zoom in 10% increments (anchored to cursor position)
+      // Ctrl/Cmd + scroll = discrete zoom anchored to the cursor.
       if (event.ctrlKey || event.metaKey) {
-        velocityX = 0
-        velocityY = 0
-        velocityZoom = 0
+        if (!event.deltaY) return
         showZoomInteractionShield()
         // The pointer move that positions a cursor for zoom may have queued a
         // hover preview for this same RAF. Cancel it before scheduling zoom so
@@ -1361,7 +1312,7 @@
             ? (event.target.closest('[data-track-section-scroll]') as HTMLElement | null)
             : null
         const zone = sectionEl?.dataset.trackSectionScroll as 'video' | 'audio' | undefined
-        if (zone) {
+        if (zone && event.deltaY) {
           const delta = event.deltaY > 0 ? -4 : 4
           const currentTracks = useItemsStore.getState().tracks
           const nextTracks = resizeTracksOfKindByDelta(currentTracks, zone, delta)
@@ -1373,24 +1324,25 @@
         return
       }
 
-      // Reset zoom velocity for scroll operations
-      velocityZoom = 0
-      const smoothingFactor = 1 - SCROLL_SMOOTHING
-
-      // Shift + scroll = vertical scroll ONLY
+      // Match the headers: a vertical gesture moves just this pane, without
+      // carrying momentum into the next one when the pointer crosses the split.
       if (event.shiftKey) {
-        verticalScrollTarget = getVerticalScrollTarget(event.target)
-        velocityX = 0
-        const delta = (event.deltaX || event.deltaY) * SCROLL_SENSITIVITY
-        velocityY = velocityY * smoothingFactor + delta * SCROLL_SMOOTHING
-      } else {
-        verticalScrollTarget = null
-        // Default scroll = horizontal scroll ONLY
-        velocityY = 0
-        const delta = (event.deltaY || event.deltaX) * SCROLL_SENSITIVITY
-        velocityX = velocityX * smoothingFactor + delta * SCROLL_SMOOTHING
+        const section = getVerticalScrollTarget(event.target)
+        if (section) section.scrollTop += wheelScrollDelta(event, section, 'y')
+        return
       }
 
+      const delta = wheelScrollDelta(event, container, 'x')
+      // Horizontal trackpad swipes already include inertia. Applying a second
+      // decay also swallows the tiny deltas at the end of a precise pan.
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+        velocityX = 0
+        container.scrollLeft += delta
+        notifyTimelineLiveScroll(container)
+        return
+      }
+      if (velocityX * delta < 0) velocityX = 0
+      velocityX = velocityX * (1 - SCROLL_SMOOTHING) + delta * SCROLL_SENSITIVITY * SCROLL_SMOOTHING
       startMomentumScroll()
     }
 
@@ -1441,7 +1393,7 @@
 </script>
 
 <div
-  class="flex flex-1 min-h-0 min-w-0 bg-background/30"
+  class="relative flex flex-1 min-h-0 min-w-0 bg-background/30"
   style:--timeline-video-pane-height="{videoPaneHeight}px"
   style:--timeline-audio-pane-height="{audioPaneHeight}px"
   style:--timeline-video-zone-height="{videoZoneHeight}px"
@@ -1479,19 +1431,6 @@
       onMarqueeGestureCancel={cancelMarqueePointerGesture}
     />
 
-    {#if itemIds.current.length === 0}
-      <div
-        class="pointer-events-none absolute inset-x-0 bottom-0 top-[64px] z-20 flex items-center justify-center px-6"
-      >
-        <div
-          class="rounded-xl border border-dashed border-border/80 bg-background/85 px-5 py-4 text-center shadow-lg backdrop-blur-sm"
-        >
-          <p class="text-sm font-semibold text-foreground">{t('timeline.emptyTitle')}</p>
-          <p class="mt-1 text-xs text-muted-foreground">{t('timeline.emptyDescription')}</p>
-        </div>
-      </div>
-    {/if}
-
     <TimelineRulerSurface
       duration={actualDuration}
       {containerWidth}
@@ -1521,6 +1460,7 @@
         {bottomZoneAnchorTrackId}
         {singleSectionAnchorTrackId}
         {onSectionDividerMouseDown}
+        {onSectionDividerDoubleClick}
         bind:allTracksScroll
         bind:videoTracksScroll
         bind:audioTracksScroll
@@ -1539,6 +1479,19 @@
       coordinateSurface={rulerCoordinateSurface}
     />
   </div>
+
+  {#if itemIds.current.length === 0}
+    <div
+      class="pointer-events-none absolute inset-x-3 flex items-center justify-center overflow-hidden"
+      style:top="{TIMELINE_RULER_HEIGHT}px"
+      style:height={videoTracks.length > 0
+        ? 'var(--timeline-video-pane-height)'
+        : 'var(--timeline-audio-pane-height)'}
+      style:container-type="size"
+    >
+      <p class="empty-hint text-xs text-muted-foreground">{t('timeline.emptyTitle')}</p>
+    </div>
+  {/if}
 
   {#if anyOverflow}
     <div class="flex shrink-0 flex-col w-3 bg-background/80">
@@ -1566,3 +1519,11 @@
     </div>
   {/if}
 </div>
+
+<style>
+  @container (height < 24px) or (width < 260px) {
+    .empty-hint {
+      display: none;
+    }
+  }
+</style>

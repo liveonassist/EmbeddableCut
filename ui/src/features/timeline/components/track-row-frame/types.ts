@@ -18,4 +18,6 @@ export interface TrackRowFrameBaseProps extends TrackRowFrameProps {
 export interface TrackSectionDividerProps {
   class?: string
   onMouseDown?: (event: MouseEvent) => void
+  onDoubleClick?: () => void
+  onKeyDown?: (event: KeyboardEvent) => void
 }

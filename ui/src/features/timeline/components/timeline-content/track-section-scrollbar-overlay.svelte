@@ -3,6 +3,7 @@
   import { untrack } from 'svelte'
   import { withPerfMeasure } from '@/shared/logging/perf-marks'
   import { setGlobalCursorStyle } from '@/shared/ui/global-cursor-roots'
+  import { wheelScrollDelta } from '../../utils/wheel-scroll'
   import type { TrackScrollbarSection } from './types'
 
   interface TrackSectionScrollbarOverlayProps {
@@ -17,14 +18,14 @@
    */
   let { section, height, scroll }: TrackSectionScrollbarOverlayProps = $props()
 
+  let scrollbar = $state<HTMLDivElement | null>(null)
   let railEl = $state<HTMLDivElement | null>(null)
   let thumbEl = $state<HTMLDivElement | null>(null)
   let dragOffset = 0
   let detachDragListeners: (() => void) | null = null
   // Cache layout-derived values so drag/scroll handlers use current values
   // without needing updates
-  let layout = { railHeight: 0, thumbHeight: 0, maxThumbTravel: 0, overflowHeight: 0 }
-  const railInset = 4
+  let layout = { thumbHeight: 0, maxThumbTravel: 0, overflowHeight: 0 }
 
   // Compute layout metrics and update thumb size/position imperatively
   function updateThumbLayout() {
@@ -35,20 +36,16 @@
     const clientHeight = element.clientHeight
     const scrollHeight = element.scrollHeight
     const overflowHeight = scrollHeight - clientHeight
-    const railHeight = Math.max(0, (railEl?.clientHeight ?? height) - railInset * 2)
-    const thumbHeight =
-      overflowHeight > 0
-        ? Math.min(railHeight, Math.max(24, (clientHeight / scrollHeight) * railHeight))
-        : 0
-    const maxThumbTravel = Math.max(0, railHeight - thumbHeight)
-    const scrollTop = element.scrollTop
-    const thumbTop = overflowHeight > 0 ? (scrollTop / overflowHeight) * maxThumbTravel : 0
-
-    layout = { railHeight, thumbHeight, maxThumbTravel, overflowHeight }
-
+    // The rail is already inset. Leave room to drag even in a short pane.
+    const railHeight = railEl?.clientHeight ?? 0
+    const minimum = Math.min(24, railHeight / 2)
+    const thumbHeight = overflowHeight > 0
+      ? Math.max(minimum, (clientHeight / scrollHeight) * railHeight)
+      : 0
+    layout = { thumbHeight, maxThumbTravel: railHeight - thumbHeight, overflowHeight }
     thumb.style.height = `${thumbHeight}px`
-    thumb.style.top = `${railInset + thumbTop}px`
-    thumb.style.display = thumbHeight > 0 ? '' : 'none'
+    if (scrollbar) scrollbar.style.visibility = thumbHeight > 0 ? '' : 'hidden'
+    updateThumbPosition()
   }
 
   // Update thumb position only (cheaper — called on scroll)
@@ -60,14 +57,15 @@
     const { maxThumbTravel, overflowHeight } = layout
     if (overflowHeight <= 0 || maxThumbTravel <= 0) return
 
-    const thumbTop = (element.scrollTop / overflowHeight) * maxThumbTravel
-    thumb.style.top = `${railInset + thumbTop}px`
+    const progress = Math.min(1, Math.max(0, element.scrollTop / overflowHeight))
+    thumb.style.top = `${progress * maxThumbTravel}px`
+    scrollbar?.setAttribute('aria-valuenow', String(Math.round(progress * 100)))
   }
 
   // Listen for scroll + resize, update thumb imperatively (no state)
   $effect(() => {
     const element = scroll
-    void thumbEl
+    void [thumbEl, railEl, scrollbar]
     if (!element) return
 
     return untrack(() => {
@@ -124,6 +122,32 @@
     scrollElement.scrollTop = (nextThumbTop / maxThumbTravel) * overflowHeight
   }
 
+  function attachWheel(node: HTMLDivElement) {
+    const handleWheel = (event: WheelEvent) => {
+      if (!scroll) return
+      event.preventDefault()
+      scroll.scrollTop += wheelScrollDelta(event, scroll, 'y')
+    }
+    node.addEventListener('wheel', handleWheel, { passive: false })
+    return () => node.removeEventListener('wheel', handleWheel)
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (!scroll) return
+    const step = scroll.clientHeight
+    switch (event.key) {
+      case 'ArrowUp': scroll.scrollTop -= 16; break
+      case 'ArrowDown': scroll.scrollTop += 16; break
+      case 'PageUp': scroll.scrollTop -= step; break
+      case 'PageDown': scroll.scrollTop += step; break
+      case 'Home': scroll.scrollTop = 0; break
+      case 'End': scroll.scrollTop = scroll.scrollHeight; break
+      default: return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
   function stopDragging() {
     if (detachDragListeners) {
       detachDragListeners()
@@ -135,6 +159,7 @@
   $effect(() => stopDragging)
 
   function handlePointerDown(event: PointerEvent) {
+    if (event.button !== 0) return
     event.preventDefault()
     event.stopPropagation()
 
@@ -145,7 +170,7 @@
     dragOffset =
       pointerStartedOnThumb && thumbRect ? event.clientY - thumbRect.top : layout.thumbHeight / 2
 
-    syncScrollFromClientY(event.clientY)
+    if (!pointerStartedOnThumb) syncScrollFromClientY(event.clientY)
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       moveEvent.preventDefault()
@@ -170,10 +195,10 @@
 </script>
 
 {#if height > 0}
-  <!-- FreeCut's scrollbar is pointer-driven and carries no aria-valuenow. -->
-  <!-- svelte-ignore a11y_role_has_required_aria_props -->
   <div
-    class="relative shrink-0"
+    bind:this={scrollbar}
+    {@attach attachWheel}
+    class="relative shrink-0 touch-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary"
     style:height={section === 'single'
       ? `${height}px`
       : `var(--timeline-${section}-pane-height, ${height}px)`}
@@ -183,7 +208,9 @@
     aria-orientation="vertical"
     aria-valuemin={0}
     aria-valuemax={100}
-    tabindex={-1}
+    aria-valuenow={0}
+    tabindex={0}
+    onkeydown={handleKeyDown}
     onpointerdown={handlePointerDown}
   >
     <div bind:this={railEl} class="absolute inset-y-1 inset-x-0.5 rounded-sm bg-secondary/70">

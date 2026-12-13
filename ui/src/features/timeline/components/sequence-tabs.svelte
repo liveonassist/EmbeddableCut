@@ -6,6 +6,7 @@
   import X from '@lucide/svelte/icons/x'
   import { cn } from '@/shared/ui/cn'
   import { select } from '$lib/store.svelte'
+  import { scrollToolStrip } from '../utils/wheel-scroll'
   import {
     DropdownMenu,
     DropdownMenuContent,
@@ -95,6 +96,7 @@
 </script>
 
 <div
+  {@attach scrollToolStrip}
   class="flex items-center gap-1 px-2 py-1 border-b border-border bg-background/60 backdrop-blur-sm text-xs overflow-x-auto"
 >
   <button

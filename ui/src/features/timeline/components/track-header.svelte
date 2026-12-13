@@ -105,7 +105,7 @@
   )
 
   const rowClass = $derived(`
-    flex flex-col overflow-hidden px-1
+    @container flex flex-col justify-center overflow-clip px-1
     cursor-grab active:cursor-grabbing relative
     ${isSelected ? 'bg-primary/10' : trackDisabled ? 'bg-muted/30 hover:bg-muted/40' : 'hover:bg-secondary/50'}
     ${isActive ? 'border-l-3 border-l-primary' : 'border-l-3 border-l-transparent'}
@@ -121,7 +121,7 @@
     {#snippet child({ props })}
       <div
         {...props}
-        class="relative overflow-hidden"
+        class="relative overflow-clip"
         style:height="{track.height}px"
         style:content-visibility="auto"
         style:contain-intrinsic-size="var(--editor-timeline-sidebar-width) {track.height}px"
@@ -136,10 +136,19 @@
           onmousedown={trackDrag.handleDragStart}
         >
           <div
-            class="flex h-6 shrink-0 items-center gap-0.5 overflow-hidden border-b border-border/60"
+            class="sticky flex h-6 shrink-0 items-center gap-0.5"
+            style:inset-block="clamp(0px, 50% - 0.75rem, 1rem)"
           >
             <div class="flex h-5 w-4 shrink-0 items-center justify-center">
               <GripVertical class="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
+            </div>
+            <div class="flex min-w-0 flex-1 items-center gap-1.5 px-1">
+              <span class="min-w-0 truncate text-xs font-semibold leading-none font-mono" title={track.name}
+                >{track.name}</span
+              >
+              <span class="hidden max-w-1/2 truncate text-[10px] leading-none text-muted-foreground @min-[210px]:block"
+                >{itemCountLabel}</span
+              >
             </div>
             <!-- Disable Button -->
             <Button
@@ -229,14 +238,6 @@
             </Button>
           </div>
 
-          <div class="flex min-h-0 flex-1 items-center gap-1.5 overflow-hidden px-1.5">
-            <span class="min-w-0 truncate text-xs font-semibold leading-none font-mono"
-              >{track.name}</span
-            >
-            <span class="shrink-0 text-[10px] leading-none text-muted-foreground"
-              >{itemCountLabel}</span
-            >
-          </div>
         </div>
       </div>
     {/snippet}

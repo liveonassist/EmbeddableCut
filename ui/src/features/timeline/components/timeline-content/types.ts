@@ -20,6 +20,7 @@ export interface TimelineContentProps {
   videoPaneHeight?: number
   audioPaneHeight?: number
   onSectionDividerMouseDown?: (event: MouseEvent) => void
+  onSectionDividerDoubleClick?: () => void
   onZoomHandlersReady?: (handlers: TimelineZoomHandlers) => void
 }
 
