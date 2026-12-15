@@ -379,7 +379,8 @@ export function layoutTextBlock(
   }
 
   let background: TextBlockBackground | undefined
-  if (style.backgroundColor && lines.length > 0) {
+  // A text with no words draws nothing, not an empty box where they'd go.
+  if (style.backgroundColor && lines.some((line) => line.text.length > 0)) {
     const maxLineWidth = Math.max(...lines.map((line) => line.width))
     const backgroundCenterX =
       style.textAlign === 'left'

@@ -146,6 +146,13 @@ describe('layoutTextBlock', () => {
     expect(bg.x).toBeCloseTo(800 / 2 - bg.width / 2)
     expect(bg.radius).toBe(12)
   })
+
+  it('has no background box without words', () => {
+    for (const text of ['', '\n\n']) {
+      const item = baseTextItem({ text, backgroundColor: '#ffffff', textPadding: 12 })
+      expect(layoutTextBlock(item, 800, 300, makeMeasurer()).background).toBeUndefined()
+    }
+  })
 })
 
 describe('inline span flow (spanLayout: inline)', () => {
