@@ -13,7 +13,6 @@ const playbackStateMocks = vi.hoisted(() => ({
     playing: false,
     transportPlaybackRate: 1,
     resolvedVolume: 1,
-    resolvedPitchShiftSemitones: 0,
     resolvedAudioEqStages: [] as (typeof DEFAULT_AUDIO_EQ_SETTINGS)[],
   },
 }))
@@ -51,6 +50,7 @@ const soundTouchWorkletMocks = vi.hoisted(() => ({
 }))
 const workletNodeMocks = vi.hoisted(() => ({
   messages: [] as unknown[],
+  receive: (_data: unknown) => {},
 }))
 
 // React re-ran the hook on every render; here each read re-reads the props so
@@ -80,9 +80,14 @@ vi.mock('@/runtime/composition-runtime/utils/soundtouch-preview-worklet', () => 
     soundTouchWorkletMocks.prepareAudioBufferForSoundTouchPreview,
   SOUND_TOUCH_PREVIEW_PROCESSOR_NAME: 'soundtouch-preview-processor',
 }))
+const gizmoState = vi.hoisted(() => ({
+  activeGizmo: null,
+  preview: null as Record<string, { properties: Record<string, number> }> | null,
+}))
 vi.mock('@/runtime/composition-runtime/deps/stores', () => ({
   useGizmoStore: {
-    getState: () => ({ activeGizmo: null }),
+    getState: () => gizmoState,
+    subscribe: () => () => {},
   },
   usePlaybackStore: {
     getState: () => ({ isPlaying: false, previewFrame: null }),
@@ -112,9 +117,9 @@ describe('SoundTouchWorkletAudio', () => {
       playing: false,
       transportPlaybackRate: 1,
       resolvedVolume: 1,
-      resolvedPitchShiftSemitones: 0,
       resolvedAudioEqStages: [],
     }
+    gizmoState.preview = null
     workletNodeMocks.messages = []
     vi.stubGlobal(
       'AudioWorkletNode',
@@ -123,6 +128,10 @@ describe('SoundTouchWorkletAudio', () => {
           postMessage: (message: unknown) => {
             workletNodeMocks.messages.push(message)
           },
+          onmessage: null as ((event: { data: unknown }) => void) | null,
+        }
+        constructor() {
+          workletNodeMocks.receive = (data) => this.port.onmessage?.({ data })
         }
         connect() {}
         disconnect() {}
@@ -237,11 +246,154 @@ describe('SoundTouchWorkletAudio', () => {
       expect(workletNodeMocks.messages).toContainEqual({
         type: 'set-pitch',
         pitch: 1,
+        cuts: [],
       })
       expect(workletNodeMocks.messages).toContainEqual({
         type: 'set-playing',
         playing: true,
       })
+    })
+  })
+
+  it("gives the worklet a merged segment's later clip pitch preview from its cut before the playhead reaches it", async () => {
+    gizmoState.preview = { 'item-2': { properties: { audioPitchSemitones: 5 } } }
+    soundTouchWorkletMocks.ensureSoundTouchPreviewWorkletLoaded.mockResolvedValue(true)
+
+    render(SoundTouchWorkletAudio, {
+      audioBuffer: makeAudioBuffer(12),
+      itemId: 'item-1',
+      durationInFrames: 240,
+      playbackRate: 1,
+      trimBefore: 30,
+      sourceFps: 30,
+      parts: [
+        {
+          itemId: 'item-1',
+          startFrame: 0,
+          durationInFrames: 90,
+          volumeDb: 0,
+          audioPitchSemitones: 0,
+          audioPitchCents: 0,
+          audioEqStages: [],
+        },
+        {
+          itemId: 'item-2',
+          startFrame: 90,
+          durationInFrames: 150,
+          volumeDb: 0,
+          audioPitchSemitones: 0,
+          audioPitchCents: 0,
+          audioEqStages: [],
+        },
+      ],
+    })
+
+    // Item 2 starts 4 s into its source: 1 s trimmed, then item 1's 3 s.
+    await waitFor(() => {
+      expect(workletNodeMocks.messages).toContainEqual({
+        type: 'set-pitch',
+        pitch: 1,
+        cuts: [{ frame: 4 * 48000, pitch: 2 ** (5 / 12) }],
+      })
+    })
+  })
+
+  it("gives the worklet each clip's own committed pitch from its cut, under its preview", async () => {
+    // The preview sets semitones only, so item 2 keeps its committed cents.
+    gizmoState.preview = { 'item-2': { properties: { audioPitchSemitones: 4 } } }
+    soundTouchWorkletMocks.ensureSoundTouchPreviewWorkletLoaded.mockResolvedValue(true)
+
+    render(SoundTouchWorkletAudio, {
+      audioBuffer: makeAudioBuffer(12),
+      itemId: 'item-1',
+      durationInFrames: 240,
+      playbackRate: 1,
+      trimBefore: 30,
+      sourceFps: 30,
+      audioPitchSemitones: 2,
+      audioPitchCents: 0,
+      parts: [
+        {
+          itemId: 'item-1',
+          startFrame: 0,
+          durationInFrames: 90,
+          volumeDb: 0,
+          audioPitchSemitones: 2,
+          audioPitchCents: 0,
+          audioEqStages: [],
+        },
+        {
+          itemId: 'item-2',
+          startFrame: 90,
+          durationInFrames: 150,
+          volumeDb: 0,
+          audioPitchSemitones: -3,
+          audioPitchCents: 50,
+          audioEqStages: [],
+        },
+      ],
+    })
+
+    await waitFor(() => {
+      expect(workletNodeMocks.messages).toContainEqual({
+        type: 'set-pitch',
+        pitch: 2 ** (2 / 12),
+        cuts: [{ frame: 4 * 48000, pitch: 2 ** (4.5 / 12) }],
+      })
+    })
+  })
+
+  it('reports ready while playing only once the worklet renders', async () => {
+    playbackStateMocks.current = { ...playbackStateMocks.current, frame: 30, playing: true }
+    soundTouchWorkletMocks.ensureSoundTouchPreviewWorkletLoaded.mockResolvedValue(true)
+    const onReady = vi.fn()
+
+    render(SoundTouchWorkletAudio, {
+      audioBuffer: makeAudioBuffer(4),
+      itemId: 'item-1',
+      durationInFrames: 120,
+      playbackRate: 1,
+      onReady,
+    })
+
+    await waitFor(() => {
+      expect(workletNodeMocks.messages).toContainEqual(
+        expect.objectContaining({ type: 'append-source' }),
+      )
+    })
+    expect(onReady).not.toHaveBeenCalled()
+
+    workletNodeMocks.receive({ type: 'rendering' })
+    expect(onReady).toHaveBeenCalled()
+  })
+
+  it('reports ready while paused once a decoded window holds the playhead', async () => {
+    playbackStateMocks.current = { ...playbackStateMocks.current, frame: 90 }
+    soundTouchWorkletMocks.ensureSoundTouchPreviewWorkletLoaded.mockResolvedValue(true)
+    const onReady = vi.fn()
+    const props = {
+      itemId: 'item-1',
+      durationInFrames: 240,
+      playbackRate: 1,
+      onReady,
+    }
+
+    // The playhead is 3 s in; the first window runs 0-2 s.
+    const { rerender } = render(SoundTouchWorkletAudio, {
+      ...props,
+      audioBuffer: makeAudioBuffer(2),
+      sourceStartOffsetSec: 0,
+    })
+    await waitFor(() => {
+      expect(workletNodeMocks.messages).toContainEqual(
+        expect.objectContaining({ type: 'append-source', startFrame: 0 }),
+      )
+    })
+    expect(onReady).not.toHaveBeenCalled()
+
+    await rerender({ ...props, audioBuffer: makeAudioBuffer(2), sourceStartOffsetSec: 2 })
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalled()
     })
   })
 

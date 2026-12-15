@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { useGizmoStore } from '@/runtime/composition-runtime/deps/stores'
   import { usePlaybackStore } from '@/runtime/composition-runtime/deps/stores'
   import { getAudioTargetTimeSeconds } from '@/runtime/composition-runtime/utils/video-timing'
@@ -16,6 +17,7 @@
     type PreviewClipAudioGraph,
   } from '@/runtime/composition-runtime/utils/preview-audio-graph'
   import { getBrowserMediaPlaybackRate } from '@/shared/state/playback/shuttle'
+  import { routePreviewOutput } from '../preview-output'
   import { useAudioPlaybackState } from '../hooks/use-audio-playback-state.svelte'
   import type { PitchCorrectedAudioProps } from './types'
 
@@ -68,6 +70,7 @@
     }
     audioRef.current = audio
     graphRef.current = graph
+    $effect(() => routePreviewOutput(graph, playbackState.output, () => playbackState.resolvedVolume))
     audio.volume = 1
     audio.muted = false
 
@@ -84,7 +87,16 @@
       return
     }
 
+    const reportReady = () => {
+      if (audio.readyState >= 3 && (!audio.paused || !playing)) props.onReady?.()
+    }
+    audio.addEventListener('playing', reportReady)
+    audio.addEventListener('canplay', reportReady)
+    untrack(reportReady)
+
     return () => {
+      audio.removeEventListener('playing', reportReady)
+      audio.removeEventListener('canplay', reportReady)
       audioRef.current = null
       sourceNodeRef.current?.disconnect()
       sourceNodeRef.current = null

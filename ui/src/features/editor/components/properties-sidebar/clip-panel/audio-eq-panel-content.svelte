@@ -8,6 +8,7 @@
   import { demixValue } from '../utils/mixed-value'
   import type { AudioEqPatch } from './audio-eq-types'
   import { getAudioSectionItems } from './audio-section-utils'
+  import { clearPreviewAfterCommit } from './clear-preview-after-commit'
   import {
     getEqControlsDisabled,
     getEqPresetPlaceholder,
@@ -164,16 +165,22 @@
     if (isTrackMode || itemIds.length === 0) {
       return
     }
-    useGizmoStore.getState().clearPreviewForItems(itemIds)
+    clearPreviewAfterCommit(itemIds)
   }
+
+  // Compared by value: `itemIds` is a new array whenever an item changes, and
+  // a run per commit would drop the item's live previews before playback has
+  // the commit.
+  const itemIdsKey = $derived(itemIds.join('\0'))
 
   $effect(() => {
     if (isTrackMode) {
       return
     }
+    void itemIdsKey
     // The cleanup clears the previews of the items this run saw, as React's
     // closure did, so read them now.
-    const ids = itemIds
+    const ids = untrack(() => itemIds)
 
     return () => {
       if (previewThrottle) {
@@ -232,7 +239,7 @@
     } else {
       const normalizedPatch = toTimelineEqPatch(patch)
       itemIds.forEach((id) => updateItem(id, normalizedPatch))
-      queueMicrotask(() => clearClipEqPreview())
+      clearClipEqPreview()
     }
   }
 
@@ -251,7 +258,7 @@
     } else {
       const patch = buildTimelineEqPatchFromResolvedSettings(preset.settings)
       itemIds.forEach((id) => updateItem(id, patch))
-      queueMicrotask(() => clearClipEqPreview())
+      clearClipEqPreview()
     }
   }
 

@@ -21,16 +21,20 @@ import {
 
 /**
  * Windowed audio processing bounds decoded PCM memory, but only pays off past
- * this export duration.
+ * this export duration of full-length mix buffers.
  */
 const WINDOWED_AUDIO_MIN_DURATION_SECONDS = 5 * 60
 
 export interface WindowedAudioProcessingOptions {
   hasAudioContent: boolean
   durationSeconds: number
+  /** Full-length buffers a whole-timeline mix holds: the mix and each sidechain bus. */
+  mixBufferCount: number
+  /** A range whose sidechains hear the audio before it, which only the windowed mixer runs. */
+  sidechainPreroll: boolean
   /**
    * Deferred so the capability probe keeps its original short-circuit: it must
-   * not be consulted for silent or short exports.
+   * not be consulted for silent exports, or short ones without a preroll.
    */
   supportsWindowedProcessing: () => boolean
 }
@@ -38,7 +42,8 @@ export interface WindowedAudioProcessingOptions {
 export function shouldUseWindowedAudioProcessing(options: WindowedAudioProcessingOptions): boolean {
   return (
     options.hasAudioContent &&
-    options.durationSeconds >= WINDOWED_AUDIO_MIN_DURATION_SECONDS &&
+    (options.sidechainPreroll ||
+      options.durationSeconds * options.mixBufferCount >= WINDOWED_AUDIO_MIN_DURATION_SECONDS) &&
     options.supportsWindowedProcessing()
   )
 }

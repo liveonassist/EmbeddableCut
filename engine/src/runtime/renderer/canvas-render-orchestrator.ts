@@ -40,6 +40,7 @@ import {
   shouldUseWindowedAudioProcessing,
   summarizeCompositionForRender,
 } from './render-export-policy'
+import { countSidechainBuses } from './audio/sidechain-mix'
 
 // Subsystems
 import { createCompositionRenderer } from './client-render-engine'
@@ -651,6 +652,8 @@ export async function renderComposition(options: RenderEngineOptions): Promise<C
   const useWindowedAudio = shouldUseWindowedAudioProcessing({
     hasAudioContent: compositionHasAudio,
     durationSeconds,
+    mixBufferCount: 1 + countSidechainBuses(composition.tracks),
+    sidechainPreroll: composition.sidechainPreroll !== undefined,
     supportsWindowedProcessing: () => canvasAudio.supportsWindowedAudioProcessing(composition),
   })
 
@@ -1209,6 +1212,8 @@ export async function renderAudioOnly(options: AudioRenderOptions): Promise<Clie
   const useWindowedAudio = shouldUseWindowedAudioProcessing({
     hasAudioContent: true,
     durationSeconds,
+    mixBufferCount: 1 + countSidechainBuses(composition.tracks),
+    sidechainPreroll: composition.sidechainPreroll !== undefined,
     supportsWindowedProcessing: () => canvasAudio.supportsWindowedAudioProcessing(composition),
   })
 

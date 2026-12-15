@@ -209,6 +209,7 @@
       {trimBefore}
       {sourceFps}
       volume={props.volume ?? 0}
+      trackVolumeDb={props.trackVolumeDb}
       {playbackRate}
       {isReversed}
       {reverseSourceEnd}
@@ -225,6 +226,7 @@
       audioFadeOutCurveX={props.audioFadeOutCurveX ?? 0.52}
       audioEqStages={props.audioEqStages}
       clipFadeSpans={props.clipFadeSpans}
+      parts={props.parts}
       contentStartOffsetFrames={props.contentStartOffsetFrames}
       contentEndOffsetFrames={props.contentEndOffsetFrames}
       fadeInDelayFrames={props.fadeInDelayFrames}
@@ -232,6 +234,7 @@
       crossfadeFadeIn={props.crossfadeFadeIn}
       crossfadeFadeOut={props.crossfadeFadeOut}
       volumeMultiplier={props.volumeMultiplier ?? 1}
+      onReady={props.onReady}
     />
   {/snippet}
   <SoundTouchWorkletAudio
@@ -244,6 +247,7 @@
     sourceStartOffsetSec={source.sourceStartOffsetSec}
     isComplete={source.isComplete}
     volume={props.volume ?? 0}
+    trackVolumeDb={props.trackVolumeDb}
     {playbackRate}
     {isReversed}
     {reverseSourceEnd}
@@ -260,6 +264,7 @@
     audioFadeOutCurveX={props.audioFadeOutCurveX ?? 0.52}
     audioEqStages={props.audioEqStages}
     clipFadeSpans={props.clipFadeSpans}
+    parts={props.parts}
     contentStartOffsetFrames={props.contentStartOffsetFrames}
     contentEndOffsetFrames={props.contentEndOffsetFrames}
     fadeInDelayFrames={props.fadeInDelayFrames}
@@ -267,5 +272,6 @@
     crossfadeFadeIn={props.crossfadeFadeIn}
     crossfadeFadeOut={props.crossfadeFadeOut}
     volumeMultiplier={props.volumeMultiplier ?? 1}
+    onReady={props.onReady}
   />
 {/if}

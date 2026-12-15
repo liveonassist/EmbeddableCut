@@ -20,9 +20,18 @@ export interface SoundTouchSetTempoMessage {
   tempo: number
 }
 
+/** Where a later clip of a merged segment starts, in source frames, and its pitch. */
+export interface SoundTouchPitchCut {
+  frame: number
+  pitch: number
+}
+
 export interface SoundTouchSetPitchMessage {
   type: 'set-pitch'
+  /** The pitch before the first cut. */
   pitch: number
+  /** Ascending by frame. */
+  cuts?: SoundTouchPitchCut[]
 }
 
 export interface SoundTouchSetPlayingMessage {
@@ -32,6 +41,11 @@ export interface SoundTouchSetPlayingMessage {
 
 export interface SoundTouchResetMessage {
   type: 'reset'
+}
+
+/** From the processor, once: it has rendered audio, so a router can fade over to it. */
+export interface SoundTouchRenderingMessage {
+  type: 'rendering'
 }
 
 export type SoundTouchPreviewProcessorMessage =

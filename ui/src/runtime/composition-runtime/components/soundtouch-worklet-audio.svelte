@@ -4,8 +4,12 @@
   import { useGizmoStore } from '@/runtime/composition-runtime/deps/stores'
   import { usePlaybackStore } from '@/runtime/composition-runtime/deps/stores'
   import { createLogger } from '@/shared/logging/logger'
-  import { getAudioPitchRatioFromSemitones } from '@/shared/utils/audio-pitch'
+  import {
+    getAudioPitchRatioFromSemitones,
+    resolvePreviewAudioPitchShiftSemitones,
+  } from '@/shared/utils/audio-pitch'
   import { getBrowserMediaPlaybackRate } from '@/shared/state/playback/shuttle'
+  import { routePreviewOutput } from './preview-output'
   import { useAudioPlaybackState } from './hooks/use-audio-playback-state.svelte'
   import { useReverseShuttleAudio } from './hooks/use-reverse-shuttle-audio.svelte'
   import { getAudioTargetTimeSeconds } from '@/runtime/composition-runtime/utils/video-timing'
@@ -20,8 +24,12 @@
     prepareAudioBufferForSoundTouchPreview,
     SOUND_TOUCH_PREVIEW_PROCESSOR_NAME,
   } from '@/runtime/composition-runtime/utils/soundtouch-preview-worklet'
-  import type { SoundTouchPreviewProcessorMessage } from '@/runtime/composition-runtime/utils/soundtouch-preview-shared'
+  import type {
+    SoundTouchPreviewProcessorMessage,
+    SoundTouchRenderingMessage,
+  } from '@/runtime/composition-runtime/utils/soundtouch-preview-shared'
   import type { SoundTouchWorkletAudioProps } from './soundtouch-worklet-audio-types'
+  import { useStoreSelector } from '../../use-sync-external-store.svelte'
 
   const log = createLogger('SoundTouchWorkletAudio')
   const SEEK_TOLERANCE_SECONDS = 0.05
@@ -45,8 +53,27 @@
   const playing = $derived(playbackState.playing)
   const transportPlaybackRate = $derived(playbackState.transportPlaybackRate)
   const finalVolume = $derived(playbackState.resolvedVolume)
-  const resolvedPitchShiftSemitones = $derived(playbackState.resolvedPitchShiftSemitones)
   const resolvedAudioEqStages = $derived(playbackState.resolvedAudioEqStages)
+
+  // Every clip of a merged segment keeps its own pitch and pitch preview.
+  // SoundTouch has processed the audio past a cut by the time the playhead
+  // reaches it, so the worklet takes each clip's pitch with the source frame it
+  // starts at.
+  const pitchParts = $derived(props.parts ?? [props])
+  const partPreviews = useStoreSelector(useGizmoStore, (state) =>
+    pitchParts.map((part) => state.preview?.[part.itemId]?.properties),
+  )
+  const partPitches = $derived(
+    pitchParts.map((part, index) =>
+      getAudioPitchRatioFromSemitones(
+        resolvePreviewAudioPitchShiftSemitones({
+          base: part,
+          preview: partPreviews.current[index],
+          additionalSemitones: props.audioPitchShiftSemitones,
+        }),
+      ),
+    ),
+  )
 
   const isReverseShuttle = $derived(transportPlaybackRate < 0)
   const mediaPlaybackRate = $derived(
@@ -109,6 +136,7 @@
       return
     }
     graphRef.current = graph
+    $effect(() => routePreviewOutput(graph, playbackState.output, () => playbackState.resolvedVolume))
 
     let cancelled = false
     const teardownNode = () => {
@@ -155,6 +183,9 @@
         }
 
         node.connect(graph.sourceInputNode)
+        node.port.onmessage = (event: MessageEvent<SoundTouchRenderingMessage>) => {
+          if (event.data.type === 'rendering') props.onReady?.()
+        }
         nodeRef.current = node
 
         // Reapply current gain so the rebuilt graph doesn't start silent
@@ -235,10 +266,29 @@
   })
 
   $effect(() => {
+    const pitches = partPitches
+    const parts = props.parts ?? []
+    const effectiveSourceFps = sourceFps ?? fps
     if (!nodeReady) return
+    const graph = graphRef.current
+    if (!graph) return
     postMessage({
       type: 'set-pitch',
-      pitch: getAudioPitchRatioFromSemitones(resolvedPitchShiftSemitones),
+      pitch: pitches[0] ?? 1,
+      cuts: parts.slice(1).map((part, index) => ({
+        frame: Math.floor(
+          getAudioTargetTimeSeconds(
+            trimBefore,
+            effectiveSourceFps,
+            part.startFrame,
+            playbackRate,
+            fps,
+            isReversed,
+            reverseSourceEnd,
+          ) * graph.context.sampleRate,
+        ),
+        pitch: pitches[index + 1] ?? 1,
+      })),
     })
   })
 
@@ -269,6 +319,22 @@
           },
           [leftChannel, rightChannel],
         )
+        // Playing, the worklet's 'rendering' message says it's ready: a new
+        // node starts a render callback late. Paused, it's ready once it holds
+        // the playhead, which a window decoded from the clip's start may not.
+        if (playing && frame >= 0) return
+        const playheadSec = getAudioTargetTimeSeconds(
+          trimBefore,
+          sourceFps ?? fps,
+          Math.max(0, frame),
+          playbackRate,
+          fps,
+          isReversed,
+          reverseSourceEnd,
+        )
+        if (playheadSec >= startOffsetSec && playheadSec < startOffsetSec + buffer.duration) {
+          props.onReady?.()
+        }
       })
       .catch((error) => {
         if (cancelled) return

@@ -171,6 +171,7 @@
     {isReversed}
     {reverseSourceEnd}
     {audioVolume}
+    audioOutput={audioState.output}
     audioEqStages={audioState.resolvedAudioEqStages}
     onError={handleError}
     fitMode="fill"

@@ -70,6 +70,10 @@ Breaking changes are allowed when they make the format better; pre-1.0 they land
 
 EmbeddableCut forked the project schema from FreeCut's at version 15, then collapsed those fifteen versions into a new version 1 and dropped their migrations. Projects saved before the reset, FreeCut's included, aren't read: one without a `schemaVersion` is refused as too old, and one at 2 to 15 as too new, since those numbers now belong to EmbeddableCut's own later versions. From version 1 on, the project schema changes with a bump and a migration, pre-1.0 included.
 
+A track being ducked carries optional `sidechain` settings. `sourceTrackIds` lists one or more distinct source tracks in the same timeline. An absent sidechain leaves the mix unchanged.
+
+A composition made as a compound clip carries optional `trackSources`: for each of its track IDs, the track in the parent timeline it was compounded from, which dissolving returns clips to when that track is still free. A composition without it dissolves onto the wrapper's lane and the free lanes above it, as older ones always have.
+
 Fields EmbeddableCut added before the full fork, without a bump, which projects from before them simply lack:
 
 | Field | Type | Meaning |

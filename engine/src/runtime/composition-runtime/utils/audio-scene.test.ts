@@ -1,10 +1,12 @@
 // @vitest-environment node
 
 import { describe, expect, it } from 'vite-plus/test'
+import type { AudioItem } from '@/types/timeline'
 import {
   buildCompoundAudioTransitionSegments,
   buildStandaloneAudioSegments,
   buildTransitionVideoAudioSegments,
+  getAudioSegmentPartAt,
 } from './audio-scene'
 
 describe('audio scene', () => {
@@ -53,6 +55,122 @@ describe('audio scene', () => {
         volumeDb: -3,
       }),
     ])
+  })
+
+  it('keeps each clip of a merged standalone segment as a part at its own level', () => {
+    const clip = (id: string, from: number, durationInFrames: number, volume = 0) => ({
+      id,
+      type: 'audio' as const,
+      trackId: 'track-1',
+      from,
+      durationInFrames,
+      src: 'audio.mp3',
+      label: id,
+      mediaId: 'media-1',
+      sourceStart: from,
+      sourceFps: 30,
+      volume,
+      muted: false,
+      trackVolumeDb: -3,
+      trackVisible: true,
+    })
+
+    const segments = buildStandaloneAudioSegments(
+      [clip('a', 0, 30), clip('b', 30, 30), clip('c', 75, 15), clip('d', 90, 10, -6)],
+      30,
+    )
+
+    expect(segments).toEqual([
+      expect.objectContaining({
+        itemId: 'a',
+        durationInFrames: 60,
+        parts: [
+          expect.objectContaining({
+            itemId: 'a',
+            startFrame: 0,
+            durationInFrames: 30,
+            volumeDb: -3,
+          }),
+          expect.objectContaining({
+            itemId: 'b',
+            startFrame: 30,
+            durationInFrames: 30,
+            volumeDb: -3,
+          }),
+        ],
+      }),
+      // A gain edit on one clip doesn't split the segment, so it can't open a gap in playback.
+      expect.objectContaining({
+        itemId: 'c',
+        durationInFrames: 25,
+        parts: [
+          expect.objectContaining({
+            itemId: 'c',
+            startFrame: 0,
+            durationInFrames: 15,
+            volumeDb: -3,
+          }),
+          expect.objectContaining({
+            itemId: 'd',
+            startFrame: 15,
+            durationInFrames: 10,
+            volumeDb: -9,
+          }),
+        ],
+      }),
+    ])
+  })
+
+  it('keeps a continuous cut merged across pitch and EQ, each clip at its own', () => {
+    const clip = (id: string, from: number, overrides: Partial<AudioItem> = {}) => ({
+      id,
+      type: 'audio' as const,
+      trackId: 'track-1',
+      from,
+      durationInFrames: 30,
+      src: 'audio.mp3',
+      label: id,
+      mediaId: 'media-1',
+      sourceStart: from,
+      sourceFps: 30,
+      muted: false,
+      trackVolumeDb: 0,
+      trackAudioEq: { lowGainDb: 4 },
+      trackVisible: true,
+      ...overrides,
+    })
+    const clips = [
+      clip('a', 0),
+      clip('b', 30, { audioPitchSemitones: 5, audioPitchCents: -20, audioEqHighGainDb: 6 }),
+    ]
+
+    // A pitch or EQ commit on one clip can't split the segment and open a gap in playback.
+    for (const segments of [
+      buildStandaloneAudioSegments(clips, 30),
+      buildTransitionVideoAudioSegments(clips, [], 30),
+    ]) {
+      expect(segments).toHaveLength(1)
+      expect(segments[0]!.parts).toEqual([
+        expect.objectContaining({
+          itemId: 'a',
+          audioPitchSemitones: 0,
+          audioPitchCents: 0,
+          audioEqStages: [
+            expect.objectContaining({ lowGainDb: 4 }),
+            expect.objectContaining({ highGainDb: 0 }),
+          ],
+        }),
+        expect.objectContaining({
+          itemId: 'b',
+          audioPitchSemitones: 5,
+          audioPitchCents: -20,
+          audioEqStages: [
+            expect.objectContaining({ lowGainDb: 4 }),
+            expect.objectContaining({ highGainDb: 6 }),
+          ],
+        }),
+      ])
+    }
   })
 
   it('adds track gain to clip gain for standalone audio', () => {
@@ -232,6 +350,69 @@ describe('audio scene', () => {
         crossfadeFadeIn: 10,
       }),
     ])
+  })
+
+  it('starts the parts of a merged video segment after its transition pre-roll', () => {
+    const clip = (id: string, mediaId: string, from: number) => ({
+      id,
+      type: 'video' as const,
+      trackId: 'track-1',
+      from,
+      durationInFrames: 30,
+      src: `${mediaId}.mp4`,
+      label: id,
+      mediaId,
+      sourceStart: from,
+      sourceDuration: 300,
+      sourceFps: 30,
+      muted: false,
+      trackVolumeDb: 0,
+      trackVisible: true,
+    })
+
+    const segments = buildTransitionVideoAudioSegments(
+      [clip('x', 'media-x', 0), clip('a', 'media-1', 30), clip('b', 'media-1', 60)],
+      [
+        {
+          id: 'transition-1',
+          type: 'crossfade',
+          leftClipId: 'x',
+          rightClipId: 'a',
+          trackId: 'track-1',
+          durationInFrames: 10,
+          timing: 'linear',
+          presentation: 'fade',
+        },
+      ],
+      30,
+    )
+
+    const merged = segments.find((segment) => segment.itemId === 'a')!
+    expect(merged).toEqual(
+      expect.objectContaining({
+        from: 25,
+        durationInFrames: 65,
+        parts: [
+          expect.objectContaining({
+            itemId: 'a',
+            startFrame: 5,
+            durationInFrames: 30,
+            volumeDb: 0,
+          }),
+          expect.objectContaining({
+            itemId: 'b',
+            startFrame: 35,
+            durationInFrames: 30,
+            volumeDb: 0,
+          }),
+        ],
+      }),
+    )
+    expect(segments.map((segment) => segment.itemId)).not.toContain('b')
+    // The pre-roll plays the first clip and the cut hands over to the next.
+    expect(getAudioSegmentPartAt(merged.parts, 0)?.itemId).toBe('a')
+    expect(getAudioSegmentPartAt(merged.parts, 34)?.itemId).toBe('a')
+    expect(getAudioSegmentPartAt(merged.parts, 35)?.itemId).toBe('b')
   })
 
   it('uses original audio sources for video-backed audio segments when proxies are active', () => {

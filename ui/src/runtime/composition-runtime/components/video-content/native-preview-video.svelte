@@ -56,6 +56,7 @@
     isReversed?: boolean
     reverseSourceEnd?: number
     audioVolume: number
+    audioOutput?: GainNode
     audioEqStages: ReadonlyArray<ResolvedAudioEqSettings>
     onError: (error: Error) => void
     fitMode?: 'contain' | 'fill'
@@ -162,6 +163,7 @@
     }, 50)
   }
   const audioVolumeRef = { current: untrack(() => audioVolume) }
+  const audioOutputRef = { current: untrack(() => props.audioOutput) }
   const audioEqStagesRef = { current: untrack(() => audioEqStages) }
   const onErrorRef = { current: untrack(() => props.onError) }
   const lastSyncTimeRef = { current: Date.now() }
@@ -221,6 +223,7 @@
   $effect.pre(() => {
     itemIdRef.current = itemId
     audioVolumeRef.current = audioVolume
+    audioOutputRef.current = props.audioOutput
     audioEqStagesRef.current = audioEqStages
     onErrorRef.current = props.onError
     forceCssCompositeRef.current = forceCssComposite
@@ -370,7 +373,7 @@
 
     elementRef.current = element
     syncRegisteredVideoElement(itemIdRef.current, element)
-    applyVideoElementAudioState(element, audioVolumeRef.current, audioEqStagesRef.current)
+    applyVideoElementAudioState(element, audioVolumeRef.current, audioEqStagesRef.current, audioOutputRef.current)
 
     if (initialRequiresVisualSeek) {
       element.pause()
@@ -1050,9 +1053,10 @@
   $effect(() => {
     const volume = audioVolume
     const stages = audioEqStages
+    const output = props.audioOutput
     const video = elementRef.current
     if (!video) return
-    applyVideoElementAudioState(video, volume, stages)
+    applyVideoElementAudioState(video, volume, stages, output)
   })
 
   // When premounted, frame will be negative. Hide the video until it's visible.

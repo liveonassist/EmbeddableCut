@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-  import { getMixerLiveGain, setMixerLiveGains } from '@/shared/state/mixer-live-gain'
+  import { setLiveMasterBusDb } from '@/shared/state/mixer-live-gain'
   import {
     clearLiveBusVolumeOverride,
     linearLevelToPercent,
@@ -25,7 +25,6 @@
     isPlaying: boolean
     volumeDb: number
     muted: boolean
-    allItemIds: string[]
     onVolumeChange: (volumeDb: number) => void
     onMuteToggle: () => void
     onEqToggle?: () => void
@@ -37,7 +36,6 @@
     isPlaying,
     volumeDb,
     muted,
-    allItemIds,
     onVolumeChange,
     onMuteToggle,
     onEqToggle,
@@ -55,9 +53,6 @@
   let dragOffsetPercent = 0
   // svelte-ignore state_referenced_locally
   let latestDb = volumeDb
-  // svelte-ignore state_referenced_locally
-  let dragStartDb = volumeDb
-  let dragStartGains = new Map<string, number>()
 
   // Sync from props when not dragging
   $effect.pre(() => {
@@ -74,23 +69,19 @@
       dbReadout.textContent = formatFaderDb(db)
       dbReadout.className = `text-[10px] font-mono py-0.5 leading-none ${faderDbColor(db)}`
     }
-    // Apply live gain to all items (bus = master gain offset)
-    const gainRatio = Math.pow(10, (db - dragStartDb) / 20)
-    setMixerLiveGains(
-      allItemIds.map((id) => ({
-        itemId: id,
-        gain: (dragStartGains.get(id) ?? 1) * gainRatio,
-      })),
-    )
+    setLiveMasterBusDb(db)
     setLiveBusVolumeOverride(db)
+  }
+
+  function endLiveBusDrag() {
+    setLiveMasterBusDb(null)
+    clearLiveBusVolumeOverride()
   }
 
   function handlePointerDown(e: PointerEvent & { currentTarget: HTMLDivElement }) {
     e.preventDefault()
     e.currentTarget.setPointerCapture?.(e.pointerId)
     isDragging = true
-    dragStartDb = latestDb
-    dragStartGains = new Map(allItemIds.map((id) => [id, getMixerLiveGain(id)]))
     dragOffsetPercent = dragOffsetPercentFromPointerEvent(track, e, latestDb)
     const percent = percentFromPointerEvent(track, e)
     const adjustedPercent = Math.max(0, Math.min(100, percent + dragOffsetPercent))
@@ -116,7 +107,7 @@
       target.releasePointerCapture?.(pointerId)
     }
     onVolumeChange(latestDb)
-    clearLiveBusVolumeOverride()
+    endLiveBusDrag()
   }
 
   function handlePointerUp(e: PointerEvent & { currentTarget: HTMLDivElement }) {
@@ -128,7 +119,7 @@
     isDragging = false
     dragOffsetPercent = 0
     applyBusDragValue(volumeDb)
-    clearLiveBusVolumeOverride()
+    endLiveBusDrag()
   }
 
   $effect(() => {
@@ -138,7 +129,7 @@
   function handleDoubleClick() {
     applyBusDragValue(0)
     onVolumeChange(0)
-    clearLiveBusVolumeOverride()
+    endLiveBusDrag()
   }
 
   // Smooth the bus meter with CSS transitions rather than rAF
@@ -199,6 +190,8 @@
         EQ
       </button>
     </div>
+
+    <div class="shrink-0" style:height="var(--duck-row)"></div>
 
     <!-- Mute button — aligned with S/M row -->
     <div class="flex justify-center py-0.5 shrink-0">

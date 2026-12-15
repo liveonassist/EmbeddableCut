@@ -804,14 +804,12 @@ export async function renderProject(input: HeadlessProjectInput): Promise<Headle
     projectFps,
     fps,
   )
+  // A range given by one end runs from the start, or to the end of the timeline.
   const hasExplicitRange = input.inPoint != null || input.outPoint != null
-  const inPoint = hasExplicitRange
-    ? (input.inPoint ?? null)
-    : renderWholeProject
-      ? null
-      : main.inPoint
+  const inPoint = hasExplicitRange ? (input.inPoint ?? 0) : renderWholeProject ? null : main.inPoint
   const outPoint = hasExplicitRange
-    ? (input.outPoint ?? null)
+    ? (input.outPoint ??
+      Math.max(0, ...main.items.map((item) => item.from + item.durationInFrames)))
     : renderWholeProject
       ? null
       : main.outPoint

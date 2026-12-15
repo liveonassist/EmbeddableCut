@@ -17,6 +17,7 @@ vi.mock('@/infrastructure/storage', async (importOriginal) => {
 })
 
 import { useProjectStore } from '@/features/timeline/deps/projects'
+import { usePlaybackStore } from '@/shared/state/playback'
 import { resetTimelineCompositionTestState, setTimelineState } from '../test-helpers'
 import { useItemsStore } from './items-store'
 import { useTimelineCommandStore } from './timeline-command-store'
@@ -103,6 +104,50 @@ describe('timeline-command-store undo/redo', () => {
 
     expect(useItemsStore.getState().itemById['audio-1']?.volume).toBe(0)
     expect(useItemsStore.getState().itemById['audio-2']).toBe(untouched)
+  })
+
+  it('leaves the playhead where it is on undo and redo', () => {
+    setTimelineState({
+      tracks: [
+        {
+          id: 'track-a1',
+          name: 'A1',
+          kind: 'audio',
+          height: 80,
+          locked: false,
+          visible: true,
+          muted: false,
+          solo: false,
+          order: 0,
+          items: [],
+        },
+      ],
+      items: [
+        {
+          id: 'audio-1',
+          type: 'audio',
+          trackId: 'track-a1',
+          from: 0,
+          durationInFrames: 90,
+          label: 'voiceover.wav',
+          src: 'blob:audio',
+          mediaId: 'media-a1',
+          volume: 0,
+        },
+      ],
+    })
+    usePlaybackStore.getState().setCurrentFrame(12)
+    updateItem('audio-1', { volume: -9.5 })
+
+    usePlaybackStore.getState().setCurrentFrame(60)
+    useTimelineCommandStore.getState().undo()
+    expect(useItemsStore.getState().itemById['audio-1']?.volume).toBe(0)
+    expect(usePlaybackStore.getState().currentFrame).toBe(60)
+
+    usePlaybackStore.getState().setCurrentFrame(75)
+    useTimelineCommandStore.getState().redo()
+    expect(useItemsStore.getState().itemById['audio-1']?.volume).toBe(-9.5)
+    expect(usePlaybackStore.getState().currentFrame).toBe(75)
   })
 
   it('undos and redos current project metadata changes through the shared history', async () => {

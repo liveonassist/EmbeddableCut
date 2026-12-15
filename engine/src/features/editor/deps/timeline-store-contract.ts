@@ -87,6 +87,7 @@ export {
   removeTransition,
   setInPoint,
   setOutPoint,
+  setTracks,
   toggleSnap,
   updateItem,
   updateItemsTransform,

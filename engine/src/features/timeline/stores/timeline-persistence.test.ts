@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { Project, ProjectTimeline } from '@/types/project'
 import type { CompositionItem, TextItem } from '@/types/timeline'
 import {
+  makeTimelineAudioItem,
   makeTimelineTrack,
   makeTimelineVideoItem,
   resetTimelineCompositionTestState,
@@ -1233,6 +1234,78 @@ describe('timeline persistence (saveTimeline / loadTimeline)', () => {
       expect(itemsState.items[0]!.id).toBe('i1')
       expect(useTimelineSettingsStore.getState().fps).toBe(24)
       expect(playbackMocks.setCurrentFrame).toHaveBeenCalledWith(50)
+    })
+
+    it('keeps empty sidechain tracks when a workspace reload repairs the A/V layout', async () => {
+      const sidechain = {
+        enabled: false,
+        sourceTrackIds: ['voice', 'guest'],
+        thresholdDb: -32,
+        reductionDb: 10,
+        attackSec: 0.02,
+        releaseSec: 0.5,
+      }
+      useItemsStore
+        .getState()
+        .setTracks([
+          makeTimelineTrack({ id: 'first', name: 'Track 1', order: 0 }),
+          makeTimelineTrack({ id: 'music', name: 'A1', kind: 'audio', order: 1, sidechain }),
+          makeTimelineTrack({ id: 'voice', name: 'A2', kind: 'audio', order: 2 }),
+          makeTimelineTrack({ id: 'guest', name: 'A3', kind: 'audio', order: 3 }),
+          makeTimelineTrack({ id: 'unused', name: 'A4', kind: 'audio', order: 4 }),
+        ])
+      useItemsStore.getState().setItems([makeTimelineAudioItem({ trackId: 'first' })])
+      const timeline = JSON.parse(JSON.stringify(buildTimelineFromStores()))
+      useItemsStore.getState().setTracks([])
+      indexedDbMocks.getProject.mockResolvedValue({
+        id: 'project-1',
+        metadata: { fps: 30 },
+        timeline,
+      })
+      mediaValidationMocks.validateProjectMediaReferences.mockResolvedValue([])
+
+      await loadTimeline('project-1')
+
+      expect(useItemsStore.getState().tracks).toMatchObject([
+        { id: 'first', kind: 'audio' },
+        { id: 'music', sidechain },
+        { id: 'voice' },
+        { id: 'guest' },
+      ])
+    })
+
+    it('keeps the tracks a compound clip was made from across a save and reload', async () => {
+      const trackSources = { inner: 'voice' }
+      useItemsStore
+        .getState()
+        .setTracks([makeTimelineTrack({ id: 'voice', name: 'A1', kind: 'audio', order: 0 })])
+      useCompositionsStore.getState().setCompositions([
+        {
+          id: 'compound',
+          name: 'Compound',
+          items: [],
+          tracks: [makeTimelineTrack({ id: 'inner', name: 'A1', kind: 'audio', order: 0 })],
+          trackSources,
+          transitions: [],
+          keyframes: [],
+          fps: 30,
+          width: 1920,
+          height: 1080,
+          durationInFrames: 60,
+        },
+      ])
+      const timeline = JSON.parse(JSON.stringify(buildTimelineFromStores()))
+      useCompositionsStore.getState().setCompositions([])
+      indexedDbMocks.getProject.mockResolvedValue({
+        id: 'project-1',
+        metadata: { fps: 30 },
+        timeline,
+      })
+      mediaValidationMocks.validateProjectMediaReferences.mockResolvedValue([])
+
+      await loadTimeline('project-1')
+
+      expect(useCompositionsStore.getState().compositions[0]?.trackSources).toEqual(trackSources)
     })
 
     it('strips persisted clip thumbnail URLs while loading an existing project', async () => {

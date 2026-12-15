@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+  import { t } from '$lib/i18n.svelte'
+  import { showSidechain, sidechainPanel } from '@/shared/state/sidechain.svelte'
   import { linearLevelToPercent } from '../audio-meter-utils'
   import ChannelFader from './channel-fader.svelte'
   import SegmentedMeterBar from './segmented-meter-bar.svelte'
@@ -102,6 +104,24 @@
       >
         EQ
       </button>
+    </div>
+
+    <div class="flex shrink-0 items-center justify-center" style:height="var(--duck-row)">
+      {#if track.duckingMode && track.duckingMode !== 'hidden'}
+        <button
+          type="button"
+          class="h-4 shrink-0 rounded-[3px] border px-1 text-[9px] leading-none font-semibold tracking-wider transition-colors disabled:opacity-50 {track.duckingEnabled
+            ? 'border-primary/50 bg-primary/15 text-primary'
+            : 'border-transparent bg-muted/30 text-muted-foreground hover:bg-muted/70 hover:text-foreground'}"
+          disabled={track.duckingMode === 'locked'}
+          aria-label={t('editor.ducking.open', { track: track.name })}
+          data-tooltip={t('editor.ducking.open', { track: track.name })}
+          aria-expanded={sidechainPanel.trackId === track.id}
+          onclick={() => showSidechain(sidechainPanel.trackId === track.id ? null : track.id)}
+        >
+          DUCK
+        </button>
+      {/if}
     </div>
 
     <!-- Solo / Mute buttons -->

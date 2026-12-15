@@ -8,6 +8,7 @@ import type { AudioEqSettings, ResolvedAudioEqSettings } from '@/types/audio'
 import type { Keyframe as VolumeKeyframe } from '@/types/keyframe'
 import type { AudioItem, VideoItem } from '@/types/timeline'
 import type { Transition } from '@/types/transition'
+import type { ClipRangeTrim } from '@/types/export'
 import { canShareDuckingTarget } from '@/runtime/composition-runtime/utils/audio-ducking'
 import { resolveTransitionWindows } from '@/shared/timeline/transitions/transition-planner'
 import {
@@ -36,6 +37,7 @@ export interface TransitionAudioEntry<TItem extends TransitionAudioItem> {
   audioCodec?: string
   volumeKeyframes?: VolumeKeyframe[]
   itemFrom: number
+  rangeTrim?: ClipRangeTrim
 }
 
 /** How far a transition reaches into each side, plus the overlap fades it implies. */
@@ -324,6 +326,7 @@ function expandTransitionEntry<TItem extends TransitionAudioItem>(params: {
     sourceStartFrame: baseTrimBefore - timelineToSourceFrames(before, speed, fps, sourceFps),
     sourceFps,
     volume: (item.volume ?? 0) + entry.trackVolume,
+    trackVolume: entry.trackVolume,
     ...fades,
     pitchShiftSemitones: getAudioPitchShiftSemitones(item),
     contentStartOffsetFrames: before,
@@ -334,6 +337,7 @@ function expandTransitionEntry<TItem extends TransitionAudioItem>(params: {
       buildClipFadeSpan({
         startFrame: before,
         durationInFrames: item.durationInFrames,
+        cut: entry.rangeTrim,
         ...fades,
       }),
     ],
@@ -435,6 +439,7 @@ function toAudioSegment(segment: ExpandedTransitionAudioSegment): AudioSegment {
     sourceStartFrame: segment.sourceStartFrame,
     sourceFps: segment.sourceFps,
     volume: segment.volume,
+    trackVolume: segment.trackVolume,
     fadeInFrames: segment.fadeInFrames,
     fadeOutFrames: segment.fadeOutFrames,
     fadeInCurve: segment.fadeInCurve,

@@ -28,6 +28,7 @@
     item,
     trimBefore,
     volume,
+    trackVolumeDb,
     playbackRate,
     isReversed,
     reverseSourceEnd,
@@ -41,6 +42,7 @@
     item: TimelineItem
     trimBefore: number
     volume: number
+    trackVolumeDb: number
     playbackRate: number
     isReversed: boolean
     reverseSourceEnd: number
@@ -55,6 +57,7 @@
       itemId: item.id,
       trimBefore,
       volume,
+      trackVolumeDb,
       playbackRate,
       isReversed,
       reverseSourceEnd,
@@ -326,6 +329,7 @@
       item,
       trimBefore: safeTrimBefore,
       volume: (item.volume ?? 0) + trackVolumeDb,
+      trackVolumeDb,
       playbackRate,
       isReversed,
       reverseSourceEnd,
@@ -385,6 +389,7 @@
         item,
         trimBefore,
         volume: (item.volume ?? 0) + trackVolumeDb,
+        trackVolumeDb,
         playbackRate,
         isReversed: item.isReversed === true,
         reverseSourceEnd,

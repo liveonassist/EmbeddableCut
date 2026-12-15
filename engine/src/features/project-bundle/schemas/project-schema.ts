@@ -621,6 +621,21 @@ const timelineItemSchema = z
 // Track Schema
 // ============================================================================
 
+const trackSidechainSchema = z
+  .object({
+    enabled: z.boolean(),
+    sourceTrackIds: z
+      .array(z.string().min(1))
+      .min(1)
+      .refine((ids) => new Set(ids).size === ids.length, 'Source track IDs must be unique')
+      .meta({ uniqueItems: true }),
+    thresholdDb: z.number().min(-80).max(0),
+    reductionDb: z.number().min(0).max(60),
+    attackSec: z.number().min(0).max(5),
+    releaseSec: z.number().min(0).max(5),
+  })
+  .strict()
+
 const trackSchema = z
   .object({
     id: z.string().min(1),
@@ -630,6 +645,7 @@ const trackSchema = z
     visible: z.boolean(),
     muted: z.boolean(),
     solo: z.boolean(),
+    sidechain: trackSidechainSchema.optional(),
     color: z.string().optional(),
     order: z.number().int(),
     parentTrackId: z.string().optional(),
@@ -685,6 +701,7 @@ const compositionSchema = z
     editorKind: z.enum(['sequence', 'composite-2d']).optional(),
     items: z.array(timelineItemSchema),
     tracks: z.array(trackSchema),
+    trackSources: z.record(z.string().min(1), z.string().min(1)).optional(),
     transitions: z.array(transitionSchema).optional(),
     keyframes: z.array(itemKeyframesSchema).optional(),
     fps: z.number().int().min(1).max(240),

@@ -71,17 +71,33 @@ describe('AudioEqPanelContent', () => {
     }
   })
 
-  it('clears clip EQ previews per item after a committed change', async () => {
-    render(AudioEqPanelContent, { targetLabel: 'Clip', items: [AUDIO_ITEM] })
+  it('clears clip EQ previews per item once a commit has reached the preview', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+      frames.push(callback),
+    )
+    const runFrame = () => {
+      for (const callback of frames.splice(0)) callback(performance.now())
+    }
 
-    await fireEvent.click(screen.getByRole('button', { name: 'commit-eq' }))
-    await Promise.resolve()
+    try {
+      render(AudioEqPanelContent, { targetLabel: 'Clip', items: [AUDIO_ITEM] })
 
-    expect(timelineState.updateItem).toHaveBeenCalledWith('item-1', {
-      audioEqLowGainDb: 6,
-      audioEqMidGainDb: 0,
-    })
-    expect(previewState.clearPreviewForItems).toHaveBeenCalledWith(['item-1'])
-    expect(previewState.clearPreview).not.toHaveBeenCalled()
+      await fireEvent.click(screen.getByRole('button', { name: 'commit-eq' }))
+      await Promise.resolve()
+
+      expect(timelineState.updateItem).toHaveBeenCalledWith('item-1', {
+        audioEqLowGainDb: 6,
+        audioEqMidGainDb: 0,
+      })
+      // The preview takes the timeline a frame late.
+      runFrame()
+      expect(previewState.clearPreviewForItems).not.toHaveBeenCalled()
+      runFrame()
+      expect(previewState.clearPreviewForItems).toHaveBeenCalledWith(['item-1'])
+      expect(previewState.clearPreview).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

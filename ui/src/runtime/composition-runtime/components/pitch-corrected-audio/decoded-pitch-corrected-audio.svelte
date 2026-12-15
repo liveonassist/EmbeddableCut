@@ -7,7 +7,6 @@
   import { needsDecodedPitchSourceExtension } from '@/runtime/composition-runtime/utils/decoded-pitch-source'
   import SoundTouchWorkletAudio from '../soundtouch-worklet-audio.svelte'
   import { useAudioPlaybackState } from '../hooks/use-audio-playback-state.svelte'
-  import NativePitchCorrectedAudio from './native-pitch-corrected-audio.svelte'
   import DecodedPitchFallbackAudio from './decoded-pitch-fallback-audio.svelte'
   import {
     PARTIAL_PITCH_EXTENSION_READY_SECONDS,
@@ -199,9 +198,7 @@
   )
 </script>
 
-{#if !decodedSource}
-  <NativePitchCorrectedAudio {...props} />
-{:else}
+{#if decodedSource}
   {@const source = decodedSource}
   {#snippet decodedFallback()}
     <DecodedPitchFallbackAudio
@@ -222,6 +219,7 @@
     sourceStartOffsetSec={playbackSourceStartOffsetSec}
     isComplete={source.isComplete}
     volume={props.volume ?? 0}
+    trackVolumeDb={props.trackVolumeDb}
     {playbackRate}
     {isReversed}
     {reverseSourceEnd}
@@ -238,6 +236,7 @@
     audioFadeOutCurveX={props.audioFadeOutCurveX ?? 0.52}
     audioEqStages={props.audioEqStages}
     clipFadeSpans={props.clipFadeSpans}
+    parts={props.parts}
     contentStartOffsetFrames={props.contentStartOffsetFrames ?? 0}
     contentEndOffsetFrames={props.contentEndOffsetFrames ?? 0}
     fadeInDelayFrames={props.fadeInDelayFrames ?? 0}
@@ -246,5 +245,6 @@
     crossfadeFadeOut={props.crossfadeFadeOut}
     liveGainItemIds={props.liveGainItemIds}
     volumeMultiplier={props.volumeMultiplier ?? 1}
+    onReady={props.onReady}
   />
 {/if}

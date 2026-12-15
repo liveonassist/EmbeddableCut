@@ -4,7 +4,7 @@
  */
 
 import type { ResolvedAudioEqSettings } from '@/types/audio'
-import type { CompositionInputProps } from '@/types/export'
+import type { ClipRangeTrim, CompositionInputProps } from '@/types/export'
 import type { Keyframe as VolumeKeyframe } from '@/types/keyframe'
 import type { AudioItem, CompositionItem, TimelineItem, VideoItem } from '@/types/timeline'
 import type { Transition } from '@/types/transition'
@@ -56,6 +56,7 @@ function buildTransitionAudioEntry<TItem extends VideoItem | AudioItem>(params: 
   audioCodec?: string
   busAudioEqStages: ResolvedAudioEqSettings[]
   volumeKeyframes?: VolumeKeyframe[]
+  rangeTrim?: ClipRangeTrim
 }): TransitionAudioEntry<TItem> {
   const { item, track } = params
   return {
@@ -69,6 +70,7 @@ function buildTransitionAudioEntry<TItem extends VideoItem | AudioItem>(params: 
     audioCodec: params.audioCodec,
     volumeKeyframes: params.volumeKeyframes,
     itemFrom: item.from,
+    rangeTrim: params.rangeTrim,
   }
 }
 
@@ -98,6 +100,7 @@ function collectVideoAudioEntry(params: {
       audioCodec: getMediaAudioCodecById(videoItem.mediaId),
       busAudioEqStages,
       volumeKeyframes: getItemVolumeKeyframes(composition, videoItem.id),
+      rangeTrim: composition.rangeTrims?.[videoItem.id],
     }),
   )
 }
@@ -123,6 +126,7 @@ function buildPlainAudioSegment(params: {
     sourceStartFrame: item.sourceStart ?? item.trimStart ?? 0,
     sourceFps: item.sourceFps ?? fps,
     volume: (item.volume ?? 0) + (track.volume ?? 0),
+    trackVolume: track.volume ?? 0,
     ...fades,
     pitchShiftSemitones: getAudioPitchShiftSemitones(item),
     audioEqStages: appendResolvedAudioEqSources(
@@ -138,6 +142,7 @@ function buildPlainAudioSegment(params: {
       buildClipFadeSpan({
         startFrame: 0,
         durationInFrames: item.durationInFrames,
+        cut: entry.rangeTrim,
         ...fades,
       }),
     ],
@@ -191,6 +196,7 @@ function collectAudioTrackItem(params: {
     audioCodec: getMediaAudioCodecById(item.mediaId),
     busAudioEqStages,
     volumeKeyframes: getItemVolumeKeyframes(composition, item.id),
+    rangeTrim: composition.rangeTrims?.[item.id],
   })
 
   if (params.managedLinkedAudioIds.has(item.id)) {
@@ -467,7 +473,9 @@ export function getAudioPacketPassthroughPlan(
   }
 
   // Ducking needs no guard here: passthrough requires exactly ONE audible
-  // segment, and a lone duck source has nothing to duck.
+  // segment, and a lone duck source has nothing to duck. A range is the
+  // exception: audio before it can leave the segment's track still ducked.
+  if (composition.sidechainPreroll) return null
   const segments = extractAudioSegments(composition, composition.fps).filter(
     (segment) => !segment.muted,
   )

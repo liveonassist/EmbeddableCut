@@ -662,6 +662,26 @@
       "projectSaveFailed": "Failed to save project",
       "projectBundle": "{{productName}} Project Bundle"
     },
+    "ducking": {
+      "title": "Ducking",
+      "menu": "Ducking…",
+      "open": "Ducking for {{track}}",
+      "enabled": "Enable ducking",
+      "source": "Duck when",
+      "choose": "Choose audio tracks",
+      "any": "Trigger on any selected track",
+      "empty": "Add another audio track to use as the source.",
+      "muted": "All selected sources are muted.",
+      "unavailable": "Live ducking is unavailable in this browser. Export still applies it.",
+      "threshold": "Threshold",
+      "amount": "Reduction",
+      "attack": "Attack",
+      "release": "Release",
+      "meter": "Gain reduction",
+      "remove": "Remove routing",
+      "reset": "Reset settings",
+      "close": "Close ducking"
+    },
     "audioMeters": {
       "meters": "Meters",
       "mixer": "Mixer",

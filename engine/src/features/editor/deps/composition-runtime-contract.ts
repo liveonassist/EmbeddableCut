@@ -12,6 +12,7 @@ export {
   buildCompoundAudioTransitionSegments,
   buildStandaloneAudioSegments,
   buildTransitionVideoAudioSegments,
+  getAudioSegmentPartAt,
 } from '@/runtime/composition-runtime/utils/audio-scene'
 export { resolveCompositionRenderPlan } from '@/runtime/composition-runtime/utils/scene-assembly'
 export {

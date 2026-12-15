@@ -45,6 +45,7 @@
       trimBefore: segment.trimBefore,
       sourceFps: segment.sourceFps,
       volume: segment.volumeDb,
+      trackVolumeDb: segment.trackVolumeDb,
       playbackRate: segment.playbackRate,
       isReversed: segment.isReversed,
       reverseSourceEnd: segment.reverseSourceEnd,
@@ -60,6 +61,7 @@
       audioFadeOutCurveX: segment.audioFadeOutCurveX,
       audioEqStages: segment.audioEqStages,
       clipFadeSpans: segment.clipFadeSpans,
+      parts: segment.parts,
     }
     if (transitionFields) {
       const transition = segment as VideoAudioSegment
@@ -252,18 +254,20 @@
     ),
   )
   const transitionAudioSegments = $derived([...videoAudioSegments, ...linkedAudioTransitionSegments])
-  const previewTransitionAudioSegments = $derived(
-    transitionAudioSegments.map((segment) => ({
+  // A merged segment plays the EQ of the part under the playhead, so each
+  // part takes the bus EQ too.
+  function withBusAudioEq<S extends AudioSegment>(segment: S): S {
+    return {
       ...segment,
       audioEqStages: prependResolvedAudioEqSources(segment.audioEqStages, busAudioEq),
-    })),
-  )
-  const previewAudioSegments = $derived(
-    audioSegments.map((segment) => ({
-      ...segment,
-      audioEqStages: prependResolvedAudioEqSources(segment.audioEqStages, busAudioEq),
-    })),
-  )
+      parts: segment.parts.map((part) => ({
+        ...part,
+        audioEqStages: prependResolvedAudioEqSources(part.audioEqStages, busAudioEq),
+      })),
+    }
+  }
+  const previewTransitionAudioSegments = $derived(transitionAudioSegments.map(withBusAudioEq))
+  const previewAudioSegments = $derived(audioSegments.map(withBusAudioEq))
 
   // Look up which video audio segments need custom decoding (AC-3/E-AC-3)
   const mediaItems = select(useMediaLibraryStore, (s) => s.mediaItems)

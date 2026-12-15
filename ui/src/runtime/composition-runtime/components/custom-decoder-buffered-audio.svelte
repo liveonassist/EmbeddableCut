@@ -79,6 +79,7 @@
   import { getOrDecodeAudioSliceForPlayback, isPreviewAudioDecodePending } from '@/runtime/composition-runtime/utils/audio-decode-cache'
   import { untrack } from 'svelte'
   import { getBrowserMediaPlaybackRate } from '@/shared/state/playback/shuttle'
+  import { routePreviewOutput } from './preview-output'
   import { useAudioPlaybackState } from './hooks/use-audio-playback-state.svelte'
   import { useReverseShuttleAudio } from './hooks/use-reverse-shuttle-audio.svelte'
   import {
@@ -462,6 +463,7 @@
     const graph = createPreviewClipAudioGraph()
     if (!graph) return
     graphRef.current = graph
+    $effect(() => routePreviewOutput(graph, playbackState.output, () => playbackState.resolvedVolume))
 
     return () => {
       const queuedSource = queuedSourceRef.current
@@ -558,6 +560,10 @@
       window.removeEventListener('pagehide', handlePageHide)
       window.removeEventListener('pageshow', handlePageShow)
     }
+  })
+
+  $effect(() => {
+    if (audioSlice && (!playing || frame < 0)) props.onReady?.()
   })
 
   $effect(() => {
@@ -877,6 +883,7 @@
             lastStartRateRef.current = startRate
             lastBufferStartTimeRef.current = audioStartTime
             needsInitialSyncRef.current = false
+            props.onReady?.()
           })
           .catch((err) => {
             log.warn('Failed to resume/start buffered custom decoder audio context', {

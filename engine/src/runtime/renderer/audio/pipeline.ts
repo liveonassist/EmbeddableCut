@@ -23,6 +23,7 @@ import { applyDucking, collectDuckingSources, type DuckingSource } from './ducki
 import { createAudioMixBuffer, mixAudioSegmentInto, softClipAudioMix } from './mixdown'
 import { resolveSubCompMediaUrls } from './media-urls'
 import { extractAudioSegments } from './planning'
+import { createSidechainMix } from './sidechain-mix'
 
 const log = createLogger('CanvasAudio/pipeline')
 
@@ -86,6 +87,7 @@ export async function processAudio(
   // immediately. Keeping every decoded segment alive until the end multiplies
   // memory use on long, multi-clip timelines.
   const mixedSamples = createAudioMixBuffer(config)
+  const sidechains = createSidechainMix(composition.tracks, config.sampleRate)
   let processedSegmentCount = 0
 
   for (const segment of activeSegments) {
@@ -95,7 +97,8 @@ export async function processAudio(
 
     try {
       const processed = await processAudioSegment(segment, config, duckingSources)
-      mixAudioSegmentInto(mixedSamples, processed, config)
+      const bus = sidechains?.input(segment.trackId, mixedSamples) ?? mixedSamples
+      mixAudioSegmentInto(bus, processed, config)
       processedSegmentCount++
 
       log.debug('Processed audio segment', {
@@ -115,6 +118,7 @@ export async function processAudio(
     return null
   }
 
+  sidechains?.finish(mixedSamples)
   softClipAudioMix(mixedSamples)
 
   // Apply project-scoped master bus gain to the final mix. Monitor volume
@@ -231,6 +235,7 @@ export async function processAudioSegment(
         segment.itemFrom,
         fps,
         decoded.sampleRate,
+        segment.trackVolume,
       )
     } else if (segment.volume !== 0) {
       channelSamples = applyVolume(channelSamples, segment.volume)

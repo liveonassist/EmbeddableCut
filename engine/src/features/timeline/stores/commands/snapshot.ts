@@ -112,7 +112,6 @@ export function captureSnapshot(): TimelineSnapshot {
     fps: settingsState.fps,
     scrollPosition: settingsState.scrollPosition,
     snapEnabled: settingsState.snapEnabled,
-    currentFrame: playbackState.currentFrame,
     busAudioEq: playbackState.busAudioEq,
     masterBusDb: playbackState.masterBusDb,
     projectId: currentProject?.id ?? null,
@@ -158,8 +157,6 @@ export function restoreSnapshot(snapshot: TimelineSnapshot): void {
   useTimelineSettingsStore.getState().setScrollPosition(snapshot.scrollPosition)
   useTimelineSettingsStore.getState().setSnapEnabled(snapshot.snapEnabled)
 
-  // Restore playhead position
-  usePlaybackStore.getState().setCurrentFrame(snapshot.currentFrame)
   usePlaybackStore.getState().setBusAudioEq(snapshot.busAudioEq)
   usePlaybackStore.getState().setMasterBusDb(snapshot.masterBusDb ?? 0)
 
@@ -186,7 +183,6 @@ export function snapshotsEqual(a: TimelineSnapshot, b: TimelineSnapshot): boolea
     a.fps === b.fps &&
     a.scrollPosition === b.scrollPosition &&
     a.snapEnabled === b.snapEnabled &&
-    a.currentFrame === b.currentFrame &&
     JSON.stringify(a.busAudioEq ?? null) === JSON.stringify(b.busAudioEq ?? null) &&
     a.masterBusDb === b.masterBusDb &&
     a.projectId === b.projectId &&

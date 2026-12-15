@@ -380,6 +380,7 @@
               zIndex: (maxTrackOrder - trackOrder) * 1000,
               muted: parentMuted || track.muted || linkedVideoIdsWithOwnedAudio.has(subItem.id),
               trackAudioEq: track.audioEq,
+              trackVolumeDb: track.volume ?? 0,
               trackOrder,
               trackVisible: parentVisible,
             }))
@@ -395,6 +396,7 @@
         return {
           trackId: track.id,
           trackAudioEq: track.audioEq,
+          gain: 10 ** ((track.volume ?? 0) / 20),
           trackOrder,
           trackVisible: parentVisible,
           muted: parentMuted || track.muted,
@@ -580,7 +582,10 @@
                       hasLinkedAudioCompanion(resolvedItems, subItem)
                         ? 'visual-only'
                         : 'full'}
-                      audioGainMultiplier={effectiveAudioGainMultiplier}
+                      audioGainMultiplier={effectiveAudioGainMultiplier * track.gain *
+                        (subItem.type === 'audio' && subItem.compositionId
+                          ? 10 ** ((subItem.volume ?? 0) / 20)
+                          : 1)}
                       audioGainLiveItemIds={effectiveAudioGainLiveItemIds}
                       audioEqStages={trackMergedEqStages.get(track.trackId) ?? audioEqStages}
                       {audioPitchShiftSemitones}

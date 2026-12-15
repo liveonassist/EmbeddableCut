@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { untrack } from 'svelte'
 import { select } from '$lib/store.svelte'
 import { useClockPlaybackRate, useSequenceContext } from '@/runtime/composition-runtime/deps/player'
 import { useVideoConfig, useIsPlaying } from '../../hooks/use-player-compat.svelte'
@@ -14,8 +15,12 @@ import {
 } from '@/runtime/composition-runtime/deps/keyframes'
 import { getAudioClipFadeMultiplier, getAudioFadeMultiplier } from '@/shared/utils/audio-fade-curve'
 import { resolvePreviewAudioEqStages } from '@/shared/utils/audio-eq'
-import { resolvePreviewAudioPitchShiftSemitones } from '@/shared/utils/audio-pitch'
-import { useMixerLiveGainProduct, clearMixerLiveGain } from '@/shared/state/mixer-live-gain'
+import { getAudioSegmentPartAt } from '@/runtime/composition-runtime/utils/audio-scene'
+import {
+  useLiveMasterBusDb,
+  useMixerLiveGainProduct,
+  clearMixerLiveGain,
+} from '@/shared/state/mixer-live-gain'
 import type { ResolvedAudioEqSettings } from '@/types/audio'
 import type { AudioPlaybackProps } from '../audio-playback-props'
 import { useStoreSelector } from '../../../use-sync-external-store.svelte'
@@ -28,7 +33,7 @@ interface AudioPlaybackState {
   readonly transportPlaybackRate: number
   readonly isPreviewScrubbing: boolean
   readonly resolvedVolume: number
-  readonly resolvedPitchShiftSemitones: number
+  readonly output: GainNode | undefined
   readonly resolvedAudioEqStages: ResolvedAudioEqSettings[]
 }
 
@@ -49,32 +54,48 @@ export function useAudioPlaybackState(props: () => AudioPlaybackProps): AudioPla
     !playing.current && hasPreviewFrame.current && !hasActiveGizmo.current,
   )
 
-  const itemPreview = useStoreSelector(useGizmoStore, (state) => state.preview?.[itemId()])
+  // A merged segment plays several clips; level, EQ, automation and live edits
+  // follow the one under the playhead. The part changes only at a cut, so the
+  // selectors below re-run there rather than every frame.
+  const parts = $derived(props().parts)
+  const part = $derived(parts && getAudioSegmentPartAt(parts, frame))
+  const partItemId = $derived(part?.itemId ?? itemId())
+  const partFrame = $derived(frame - (part?.startFrame ?? 0))
+
+  const itemPreview = useStoreSelector(useGizmoStore, (state) => state.preview?.[partItemId])
   const preview = $derived(itemPreview.current?.properties)
 
   const previewMasterVolume = select(usePlaybackStore, (state) => state.volume)
   const previewMasterMuted = select(usePlaybackStore, (state) => state.muted)
   const masterBusDb = select(usePlaybackStore, (state) => state.masterBusDb)
+  const liveMasterBusDb = useLiveMasterBusDb()
 
-  const contextKeyframes = useItemKeyframesFromContext(itemId)
+  const contextKeyframes = useItemKeyframesFromContext(() => partItemId)
   const storeKeyframes = useStoreSelector(
     useKeyframesStore,
-    (state) => state.keyframesByItemId[itemId()],
+    (state) => state.keyframesByItemId[partItemId],
   )
   const itemKeyframes = $derived(contextKeyframes.current ?? storeKeyframes.current)
 
-  const mixerGain = useMixerLiveGainProduct(() => [itemId(), ...(props().liveGainItemIds ?? [])])
+  const mixerGain = useMixerLiveGainProduct(() => [partItemId, ...(props().liveGainItemIds ?? [])])
+  // Every clip's: one that joins this segment brings the live gain its old
+  // segment held over its volume commit.
+  const clearItemIds = $derived(parts?.map((entry) => entry.itemId) ?? [itemId()])
   // Compared by value, as React's dependency list was.
-  const clearKeyItemId = $derived(itemId())
-  const clearKeyVolume = $derived(props().volume ?? 0)
+  const clearKeyItemIds = $derived(clearItemIds.join('\0'))
+  const clearKeyVolume = $derived(
+    parts?.map((entry) => entry.volumeDb).join('\0') ?? `${props().volume ?? 0}`,
+  )
   $effect(() => {
+    void clearKeyItemIds
     void clearKeyVolume
-    clearMixerLiveGain(clearKeyItemId)
+    for (const id of untrack(() => clearItemIds)) clearMixerLiveGain(id)
   })
 
   const resolvedVolume = $derived.by(() => {
     const {
-      volume = 0,
+      volume: segmentVolume = 0,
+      trackVolumeDb = 0,
       muted = false,
       durationInFrames,
       audioFadeIn = 0,
@@ -93,12 +114,16 @@ export function useAudioPlaybackState(props: () => AudioPlaybackProps): AudioPla
       volumeMultiplier = 1,
     } = props()
     const fps = videoConfig.fps
+    const volume = part?.volumeDb ?? segmentVolume
 
+    // Keyframes and the properties preview set the clip's own level, so the
+    // track's share of `volume` still applies on top of either.
     const volumeKeyframes = getPropertyKeyframes(itemKeyframes, 'volume')
-    const staticVolumeDb = preview?.volume ?? volume
+    const staticVolumeDb = preview?.volume === undefined ? volume : preview.volume + trackVolumeDb
     const effectiveVolumeDb =
       volumeKeyframes.length > 0
-        ? interpolatePropertyValue(volumeKeyframes, frame, staticVolumeDb)
+        ? interpolatePropertyValue(volumeKeyframes, partFrame, staticVolumeDb - trackVolumeDb) +
+          trackVolumeDb
         : staticVolumeDb
 
     const clipFadeMultiplier = clipFadeSpans
@@ -130,32 +155,19 @@ export function useAudioPlaybackState(props: () => AudioPlaybackProps): AudioPla
 
     const linearVolume = Math.pow(10, effectiveVolumeDb / 20)
     const itemVolume = muted ? 0 : Math.max(0, linearVolume * fadeMultiplier)
-    const masterBusGain = Math.pow(10, masterBusDb.current / 20)
+    const masterBusGain = Math.pow(10, (liveMasterBusDb.current ?? masterBusDb.current) / 20)
     const effectiveMonitorVolume = previewMasterMuted.current ? 0 : previewMasterVolume.current
 
     return (
       itemVolume *
       duckingGain.current *
-      masterBusGain *
-      effectiveMonitorVolume *
+      (duckingGain.output ? 1 : masterBusGain * effectiveMonitorVolume) *
       Math.max(0, volumeMultiplier) *
       mixerGain.current
     )
   })
 
-  const resolvedPitchShiftSemitones = $derived.by(() => {
-    const { audioPitchSemitones, audioPitchCents, audioPitchShiftSemitones } = props()
-    return resolvePreviewAudioPitchShiftSemitones({
-      base: {
-        audioPitchSemitones,
-        audioPitchCents,
-      },
-      preview,
-      additionalSemitones: audioPitchShiftSemitones,
-    })
-  })
-
-  const audioEqStages = $derived(props().audioEqStages)
+  const audioEqStages = $derived(part?.audioEqStages ?? props().audioEqStages)
   const resolvedAudioEqStages = $derived(resolvePreviewAudioEqStages(audioEqStages, preview))
 
   return {
@@ -174,11 +186,11 @@ export function useAudioPlaybackState(props: () => AudioPlaybackProps): AudioPla
     get isPreviewScrubbing() {
       return isPreviewScrubbing
     },
+    get output() {
+      return duckingGain.output
+    },
     get resolvedVolume() {
       return resolvedVolume
-    },
-    get resolvedPitchShiftSemitones() {
-      return resolvedPitchShiftSemitones
     },
     get resolvedAudioEqStages() {
       return resolvedAudioEqStages

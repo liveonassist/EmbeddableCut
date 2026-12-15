@@ -186,6 +186,15 @@ async function importProjectFromSnapshot(
         return { ...track, id: newId }
       })
 
+      // A sidechain can reference a later track, so wait for the complete ID map.
+      for (const track of newTracks) {
+        if (!track.sidechain) continue
+        track.sidechain = {
+          ...track.sidechain,
+          sourceTrackIds: track.sidechain.sourceTrackIds.map((id) => trackIdMap.get(id) ?? id),
+        }
+      }
+
       // Remap item IDs and track references
       const newItems = project.timeline.items.map((item) => {
         const newId = crypto.randomUUID()
@@ -257,6 +266,18 @@ async function importProjectFromSnapshot(
         })),
       }))
 
+      // Compound clips keep their own track IDs but record the tracks they came from.
+      const newCompositions = project.timeline.compositions?.map((composition) => {
+        if (!composition.trackSources) return composition
+        const trackSources = Object.fromEntries(
+          Object.entries(composition.trackSources).map(([trackId, sourceTrackId]) => [
+            trackId,
+            trackIdMap.get(sourceTrackId) ?? sourceTrackId,
+          ]),
+        )
+        return { ...composition, trackSources }
+      })
+
       project.timeline = {
         ...project.timeline,
         tracks: newTracks,
@@ -264,6 +285,7 @@ async function importProjectFromSnapshot(
         markers: newMarkers,
         transitions: newTransitions,
         keyframes: newKeyframes,
+        compositions: newCompositions,
       }
     }
   }

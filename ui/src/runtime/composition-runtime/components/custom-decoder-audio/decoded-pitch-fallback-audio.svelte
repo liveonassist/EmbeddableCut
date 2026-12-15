@@ -43,6 +43,7 @@
     sourceFps={props.sourceFps}
     sourceStartOffsetSec={reversedPlayback ? 0 : props.sourceStartOffsetSec}
     volume={props.volume}
+    trackVolumeDb={props.trackVolumeDb}
     playbackRate={props.playbackRate}
     isReversed={props.isReversed && !reversedPlayback}
     reverseSourceEnd={reversedPlayback ? undefined : props.reverseSourceEnd}
@@ -59,6 +60,7 @@
     audioFadeOutCurveX={props.audioFadeOutCurveX}
     audioEqStages={props.audioEqStages}
     clipFadeSpans={props.clipFadeSpans}
+    parts={props.parts}
     contentStartOffsetFrames={props.contentStartOffsetFrames}
     contentEndOffsetFrames={props.contentEndOffsetFrames}
     fadeInDelayFrames={props.fadeInDelayFrames}
@@ -66,5 +68,6 @@
     crossfadeFadeIn={props.crossfadeFadeIn}
     crossfadeFadeOut={props.crossfadeFadeOut}
     volumeMultiplier={props.volumeMultiplier}
+    onReady={props.onReady}
   />
 {/if}

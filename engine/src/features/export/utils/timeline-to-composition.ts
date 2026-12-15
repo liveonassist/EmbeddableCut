@@ -1,7 +1,7 @@
 import type { TimelineTrack, TimelineItem } from '@/types/timeline'
 import type { Transition } from '@/types/transition'
 import type { AudioEqSettings } from '@/types/audio'
-import type { CompositionInputProps } from '@/types/export'
+import type { ClipRangeTrim, CompositionInputProps } from '@/types/export'
 import type {
   ItemKeyframes,
   Keyframe,
@@ -19,6 +19,7 @@ import {
 } from '@/features/export/deps/timeline-frame'
 import { appendVirtualTranscriptCaptionTrack } from '@/features/export/deps/caption-items'
 import { createLogger } from '@/shared/logging/logger'
+import { activeSidechains } from '@/shared/utils/track-sidechain'
 import { resolveReverseConformedVideoItem } from '@/shared/utils/reverse-conform-item'
 
 const log = createLogger('TimelineToComposition')
@@ -51,6 +52,7 @@ export function convertTimelineToComposition(
   busAudioEq?: AudioEqSettings,
   masterBusDb?: number,
 ): CompositionInputProps {
+  const timeline = { tracks, items }
   items = items.map((item) =>
     item.type === 'video' ? resolveReverseConformedVideoItem(item, fps, { mode: 'export' }) : item,
   )
@@ -73,6 +75,7 @@ export function convertTimelineToComposition(
 
   // Track keyframe offsets for each item (how many frames were trimmed from start)
   const itemKeyframeOffsets = new Map<string, number>()
+  const rangeTrims: Record<string, ClipRangeTrim> = {}
 
   if (hasInOutRange) {
     // Filter items that overlap with the in/out range
@@ -111,6 +114,9 @@ export function convertTimelineToComposition(
         // This is used to adjust keyframe timing when IO markers cut into a clip
         if (additionalTrimStart > 0) {
           itemKeyframeOffsets.set(item.id, additionalTrimStart)
+        }
+        if (additionalTrimStart > 0 || additionalTrimEnd > 0) {
+          rangeTrims[item.id] = { start: additionalTrimStart, end: additionalTrimEnd }
         }
 
         // Create adjusted item
@@ -246,7 +252,7 @@ export function convertTimelineToComposition(
     })),
   })
 
-  return {
+  const composition: CompositionInputProps = {
     fps,
     durationInFrames,
     width,
@@ -258,6 +264,27 @@ export function convertTimelineToComposition(
     busAudioEq,
     masterBusDb,
   }
+  if (Object.keys(rangeTrims).length > 0) composition.rangeTrims = rangeTrims
+  if (hasInOutRange && inPoint! > 0 && activeSidechains(sortedTracks).size > 0) {
+    composition.sidechainPreroll = {
+      endFrame: inPoint!,
+      composition: convertTimelineToComposition(
+        timeline.tracks,
+        timeline.items,
+        transitions,
+        fps,
+        width,
+        height,
+        null,
+        null,
+        keyframes,
+        backgroundColor,
+        busAudioEq,
+        masterBusDb,
+      ),
+    }
+  }
+  return composition
 }
 
 /**

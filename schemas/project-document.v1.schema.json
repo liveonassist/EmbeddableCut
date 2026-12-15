@@ -116,6 +116,52 @@
                   "solo": {
                     "type": "boolean"
                   },
+                  "sidechain": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "sourceTrackIds": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "uniqueItems": true
+                      },
+                      "thresholdDb": {
+                        "type": "number",
+                        "minimum": -80,
+                        "maximum": 0
+                      },
+                      "reductionDb": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 60
+                      },
+                      "attackSec": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 5
+                      },
+                      "releaseSec": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 5
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "sourceTrackIds",
+                      "thresholdDb",
+                      "reductionDb",
+                      "attackSec",
+                      "releaseSec"
+                    ],
+                    "additionalProperties": false
+                  },
                   "color": {
                     "type": "string"
                   },
@@ -3980,6 +4026,52 @@
                         "solo": {
                           "type": "boolean"
                         },
+                        "sidechain": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "sourceTrackIds": {
+                              "minItems": 1,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "uniqueItems": true
+                            },
+                            "thresholdDb": {
+                              "type": "number",
+                              "minimum": -80,
+                              "maximum": 0
+                            },
+                            "reductionDb": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 60
+                            },
+                            "attackSec": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 5
+                            },
+                            "releaseSec": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 5
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "sourceTrackIds",
+                            "thresholdDb",
+                            "reductionDb",
+                            "attackSec",
+                            "releaseSec"
+                          ],
+                          "additionalProperties": false
+                        },
                         "color": {
                           "type": "string"
                         },
@@ -4009,6 +4101,17 @@
                         "order"
                       ],
                       "additionalProperties": {}
+                    }
+                  },
+                  "trackSources": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1
                     }
                   },
                   "transitions": {

@@ -19,7 +19,6 @@
     expanded?: boolean
     masterVolumeDb: number
     masterMuted: boolean
-    allItemIds: string[]
     onMasterVolumeChange: (volumeDb: number) => void
     onMasterMuteToggle: () => void
     onTrackVolumeChange: (trackId: string, volumeDb: number) => void
@@ -38,7 +37,6 @@
     expanded,
     masterVolumeDb,
     masterMuted,
-    allItemIds,
     onMasterVolumeChange,
     onMasterMuteToggle,
     onTrackVolumeChange,
@@ -85,6 +83,7 @@
     drag = null
   }
 
+  const hasDucking = $derived(tracks.some((track) => track.duckingMode && track.duckingMode !== 'hidden'))
   const effectiveWidth = $derived(tracksWidth ?? naturalWidth)
   const isTucked = $derived(effectiveWidth < naturalWidth)
 
@@ -95,7 +94,10 @@
   }
 </script>
 
-<div class="flex-1 min-h-0 flex {expanded ? 'px-1 py-1.5' : 'px-0.5 py-1'} gap-0.5">
+<div
+  class="flex-1 min-h-0 flex {expanded ? 'px-1 py-1.5' : 'px-0.5 py-1'} gap-0.5"
+  style:--duck-row={hasDucking ? '20px' : '0px'}
+>
   <!-- Drag handle — left edge of the mixer, click to toggle -->
   {#if tracks.length > 0}
     <button
@@ -160,7 +162,6 @@
     {isPlaying}
     volumeDb={masterVolumeDb}
     muted={masterMuted}
-    {allItemIds}
     onVolumeChange={onMasterVolumeChange}
     onMuteToggle={onMasterMuteToggle}
     onEqToggle={onBusEqToggle}

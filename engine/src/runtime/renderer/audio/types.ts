@@ -21,6 +21,9 @@ export interface AudioSegment {
   sourceStartFrame: number // In source media (for trim) — in source-native FPS frames
   sourceFps: number // Source media FPS (sourceStartFrame is in these frames)
   volume: number // -60 to +12 dB
+  // The track and compound-clip share of `volume`: volume keyframes animate
+  // only the clip's own level, so this still applies on top of them.
+  trackVolume?: number
   fadeInFrames: number
   fadeOutFrames: number
   fadeInCurve: number

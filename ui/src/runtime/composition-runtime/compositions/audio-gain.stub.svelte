@@ -5,6 +5,7 @@
 
   let props: AudioPlaybackProps = $props()
   const playback = useAudioPlaybackState(() => props)
+  const eq = $derived(JSON.stringify(playback.resolvedAudioEqStages))
 </script>
 
-<output data-testid={props.itemId}>{playback.resolvedVolume}</output>
+<output data-testid={props.itemId} data-eq={eq}>{playback.resolvedVolume}</output>

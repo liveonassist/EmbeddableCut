@@ -26,6 +26,7 @@ import {
   renameCompoundClip,
 } from './composition-actions'
 import { splitItem } from './item-actions'
+import { extractAudioSegments } from '@/runtime/renderer/audio/planning'
 
 function makeVideoItem(overrides: Partial<VideoItem> = {}): VideoItem {
   return makeTimelineVideoItem({ linkedGroupId: 'group-1', ...overrides })
@@ -148,6 +149,220 @@ describe('composition-actions split wrappers', () => {
       restoredItems.find((item) => item.type === 'audio' && !item.compositionId),
     ).toMatchObject({ trackId: 'track-a1', from: 0, durationInFrames: 60 })
     expect(useCompositionsStore.getState().compositions).toHaveLength(0)
+  })
+
+  it('carries ducking routes into a compound clip and back out onto new tracks', () => {
+    const sidechain = {
+      enabled: true,
+      thresholdDb: -30,
+      reductionDb: 12,
+      attackSec: 0.08,
+      releaseSec: 0.25,
+    }
+    useItemsStore.getState().setTracks([
+      makeTrack({
+        id: 'music',
+        name: 'A1',
+        kind: 'audio',
+        order: 0,
+        volume: -4,
+        sidechain: { ...sidechain, sourceTrackIds: ['voice', 'guest'] },
+      }),
+      makeTrack({ id: 'voice', name: 'A2', kind: 'audio', order: 1, volume: -6 }),
+      makeTrack({ id: 'guest', name: 'A3', kind: 'audio', order: 2 }),
+    ])
+    const clip = (label: string, trackId: string) =>
+      makeAudioItem({ id: label, label, trackId, linkedGroupId: undefined })
+    useItemsStore.getState().setItems([clip('bed', 'music'), clip('speech', 'voice')])
+    useSelectionStore.getState().selectItems(['bed', 'speech'])
+
+    createPreComp('Compound 1')
+
+    const composition = useCompositionsStore.getState().compositions[0]!
+    const subTrack = (label: string) =>
+      composition.tracks.find(
+        (track) => track.id === composition.items.find((item) => item.label === label)?.trackId,
+      )
+    // The guest track stays outside the compound, so the nested route drops it.
+    expect(subTrack('bed')?.sidechain).toEqual({
+      ...sidechain,
+      sourceTrackIds: [subTrack('speech')!.id],
+    })
+
+    // Occupy every other track so dissolving has to add a new one for the bed.
+    const wrapper = useItemsStore.getState().items.find((item) => item.type === 'audio')!
+    const { tracks: rootTracks, items: rootItems } = useItemsStore.getState()
+    useItemsStore
+      .getState()
+      .setItems([
+        ...rootItems,
+        ...rootTracks
+          .filter((track) => track.id !== wrapper.trackId)
+          .map((track) => clip(`block-${track.id}`, track.id)),
+      ])
+    expect(dissolvePreComp(wrapper.id)).toBe(true)
+
+    const { items, tracks } = useItemsStore.getState()
+    const restoredTrack = (label: string) =>
+      tracks.find((track) => track.id === items.find((item) => item.label === label)?.trackId)
+    expect(restoredTrack('speech')?.id).toBe(wrapper.trackId)
+    expect(rootTracks.map((track) => track.id)).not.toContain(restoredTrack('bed')?.id)
+    // Out from under the wrapper's fader, the bed's new track takes it on.
+    expect(restoredTrack('bed')?.volume).toBe(-4)
+    expect(restoredTrack('bed')?.sidechain).toEqual({
+      ...sidechain,
+      sourceTrackIds: [wrapper.trackId],
+    })
+  })
+
+  describe('ducked sources', () => {
+    const route = {
+      enabled: true,
+      thresholdDb: -30,
+      reductionDb: 12,
+      attackSec: 0.08,
+      releaseSec: 0.25,
+    }
+    const clip = (label: string, trackId: string, volume?: number) =>
+      makeAudioItem({
+        id: label,
+        label,
+        trackId,
+        volume,
+        src: `blob:${label}`,
+        linkedGroupId: undefined,
+      })
+    const trackOf = (label: string) => {
+      const { items, tracks } = useItemsStore.getState()
+      return tracks.find(
+        (track) => track.id === items.find((item) => item.label === label)?.trackId,
+      )
+    }
+    const routeOf = (trackId: string) =>
+      useItemsStore.getState().tracks.find((track) => track.id === trackId)?.sidechain
+    const audioWrapper = () =>
+      useItemsStore.getState().items.find((item) => item.type === 'audio' && item.compositionId)!
+
+    // The gain and key track the export mixer plans for each clip.
+    function plannedMix() {
+      const { items, tracks } = useItemsStore.getState()
+      const segments = extractAudioSegments(
+        {
+          fps: 30,
+          tracks: tracks.map((track) => ({
+            ...track,
+            items: items.filter((item) => item.trackId === track.id),
+          })),
+        },
+        30,
+      )
+      return Object.fromEntries(
+        segments.map((segment) => [
+          segment.src,
+          { trackId: segment.trackId, volume: segment.volume },
+        ]),
+      )
+    }
+
+    it('keeps a compounded source at its planned gain and key, with both faders still live', () => {
+      useItemsStore.getState().setTracks([
+        makeTrack({ id: 'voice', name: 'A1', kind: 'audio', order: 0, volume: -6 }),
+        makeTrack({
+          id: 'music',
+          name: 'A2',
+          kind: 'audio',
+          order: 1,
+          sidechain: { ...route, sourceTrackIds: ['voice'] },
+        }),
+      ])
+      useItemsStore.getState().setItems([clip('speech', 'voice', -20), clip('bed', 'music')])
+      const original = plannedMix()
+      expect(original['blob:speech']).toEqual({ trackId: 'voice', volume: -26 })
+
+      createPreComp('Voice', ['speech'])
+      expect(plannedMix()).toEqual(original)
+      expect(routeOf('music')).toEqual({ ...route, sourceTrackIds: ['voice'] })
+
+      expect(dissolvePreComp(audioWrapper().id)).toBe(true)
+      expect(trackOf('speech')?.id).toBe('voice')
+      expect(plannedMix()).toEqual(original)
+
+      createPreComp('Voice', [
+        useItemsStore.getState().items.find((item) => item.label === 'speech')!.id,
+      ])
+      useItemsStore
+        .getState()
+        .setTracks(
+          useItemsStore
+            .getState()
+            .tracks.map((track) => (track.id === 'voice' ? { ...track, volume: -12 } : track)),
+        )
+      expect(plannedMix()['blob:speech']?.volume).toBe(-32)
+      const composition = useCompositionsStore.getState().compositions[0]!
+      useCompositionsStore.getState().updateComposition(composition.id, {
+        tracks: composition.tracks.map((track) => ({ ...track, volume: 4 })),
+      })
+      expect(plannedMix()['blob:speech']?.volume).toBe(-28)
+    })
+
+    it('returns dissolved clips to the tracks they were compounded from', () => {
+      useItemsStore.getState().setTracks([
+        makeTrack({ id: 'voice', name: 'A1', kind: 'audio', order: 0 }),
+        makeTrack({ id: 'spare', name: 'A2', kind: 'audio', order: 1 }),
+        makeTrack({
+          id: 'music',
+          name: 'A3',
+          kind: 'audio',
+          order: 2,
+          sidechain: { ...route, sourceTrackIds: ['voice'] },
+        }),
+      ])
+      useItemsStore.getState().setItems([clip('speech', 'voice'), clip('bed', 'music')])
+
+      createPreComp('Mix', ['speech', 'bed'])
+      expect(dissolvePreComp(audioWrapper().id)).toBe(true)
+
+      expect(trackOf('speech')?.id).toBe('voice')
+      expect(trackOf('bed')?.id).toBe('music')
+      expect(routeOf('music')).toEqual({ ...route, sourceTrackIds: ['voice'] })
+    })
+
+    it('re-keys a reused lane from the compound only where it has no routing of its own', () => {
+      useItemsStore.getState().setTracks([
+        makeTrack({ id: 'voice', name: 'A1', kind: 'audio', order: 0 }),
+        makeTrack({ id: 'spare', name: 'A2', kind: 'audio', order: 1 }),
+        makeTrack({
+          id: 'music',
+          name: 'A3',
+          kind: 'audio',
+          order: 2,
+          sidechain: { ...route, sourceTrackIds: ['voice'] },
+        }),
+        makeTrack({
+          id: 'sfx',
+          name: 'A4',
+          kind: 'audio',
+          order: 3,
+          sidechain: { ...route, sourceTrackIds: ['voice', 'foley'] },
+        }),
+        makeTrack({ id: 'foley', name: 'A5', kind: 'audio', order: 4 }),
+      ])
+      useItemsStore
+        .getState()
+        .setItems([clip('speech', 'voice'), clip('bed', 'music'), clip('hits', 'sfx')])
+      createPreComp('Mix', ['speech', 'bed', 'hits'])
+
+      // Taking the speech's lane sends it to the free lane above instead.
+      const wrapper = audioWrapper()
+      useItemsStore.getState().setItems([...useItemsStore.getState().items, clip('block', 'voice')])
+      expect(dissolvePreComp(wrapper.id)).toBe(true)
+
+      expect(trackOf('speech')?.id).toBe('spare')
+      expect(routeOf('music')).toEqual({ ...route, sourceTrackIds: ['spare'] })
+      // The effects lane also keys from a track outside the compound: its routing is its own.
+      expect(trackOf('hits')?.id).toBe('sfx')
+      expect(routeOf('sfx')).toEqual({ ...route, sourceTrackIds: ['voice', 'foley'] })
+    })
   })
 
   it('dissolves only the selected split wrapper window and keeps sibling wrappers', () => {

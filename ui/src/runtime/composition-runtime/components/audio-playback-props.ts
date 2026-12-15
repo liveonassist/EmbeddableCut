@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { AudioClipFadeSpan } from '@/shared/utils/audio-fade-curve'
+import type { AudioSegmentPart } from '@/runtime/composition-runtime/utils/audio-scene'
 import type { ResolvedAudioEqSettings } from '@/types/audio'
 
 /**
@@ -13,6 +14,8 @@ export interface AudioPlaybackProps {
   trimBefore?: number
   sourceFps?: number
   volume?: number
+  /** The track's share of `volume`, which volume keyframes don't replace. */
+  trackVolumeDb?: number
   playbackRate?: number
   isReversed?: boolean
   reverseSourceEnd?: number
@@ -32,6 +35,7 @@ export interface AudioPlaybackProps {
   audioPitchShiftSemitones?: number
   audioEqStages?: ResolvedAudioEqSettings[]
   clipFadeSpans?: AudioClipFadeSpan[]
+  parts?: AudioSegmentPart[]
   contentStartOffsetFrames?: number
   contentEndOffsetFrames?: number
   fadeInDelayFrames?: number
@@ -39,4 +43,9 @@ export interface AudioPlaybackProps {
   crossfadeFadeIn?: number
   crossfadeFadeOut?: number
   volumeMultiplier?: number
+  /**
+   * Called once the path plays the transport's position, or could while
+   * paused: a router keeps the path it's switching away from until then.
+   */
+  onReady?: () => void
 }

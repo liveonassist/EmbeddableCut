@@ -332,6 +332,20 @@ async function main() {
   await assertCuts(out('bundle.mp4'))
   console.log('PASS  a bundle renders from its embedded media, written whole')
 
+  // One end of a range is enough: the other is the timeline's start or end.
+  for (const [name, args, colour] of [
+    ['from-in', ['--in', String(CUT / FPS)], 'blue'],
+    ['to-out', ['--out-sec', String(CUT / FPS)], 'red'],
+  ]) {
+    const file = out(`${name}.mp4`)
+    const run = await runCli(['--input', bundle, '--out', file, ...args])
+    assert.equal(run.code, 0, run.stderr)
+    assert.equal(await frames(file), CUT, `${name}: frames`)
+    const [r, , b] = await centre(file, 5)
+    assert.ok(colour === 'blue' ? b > 200 && r < 60 : r > 200 && b < 60, `${name}: ${[r, b]}`)
+  }
+  console.log('PASS  --in alone renders to the end, --out-sec alone from the start')
+
   // ffmpeg encodes the frames the page composes; the page's own file brings the audio.
   const markedBundle = path.join(root, 'marked.zip')
   writeBundle(

@@ -72,4 +72,20 @@ export interface CompositionInputProps {
   busAudioEq?: AudioEqSettings
   /** Project-scoped master bus gain in dB (0 = unity). Applied to final mix. */
   masterBusDb?: number
+  /**
+   * For an in/out range with sidechain routes: the whole timeline, which the
+   * windowed audio mixer runs the detectors over up to `endFrame`, the range's
+   * in-point, so the range ducks as the same samples do in a full export.
+   */
+  sidechainPreroll?: { composition: CompositionInputProps; endFrame: number }
+  /**
+   * For an in/out range: the timeline frames it cut from the start and end of
+   * each clip it trims, by item id, so the clip's audio fades keep their place.
+   */
+  rangeTrims?: Record<string, ClipRangeTrim>
+}
+
+export interface ClipRangeTrim {
+  start: number
+  end: number
 }

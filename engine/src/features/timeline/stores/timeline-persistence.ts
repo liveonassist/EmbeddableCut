@@ -305,11 +305,19 @@ function cleanupRedundantEmptyClassicAudioTracks(project: Project): {
     return { project, cleaned: false }
   }
 
+  // Empty tracks can still be either end of a saved sidechain, even when bypassed.
+  const sidechainSources = new Set<string>()
+  for (const track of project.timeline.tracks) {
+    for (const id of track.sidechain?.sourceTrackIds ?? []) sidechainSources.add(id)
+  }
   const removableTrackIds = new Set(
     classicAudioTracks
       .filter(
         ({ track, number }) =>
-          number > highestOccupiedClassicAudioNumber && (itemsByTrackId.get(track.id) ?? 0) === 0,
+          number > highestOccupiedClassicAudioNumber &&
+          (itemsByTrackId.get(track.id) ?? 0) === 0 &&
+          !track.sidechain &&
+          !sidechainSources.has(track.id),
       )
       .map(({ track }) => track.id),
   )
@@ -872,6 +880,7 @@ function buildTimelineFromPersistenceSnapshot(
           editorKind: c.editorKind ?? 'sequence',
           items: c.items as ProjectTimeline['items'],
           tracks: c.tracks as ProjectTimeline['tracks'],
+          ...(c.trackSources && { trackSources: c.trackSources }),
           ...(c.transitions?.length && {
             transitions: c.transitions.map(
               cloneTransitionForProject,
@@ -1147,6 +1156,7 @@ export async function hydrateTimelineStoresFromProject(project: Project): Promis
             : 'sequence') as CompositionEditorKind,
           items: await reverseConformService.hydrateItems(c.items as TimelineItem[]),
           tracks: c.tracks as TimelineTrack[],
+          ...(c.trackSources && { trackSources: c.trackSources }),
           transitions: (c.transitions ?? []) as Transition[],
           keyframes: (c.keyframes ?? []) as ItemKeyframes[],
           fps: c.fps,

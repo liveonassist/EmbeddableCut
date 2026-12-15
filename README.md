@@ -25,6 +25,7 @@ Everything the editor does, the SDK keeps. Projects and media stay local: editin
 - **WebGPU effects:** blurs, color grading with curves, wheels and `.cube` LUTs, distortions, stylize effects, chroma key, 25 blend modes, masks and pen paths.
 - **GPU scopes:** waveform, vectorscope and histogram.
 - **Audio:** clip and track EQ, pitch shift, fades, faders, a master bus and LED meters, preserved through export.
+- **Sidechain ducking:** click **DUCK** on the Music channel in the mixer (or right-click its track header → **Ducking…**), then check one or more audio tracks under **Duck when**. Music drops when any selected track crosses the threshold and recovers when all go quiet. Simultaneous speakers trigger the same reduction, not a deeper one. Routing is available in the main timeline and standalone sequences. Live monitoring requires AudioWorklet (HTTPS or localhost).
 
 ### Media, AI and export
 

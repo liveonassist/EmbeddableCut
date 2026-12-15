@@ -33,6 +33,7 @@
   import { getAudioSectionItems } from './audio-section-utils'
   import { useKeyframesByItemId } from './use-keyframes-by-item-id.svelte'
   import AudioEqPanelContent from './audio-eq-panel-content.svelte'
+  import { clearPreviewAfterCommit } from './clear-preview-after-commit'
   import {
     AUDIO_PITCH_CENTS_MAX,
     AUDIO_PITCH_CENTS_MIN,
@@ -122,7 +123,7 @@
     if (fallbackItemIds.length > 0) {
       fallbackItemIds.forEach((id) => updateItem(id, { volume: value }))
     }
-    queueMicrotask(() => useGizmoStore.getState().clearPreview())
+    clearPreviewAfterCommit(itemIds)
   }
 
   const handleFadeInLiveChange = (value: number) => {
@@ -135,7 +136,7 @@
 
   const handleFadeInChange = (value: number) => {
     itemIds.forEach((id) => updateItem(id, { audioFadeIn: value }))
-    queueMicrotask(() => useGizmoStore.getState().clearPreview())
+    clearPreviewAfterCommit(itemIds)
   }
 
   const handleFadeOutLiveChange = (value: number) => {
@@ -148,7 +149,7 @@
 
   const handleFadeOutChange = (value: number) => {
     itemIds.forEach((id) => updateItem(id, { audioFadeOut: value }))
-    queueMicrotask(() => useGizmoStore.getState().clearPreview())
+    clearPreviewAfterCommit(itemIds)
   }
 
   type PitchField = 'audioPitchSemitones' | 'audioPitchCents'

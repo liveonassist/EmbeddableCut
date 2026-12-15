@@ -25,7 +25,6 @@ const playbackStateMocks = vi.hoisted(() =>
     fps: 30,
     playing: false,
     resolvedVolume: 1,
-    resolvedPitchShiftSemitones: 0,
     resolvedAudioEqStages: [],
   } as {
     frame: number
@@ -34,17 +33,20 @@ const playbackStateMocks = vi.hoisted(() =>
     transportPlaybackRate?: number
     isPreviewScrubbing?: boolean
     resolvedVolume: number
-    resolvedPitchShiftSemitones: number
     resolvedAudioEqStages: unknown[]
   }),
 )
 
 const soundTouchMocks = vi.hoisted(() => ({
   renderFallback: false,
+  reportReady: () => {},
 }))
 
 const storeMocks = vi.hoisted(() => {
-  const gizmoState = { activeGizmo: null, preview: null }
+  const gizmoState: {
+    activeGizmo: null
+    preview: Record<string, { properties: Record<string, number> }> | null
+  } = { activeGizmo: null, preview: null }
   const useGizmoStore = Object.assign(
     vi.fn((selector?: (state: typeof gizmoState) => unknown) =>
       selector ? selector(gizmoState) : gizmoState,
@@ -55,7 +57,7 @@ const storeMocks = vi.hoisted(() => {
     },
   )
 
-  return { useGizmoStore }
+  return { gizmoState, useGizmoStore }
 })
 
 vi.mock('@/runtime/composition-runtime/deps/stores', () => storeMocks)
@@ -75,14 +77,16 @@ vi.mock('./hooks/use-audio-playback-state.svelte', () => ({
 vi.mock('./soundtouch-worklet-audio.svelte', async () => {
   const { default: Stub } = await import('./custom-decoder-audio.harness.svelte')
   return {
-    default: (anchor: never, props: Record<string, unknown>) =>
-      Stub(
+    default: (anchor: never, props: Record<string, unknown>) => {
+      soundTouchMocks.reportReady = () => (props.onReady as (() => void) | undefined)?.()
+      return Stub(
         anchor,
         new Proxy(props, {
           get: (target, key) =>
             key === 'renderFallback' ? soundTouchMocks.renderFallback : Reflect.get(target, key),
         }) as never,
-      ),
+      )
+    },
   }
 })
 vi.mock('./custom-decoder-buffered-audio.svelte', async () => ({
@@ -106,6 +110,18 @@ function makeAudioBuffer(durationSeconds = 8): AudioBuffer {
   } as unknown as AudioBuffer
 }
 
+function makePart(itemId: string, startFrame: number, audioPitchSemitones: number) {
+  return {
+    itemId,
+    startFrame,
+    durationInFrames: 60,
+    volumeDb: 0,
+    audioPitchSemitones,
+    audioPitchCents: 0,
+    audioEqStages: [],
+  }
+}
+
 describe('CustomDecoderAudio', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -115,10 +131,10 @@ describe('CustomDecoderAudio', () => {
       fps: 30,
       playing: false,
       resolvedVolume: 1,
-      resolvedPitchShiftSemitones: 0,
       resolvedAudioEqStages: [],
     }
     soundTouchMocks.renderFallback = false
+    storeMocks.gizmoState.preview = null
   })
 
   it('uses playback-first partial decode for pitch-preserved custom audio', async () => {
@@ -241,7 +257,6 @@ describe('CustomDecoderAudio', () => {
       fps: 30,
       playing: true,
       resolvedVolume: 1,
-      resolvedPitchShiftSemitones: 0,
       resolvedAudioEqStages: [],
     }
 
@@ -337,6 +352,57 @@ describe('CustomDecoderAudio', () => {
     expect(document.querySelector('[data-testid="pitch"]')).toBeInTheDocument()
   })
 
+  it('switches to the SoundTouch path while a later clip of a merged segment previews its pitch', async () => {
+    storeMocks.gizmoState.preview = { 'item-2': { properties: { audioPitchSemitones: 0 } } }
+    audioDecodeMocks.getOrDecodeAudioSliceForPlayback.mockResolvedValue({
+      buffer: makeAudioBuffer(),
+      startTime: 0,
+      isComplete: false,
+    })
+    audioDecodeMocks.getOrDecodeAudio.mockReturnValue(new Promise<AudioBuffer>(() => {}))
+
+    render(CustomDecoderAudio, {
+      src: 'blob:audio',
+      mediaId: 'media-1',
+      itemId: 'item-1',
+      durationInFrames: 120,
+      playbackRate: 1,
+      parts: [makePart('item-1', 0, 0), makePart('item-2', 60, 0)],
+    })
+
+    await waitFor(() => {
+      expect(audioDecodeMocks.getOrDecodeAudioSliceForPlayback).toHaveBeenCalledTimes(1)
+    })
+
+    expect(document.querySelector('[data-testid="buffered"]')).toBeNull()
+    expect(document.querySelector('[data-testid="pitch"]')).toBeInTheDocument()
+  })
+
+  it('switches to the SoundTouch path when a later clip of a merged segment is pitched', async () => {
+    audioDecodeMocks.getOrDecodeAudioSliceForPlayback.mockResolvedValue({
+      buffer: makeAudioBuffer(),
+      startTime: 0,
+      isComplete: false,
+    })
+    audioDecodeMocks.getOrDecodeAudio.mockReturnValue(new Promise<AudioBuffer>(() => {}))
+
+    render(CustomDecoderAudio, {
+      src: 'blob:audio',
+      mediaId: 'media-1',
+      itemId: 'item-1',
+      durationInFrames: 120,
+      playbackRate: 1,
+      parts: [makePart('item-1', 0, 0), makePart('item-2', 60, -2)],
+    })
+
+    await waitFor(() => {
+      expect(audioDecodeMocks.getOrDecodeAudioSliceForPlayback).toHaveBeenCalledTimes(1)
+    })
+
+    expect(document.querySelector('[data-testid="buffered"]')).toBeNull()
+    expect(document.querySelector('[data-testid="pitch"]')).toBeInTheDocument()
+  })
+
   it('switches custom-codec audio to SoundTouch during forward shuttle', async () => {
     audioDecodeMocks.getOrDecodeAudioSliceForPlayback.mockResolvedValue({
       buffer: makeAudioBuffer(),
@@ -361,9 +427,45 @@ describe('CustomDecoderAudio', () => {
     await rerender({ ...props, volumeMultiplier: 1.01 })
 
     await waitFor(() => {
-      expect(audioDecodeMocks.getOrDecodeAudioSliceForPlayback).toHaveBeenCalledTimes(1)
+      expect(document.querySelector('[data-testid="pitch"]')).toBeInTheDocument()
     })
-    expect(document.querySelector('[data-testid="buffered"]')).toBeNull()
-    expect(document.querySelector('[data-testid="pitch"]')).toBeInTheDocument()
+    soundTouchMocks.reportReady()
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="buffered"]')).toBeNull()
+    })
+  })
+
+  it('keeps buffered playback until the SoundTouch path is ready, then crossfades to it', async () => {
+    audioDecodeMocks.getOrDecodeAudioSliceForPlayback.mockResolvedValue({
+      buffer: makeAudioBuffer(),
+      startTime: 0,
+      isComplete: false,
+    })
+    const props = {
+      src: 'blob:opus-audio',
+      mediaId: 'media-opus',
+      itemId: 'item-opus',
+      durationInFrames: 120,
+      playbackRate: 1,
+    }
+    const { rerender } = render(CustomDecoderAudio, props)
+
+    await rerender({ ...props, audioPitchSemitones: 4 })
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="pitch"]')).toBeInTheDocument()
+    })
+    const buffered = () => document.querySelector('[data-testid="buffered"]')
+    const pitch = () => document.querySelector('[data-testid="pitch"]')
+    expect(buffered()).toHaveAttribute('data-volume-multiplier', '1')
+    expect(pitch()).toHaveAttribute('data-volume-multiplier', '0')
+
+    soundTouchMocks.reportReady()
+    await waitFor(() => {
+      expect(buffered()).toHaveAttribute('data-volume-multiplier', '0')
+      expect(pitch()).toHaveAttribute('data-volume-multiplier', '1')
+    })
+    await waitFor(() => {
+      expect(buffered()).toBeNull()
+    })
   })
 })

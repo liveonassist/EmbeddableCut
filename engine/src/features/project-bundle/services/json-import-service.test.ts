@@ -1,7 +1,64 @@
 // @vitest-environment node
 
-import { describe, expect, it } from 'vite-plus/test'
-import { validateSnapshotData } from './json-import-service'
+import { describe, expect, it, vi } from 'vite-plus/test'
+import { CURRENT_SCHEMA_VERSION } from '@/shared/projects/migrations'
+import { importProjectFromJsonString, validateSnapshotData } from './json-import-service'
+import { generateFixture } from './test-fixtures'
+
+vi.mock('@/infrastructure/storage', () => ({ createProject: vi.fn() }))
+
+const settings = {
+  enabled: true,
+  thresholdDb: -24,
+  reductionDb: 12,
+  attackSec: 0.1,
+  releaseSec: 0.5,
+}
+
+it('remaps every sidechain source in order when snapshot import generates track IDs', async () => {
+  const { snapshot } = generateFixture('single-audio')
+  snapshot.project.schemaVersion = CURRENT_SCHEMA_VERSION
+  const tracks = snapshot.project.timeline!.tracks
+  const receiver = tracks[0]!
+  tracks.push(
+    { ...receiver, id: 'voice', name: 'Voice', order: 1 },
+    { ...receiver, id: 'guest', name: 'Guest', order: 2 },
+  )
+  receiver.sidechain = { ...settings, sourceTrackIds: ['guest', 'voice'] }
+
+  const { project } = await importProjectFromJsonString(JSON.stringify(snapshot))
+
+  const [music, voice, guest] = project.timeline!.tracks
+  expect(voice!.id).not.toBe('voice')
+  expect(guest!.id).not.toBe('guest')
+  expect(music!.sidechain).toEqual({ ...settings, sourceTrackIds: [guest!.id, voice!.id] })
+})
+
+it('points compound clips at their source tracks when snapshot import generates track IDs', async () => {
+  const { snapshot } = generateFixture('single-audio')
+  snapshot.project.schemaVersion = CURRENT_SCHEMA_VERSION
+  const timeline = snapshot.project.timeline!
+  const source = timeline.tracks[0]!
+  timeline.compositions = [
+    {
+      id: 'compound',
+      name: 'Compound',
+      items: [],
+      tracks: [{ ...source, id: 'inner' }],
+      trackSources: { inner: source.id },
+      fps: 30,
+      width: 1920,
+      height: 1080,
+      durationInFrames: 30,
+    },
+  ]
+
+  const { project } = await importProjectFromJsonString(JSON.stringify(snapshot))
+
+  const sourceId = project.timeline!.tracks[0]!.id
+  expect(sourceId).not.toBe(source.id)
+  expect(project.timeline!.compositions?.[0]?.trackSources).toEqual({ inner: sourceId })
+})
 
 describe('validateSnapshotData', () => {
   it('accepts snapshots that use any shipped text preset id', async () => {

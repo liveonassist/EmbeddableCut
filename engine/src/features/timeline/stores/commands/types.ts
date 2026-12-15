@@ -24,7 +24,6 @@ export interface TimelineSnapshot {
   fps: number
   scrollPosition: number
   snapEnabled: boolean
-  currentFrame: number
   busAudioEq?: AudioEqSettings
   /** Project-scoped master bus gain in dB (0 = unity). */
   masterBusDb: number

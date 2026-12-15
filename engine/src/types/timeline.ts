@@ -476,6 +476,16 @@ export type TimelineItem =
   | CompositionItem
   | SubtitleSegmentItem
 
+/** Duck the receiving track in response to sources in the same timeline. */
+export interface TrackSidechain {
+  enabled: boolean
+  sourceTrackIds: string[]
+  thresholdDb: number
+  reductionDb: number // Attenuation in dB, not a signed gain
+  attackSec: number
+  releaseSec: number
+}
+
 export interface TimelineTrack {
   id: string
   name: string
@@ -488,6 +498,7 @@ export interface TimelineTrack {
   solo: boolean
   volume?: number // Track gain in dB (default: 0)
   audioEq?: AudioEqSettings // Per-track EQ (separate from per-clip EQ)
+  sidechain?: TrackSidechain
   color?: string // Optional - tracks are generic containers, items have colors
   order: number
   items: TimelineItem[]

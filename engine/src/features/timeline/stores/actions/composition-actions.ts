@@ -2,7 +2,13 @@
  * Composition Actions — create, dissolve, and manage pre-compositions.
  */
 
-import type { AudioItem, TimelineItem, TimelineTrack, CompositionItem } from '@/types/timeline'
+import type {
+  AudioItem,
+  TimelineItem,
+  TimelineTrack,
+  TrackSidechain,
+  CompositionItem,
+} from '@/types/timeline'
 import {
   createClassicTrack,
   findNearestTrackByKind,
@@ -22,6 +28,7 @@ import { useSequencesStore } from '../sequences-store'
 import { useTimelineCommandStore } from '../timeline-command-store'
 import { useEditorStore } from '@/shared/state/editor'
 import { useSelectionStore } from '@/shared/state/selection'
+import { remapSidechainSources } from '@/shared/utils/track-sidechain'
 import { DEFAULT_TRACK_HEIGHT } from '../../constants'
 import { DEFAULT_PROJECT_HEIGHT, DEFAULT_PROJECT_WIDTH } from '@/shared/projects/defaults'
 import { useCompositionNavigationStore, getActiveTabId } from '../composition-navigation-store'
@@ -286,6 +293,7 @@ export function renameCompoundClip(compositionId: string, nextName: string): boo
 function mapRestoredTrackGroup(params: {
   subTracks: TimelineTrack[]
   subItems: TimelineItem[]
+  trackSources: Record<string, string> | undefined
   anchorTrackId: string | null
   kind: TrackKind
   compFrom: number
@@ -297,6 +305,7 @@ function mapRestoredTrackGroup(params: {
   const {
     subTracks,
     subItems,
+    trackSources,
     anchorTrackId,
     kind,
     compFrom,
@@ -314,47 +323,64 @@ function mapRestoredTrackGroup(params: {
   if (!anchorTrack) return
 
   const usedTrackIds = new Set<string>(trackIdMapping.values())
-  const lastIdx = sortedSubTracks.length - 1
-  trackIdMapping.set(sortedSubTracks[lastIdx]!.id, anchorTrackId)
-  usedTrackIds.add(anchorTrackId)
-
-  const candidatesAbove = [...existingTracks, ...newTracks]
-    .filter((track) => track.id !== anchorTrackId && getTrackKind(track) === kind)
-    .filter((track) => (track.order ?? 0) < (anchorTrack.order ?? 0))
-    .sort((left, right) => (right.order ?? 0) - (left.order ?? 0))
-
-  for (let i = lastIdx - 1; i >= 0; i -= 1) {
-    const subTrack = sortedSubTracks[i]!
+  const returnedTrackIds = new Set<string>()
+  const isFreeFor = (trackId: string, subTrack: TimelineTrack) => {
     const restoredRanges = subItems
       .filter((item) => item.trackId === subTrack.id)
       .map((item) => ({
         from: item.from + compFrom,
         end: item.from + compFrom + item.durationInFrames,
       }))
+    return !currentItems.some((existing) => {
+      if (existing.trackId !== trackId) return false
+      const existingEnd = existing.from + existing.durationInFrames
+      return restoredRanges.some((range) => range.from < existingEnd && existing.from < range.end)
+    })
+  }
 
-    let foundTrackId: string | null = null
-    for (const candidate of candidatesAbove) {
-      if (usedTrackIds.has(candidate.id)) continue
-
-      const existingOnTrack = currentItems.filter((item) => item.trackId === candidate.id)
-      const overlaps = existingOnTrack.some((existing) => {
-        const existingEnd = existing.from + existing.durationInFrames
-        return restoredRanges.some((range) => range.from < existingEnd && existing.from < range.end)
-      })
-
-      if (!overlaps) {
-        foundTrackId = candidate.id
-        usedTrackIds.add(candidate.id)
-        break
-      }
+  for (const subTrack of sortedSubTracks) {
+    const sourceTrack = existingTracks.find((track) => track.id === trackSources?.[subTrack.id])
+    if (
+      !sourceTrack ||
+      sourceTrack.isGroup ||
+      getTrackKind(sourceTrack) !== kind ||
+      usedTrackIds.has(sourceTrack.id) ||
+      !isFreeFor(sourceTrack.id, subTrack)
+    ) {
+      continue
     }
+    trackIdMapping.set(subTrack.id, sourceTrack.id)
+    usedTrackIds.add(sourceTrack.id)
+    returnedTrackIds.add(sourceTrack.id)
+  }
 
-    if (foundTrackId) {
-      trackIdMapping.set(subTrack.id, foundTrackId)
+  const lastIdx = sortedSubTracks.length - 1
+  const anchorTaken = returnedTrackIds.has(anchorTrackId)
+  if (!anchorTaken && !trackIdMapping.has(sortedSubTracks[lastIdx]!.id)) {
+    trackIdMapping.set(sortedSubTracks[lastIdx]!.id, anchorTrackId)
+    usedTrackIds.add(anchorTrackId)
+  }
+
+  const candidatesAbove = [...existingTracks, ...newTracks]
+    .filter((track) => track.id !== anchorTrackId && getTrackKind(track) === kind)
+    .filter((track) => (track.order ?? 0) < (anchorTrack.order ?? 0))
+    .sort((left, right) => (right.order ?? 0) - (left.order ?? 0))
+
+  for (let i = lastIdx; i >= 0; i -= 1) {
+    const subTrack = sortedSubTracks[i]!
+    if (trackIdMapping.has(subTrack.id)) continue
+
+    const foundTrack = candidatesAbove.find(
+      (candidate) => !usedTrackIds.has(candidate.id) && isFreeFor(candidate.id, subTrack),
+    )
+    if (foundTrack) {
+      trackIdMapping.set(subTrack.id, foundTrack.id)
+      usedTrackIds.add(foundTrack.id)
       continue
     }
 
-    const distanceFromBottom = lastIdx - i
+    // Stay above the anchor even when the bottom track had to leave it.
+    const distanceFromBottom = lastIdx - i + (anchorTaken ? 1 : 0)
     const newTrackId = crypto.randomUUID()
     trackIdMapping.set(subTrack.id, newTrackId)
     usedTrackIds.add(newTrackId)
@@ -365,6 +391,43 @@ function mapRestoredTrackGroup(params: {
       order: (anchorTrack.order ?? 0) - distanceFromBottom * 0.01,
     })
   }
+}
+
+/**
+ * Gives a reused lane the compound's route when its clips came back somewhere
+ * other than where they were compounded from, unless the lane has routing of
+ * its own: a route keyed from anything outside the compound's sources.
+ */
+function reconcileRestoredRoutes(
+  tracks: TimelineTrack[],
+  subComp: SubComposition,
+  trackIdMapping: Map<string, string>,
+): TimelineTrack[] {
+  const trackSources = subComp.trackSources
+  if (!trackSources) return tracks
+  const compoundedFrom = new Set(Object.values(trackSources))
+  const returned = (subTrackId: string) =>
+    trackSources[subTrackId] === trackIdMapping.get(subTrackId)
+  const routes = new Map<string, TrackSidechain>()
+  for (const subTrack of subComp.tracks) {
+    const laneId = trackIdMapping.get(subTrack.id)
+    const lane = tracks.find((track) => track.id === laneId)
+    if (!lane || !subTrack.sidechain) continue
+    if (returned(subTrack.id) && subTrack.sidechain.sourceTrackIds.every(returned)) continue
+    if (lane.sidechain && !lane.sidechain.sourceTrackIds.every((id) => compoundedFrom.has(id))) {
+      continue
+    }
+    const route = remapSidechainSources(subTrack.sidechain, lane.id, (id) => {
+      const restoredId = trackIdMapping.get(id)
+      return restoredId ? [restoredId] : []
+    })
+    if (route) routes.set(lane.id, route)
+  }
+  if (routes.size === 0) return tracks
+  return tracks.map((track) => {
+    const sidechain = routes.get(track.id)
+    return sidechain ? { ...track, sidechain } : track
+  })
 }
 
 function mapSubCompItemToWrapperWindow(params: {
@@ -586,6 +649,18 @@ function buildSubCompTracks(selectedItems: TimelineItem[], tracks: TimelineTrack
   sourceTrackIds.forEach((trackId, index) => {
     trackIdMapping.set(trackId, subCompTracks[index]!.id)
   })
+  // Kept for dissolve and for opening the composition on its own: only the
+  // top-level timeline ducks, so a route inside a compound is silent.
+  sourceTrackIds.forEach((trackId, index) => {
+    const sidechain = sourceTrackMap.get(trackId)?.sidechain
+    if (!sidechain) return
+    const subTrack = subCompTracks[index]!
+    const remapped = remapSidechainSources(sidechain, subTrack.id, (id) => {
+      const subTrackId = trackIdMapping.get(id)
+      return subTrackId ? [subTrackId] : []
+    })
+    if (remapped) subTrack.sidechain = remapped
+  })
   return { sourceTrackIds, subCompTracks, trackIdMapping }
 }
 
@@ -673,6 +748,9 @@ function buildPreComp(
     editorKind: getPreCompEditorKind(options, context.activeCompositionId),
     items: subCompItems,
     tracks: subCompTracks,
+    trackSources: Object.fromEntries(
+      sourceTrackIds.map((trackId) => [trackIdMapping.get(trackId)!, trackId]),
+    ),
     transitions: buildSubCompTransitions(
       context.transitions,
       selectedItemIds,
@@ -800,6 +878,27 @@ function buildPreCompWrapperPlan(
   }
 }
 
+/**
+ * The wrapper's lane applies its fader on top of the compound's tracks, so each
+ * inner track keeps only what lifts its source back to its own fader's level:
+ * the source lane the wrapper reuses nets to 0 dB.
+ */
+function offsetSubCompTrackGains(
+  composition: SubComposition,
+  plan: PreCompWrapperPlan,
+): SubComposition {
+  const carrierTrackId = plan.audioTargetTrackId ?? plan.visualTargetTrackId
+  const carrierVolume = plan.tracks.find((track) => track.id === carrierTrackId)?.volume ?? 0
+  if (carrierVolume === 0) return composition
+  return {
+    ...composition,
+    tracks: composition.tracks.map((track) => ({
+      ...track,
+      volume: (track.volume ?? 0) - carrierVolume,
+    })),
+  }
+}
+
 function removePreCompSourceItems(context: CreatePreCompContext, built: BuiltPreComp): void {
   useItemsStore.getState()._removeItems(context.selectedIds)
   useTransitionsStore
@@ -901,8 +1000,10 @@ function performCreatePreComp(
   const context = getCreatePreCompContext(itemIds)
   if (!context) return null
   const built = buildPreComp(context, name, options)
-  useCompositionsStore.getState().addComposition(built.composition)
   const wrapperPlan = buildPreCompWrapperPlan(context, built)
+  useCompositionsStore
+    .getState()
+    .addComposition(offsetSubCompTrackGains(built.composition, wrapperPlan))
   removePreCompSourceItems(context, built)
   if (wrapperPlan.tracks !== context.tracks) {
     useItemsStore.getState().setTracks(wrapperPlan.tracks)
@@ -1049,6 +1150,7 @@ export function dissolvePreComp(compositionItemId: string): boolean {
       mapRestoredTrackGroup({
         subTracks: visualSubTracks,
         subItems: subComp.items,
+        trackSources: subComp.trackSources,
         anchorTrackId: visualAnchorTrackId,
         kind: 'video',
         compFrom,
@@ -1060,6 +1162,7 @@ export function dissolvePreComp(compositionItemId: string): boolean {
       mapRestoredTrackGroup({
         subTracks: audioSubTracks,
         subItems: subComp.items,
+        trackSources: subComp.trackSources,
         anchorTrackId: audioAnchorTrackId,
         kind: 'audio',
         compFrom,
@@ -1069,11 +1172,27 @@ export function dissolvePreComp(compositionItemId: string): boolean {
         newTracks,
       })
 
+      // A new track no longer sits under the wrapper's fader, so it takes it on.
+      const carrier = audioWrapper ?? visualWrapper
+      const outerVolume =
+        (nextTracks.find((track) => track.id === carrier?.trackId)?.volume ?? 0) +
+        (audioWrapper?.volume ?? 0)
+
+      nextTracks = reconcileRestoredRoutes(nextTracks, subComp, trackIdMapping)
       // Add new tracks to the store (only if we couldn't reuse existing ones)
       if (newTracks.length > 0) {
+        // Restored tracks carry routes keyed to the composition's own track IDs.
+        for (const track of newTracks) {
+          if (outerVolume !== 0) track.volume = (track.volume ?? 0) + outerVolume
+          if (!track.sidechain) continue
+          track.sidechain = remapSidechainSources(track.sidechain, track.id, (id) => {
+            const restoredId = trackIdMapping.get(id)
+            return restoredId ? [restoredId] : []
+          })
+        }
         nextTracks = [...nextTracks, ...newTracks]
-        useItemsStore.getState().setTracks(nextTracks)
       }
+      if (nextTracks !== tracks) useItemsStore.getState().setTracks(nextTracks)
 
       // Reposition items back to absolute timeline positions with correct track mapping
       const itemIdMapping = new Map<string, string>()

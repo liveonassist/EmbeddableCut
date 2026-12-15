@@ -20,6 +20,8 @@ export interface SubComposition {
   editorKind?: CompositionEditorKind
   items: TimelineItem[]
   tracks: TimelineTrack[]
+  /** The parent-timeline track each track was compounded from, by ID; dissolve returns there. */
+  trackSources?: Record<string, string>
   transitions: Transition[]
   keyframes: ItemKeyframes[]
   fps: number

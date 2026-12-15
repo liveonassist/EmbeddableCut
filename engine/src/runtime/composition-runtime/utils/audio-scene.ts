@@ -8,11 +8,7 @@ import {
 import { canShareDuckingTarget } from './audio-ducking'
 import { resolveTransitionWindowsForItems } from './scene-assembly'
 import type { AudioClipFadeSpan } from '@/shared/utils/audio-fade-curve'
-import {
-  appendResolvedAudioEqSources,
-  areAudioEqStagesEqual,
-  getAudioEqSettings,
-} from '@/shared/utils/audio-eq'
+import { appendResolvedAudioEqSources, getAudioEqSettings } from '@/shared/utils/audio-eq'
 import {
   clampAudioPitchCents,
   clampAudioPitchSemitones,
@@ -60,6 +56,23 @@ function sortAudioItemsByTimelineOrder<TItem extends Pick<AudioItem, 'id' | 'tra
   })
 }
 
+/**
+ * A clip inside a segment. A continuous cut plays as one segment, but each clip
+ * keeps its own level, pitch, EQ, volume automation and live preview over the
+ * frames it covers.
+ */
+export interface AudioSegmentPart {
+  itemId: string
+  /** Frames from the segment's start to the clip's `from`, where its keyframes count from. */
+  startFrame: number
+  durationInFrames: number
+  // The clip's own, which the segment's fields of the same name hold only for its first clip.
+  volumeDb: number
+  audioPitchSemitones: number
+  audioPitchCents: number
+  audioEqStages: ResolvedAudioEqSettings[]
+}
+
 export interface AudioSegment {
   key: string
   itemId: string
@@ -73,6 +86,8 @@ export interface AudioSegment {
   reverseSourceEnd?: number
   sourceFps?: number
   volumeDb: number
+  /** The track's share of `volumeDb`, which volume keyframes don't replace. */
+  trackVolumeDb: number
   muted: boolean
   audioFadeIn: number
   audioFadeOut: number
@@ -84,6 +99,7 @@ export interface AudioSegment {
   audioPitchCents: number
   audioEqStages: ResolvedAudioEqSettings[]
   clipFadeSpans?: AudioClipFadeSpan[]
+  parts: AudioSegmentPart[]
 }
 
 export interface VideoAudioSegment extends AudioSegment {
@@ -269,6 +285,14 @@ export function buildStandaloneAudioSegments(
   for (const item of sortedItems) {
     if (!item.src) continue
 
+    const volumeDb = (item.volume ?? 0) + (item.trackVolumeDb ?? 0)
+    const audioPitchSemitones = clampAudioPitchSemitones(item.audioPitchSemitones ?? 0)
+    const audioPitchCents = clampAudioPitchCents(item.audioPitchCents ?? 0)
+    const audioEqStages = appendResolvedAudioEqSources(
+      undefined,
+      item.trackAudioEq,
+      getAudioEqSettings(item),
+    )
     segments.push({
       key: `audio-${item.id}`,
       itemId: item.id,
@@ -289,7 +313,8 @@ export function buildStandaloneAudioSegments(
         fps,
       ),
       sourceFps: item.sourceFps,
-      volumeDb: (item.volume ?? 0) + (item.trackVolumeDb ?? 0),
+      volumeDb,
+      trackVolumeDb: item.trackVolumeDb ?? 0,
       muted: item.muted || !item.trackVisible,
       audioFadeIn: item.audioFadeIn ?? 0,
       audioFadeOut: item.audioFadeOut ?? 0,
@@ -297,13 +322,9 @@ export function buildStandaloneAudioSegments(
       audioFadeOutCurve: item.audioFadeOutCurve ?? 0,
       audioFadeInCurveX: item.audioFadeInCurveX ?? 0.52,
       audioFadeOutCurveX: item.audioFadeOutCurveX ?? 0.52,
-      audioPitchSemitones: clampAudioPitchSemitones(item.audioPitchSemitones ?? 0),
-      audioPitchCents: clampAudioPitchCents(item.audioPitchCents ?? 0),
-      audioEqStages: appendResolvedAudioEqSources(
-        undefined,
-        item.trackAudioEq,
-        getAudioEqSettings(item),
-      ),
+      audioPitchSemitones,
+      audioPitchCents,
+      audioEqStages,
       clipFadeSpans: [
         buildClipFadeSpan({
           startFrame: 0,
@@ -316,6 +337,17 @@ export function buildStandaloneAudioSegments(
           audioFadeOutCurveX: item.audioFadeOutCurveX,
           fps,
         }),
+      ],
+      parts: [
+        {
+          itemId: item.id,
+          startFrame: 0,
+          durationInFrames: item.durationInFrames,
+          volumeDb,
+          audioPitchSemitones,
+          audioPitchCents,
+          audioEqStages,
+        },
       ],
     })
   }
@@ -335,11 +367,7 @@ export function buildStandaloneAudioSegments(
       Math.abs(active.playbackRate - segment.playbackRate) <= 0.0001 &&
       active.isReversed !== true &&
       segment.isReversed !== true &&
-      Math.abs(active.volumeDb - segment.volumeDb) <= 0.0001 &&
       active.muted === segment.muted &&
-      active.audioPitchSemitones === segment.audioPitchSemitones &&
-      active.audioPitchCents === segment.audioPitchCents &&
-      areAudioEqStagesEqual(active.audioEqStages, segment.audioEqStages) &&
       canShareDuckingTarget(active.clip, segment.clip)
 
     if (canMerge) {
@@ -353,6 +381,13 @@ export function buildStandaloneAudioSegments(
         ...(segment.clipFadeSpans ?? []).map((span) => ({
           ...span,
           startFrame: span.startFrame + (segment.from - activeFrom),
+        })),
+      ]
+      active.parts = [
+        ...active.parts,
+        ...segment.parts.map((part) => ({
+          ...part,
+          startFrame: part.startFrame + (segment.from - activeFrom),
         })),
       ]
       active.clip = segment.clip
@@ -372,6 +407,7 @@ export function buildStandaloneAudioSegments(
       reverseSourceEnd: active.reverseSourceEnd,
       sourceFps: active.sourceFps,
       volumeDb: active.volumeDb,
+      trackVolumeDb: active.trackVolumeDb,
       muted: active.muted,
       audioFadeIn: active.audioFadeIn,
       audioFadeOut: active.audioFadeOut,
@@ -383,6 +419,7 @@ export function buildStandaloneAudioSegments(
       audioPitchCents: active.audioPitchCents,
       audioEqStages: active.audioEqStages,
       clipFadeSpans: active.clipFadeSpans,
+      parts: active.parts,
     })
     active = { ...segment }
   }
@@ -401,6 +438,7 @@ export function buildStandaloneAudioSegments(
       reverseSourceEnd: active.reverseSourceEnd,
       sourceFps: active.sourceFps,
       volumeDb: active.volumeDb,
+      trackVolumeDb: active.trackVolumeDb,
       muted: active.muted,
       audioFadeIn: active.audioFadeIn,
       audioFadeOut: active.audioFadeOut,
@@ -412,10 +450,24 @@ export function buildStandaloneAudioSegments(
       audioPitchCents: active.audioPitchCents,
       audioEqStages: active.audioEqStages,
       clipFadeSpans: active.clipFadeSpans,
+      parts: active.parts,
     })
   }
 
   return merged
+}
+
+/** The part playing at a segment frame: the last to have started, else the first. */
+export function getAudioSegmentPartAt(
+  parts: readonly AudioSegmentPart[],
+  frame: number,
+): AudioSegmentPart | undefined {
+  let found = parts[0]
+  for (const part of parts) {
+    if (part.startFrame > frame) break
+    found = part
+  }
+  return found
 }
 
 export function buildTransitionVideoAudioSegments(
@@ -518,6 +570,14 @@ export function buildTransitionVideoAudioSegments(
       extension.overlapFadeIn > 0 ? extension.overlapFadeIn : before > 0 ? before : undefined
     const crossfadeFadeOut =
       extension.overlapFadeOut > 0 ? extension.overlapFadeOut : after > 0 ? after : undefined
+    const volumeDb = (item.volume ?? 0) + (item.trackVolumeDb ?? 0)
+    const audioPitchSemitones = clampAudioPitchSemitones(item.audioPitchSemitones ?? 0)
+    const audioPitchCents = clampAudioPitchCents(item.audioPitchCents ?? 0)
+    const audioEqStages = appendResolvedAudioEqSources(
+      undefined,
+      item.trackAudioEq,
+      getAudioEqSettings(item),
+    )
 
     expandedSegments.push({
       key: `video-audio-${item.id}`,
@@ -535,7 +595,8 @@ export function buildTransitionVideoAudioSegments(
           ? reverseSourceEnd + beforeSource
           : undefined,
       sourceFps: item.sourceFps,
-      volumeDb: (item.volume ?? 0) + (item.trackVolumeDb ?? 0),
+      volumeDb,
+      trackVolumeDb: item.trackVolumeDb ?? 0,
       muted: item.muted || !item.trackVisible,
       audioFadeIn: item.audioFadeIn ?? 0,
       audioFadeOut: item.audioFadeOut ?? 0,
@@ -543,13 +604,9 @@ export function buildTransitionVideoAudioSegments(
       audioFadeOutCurve: item.audioFadeOutCurve ?? 0,
       audioFadeInCurveX: item.audioFadeInCurveX ?? 0.52,
       audioFadeOutCurveX: item.audioFadeOutCurveX ?? 0.52,
-      audioPitchSemitones: clampAudioPitchSemitones(item.audioPitchSemitones ?? 0),
-      audioPitchCents: clampAudioPitchCents(item.audioPitchCents ?? 0),
-      audioEqStages: appendResolvedAudioEqSources(
-        undefined,
-        item.trackAudioEq,
-        getAudioEqSettings(item),
-      ),
+      audioPitchSemitones,
+      audioPitchCents,
+      audioEqStages,
       clipFadeSpans: [
         buildClipFadeSpan({
           startFrame: before,
@@ -562,6 +619,17 @@ export function buildTransitionVideoAudioSegments(
           audioFadeOutCurveX: item.audioFadeOutCurveX,
           fps,
         }),
+      ],
+      parts: [
+        {
+          itemId: item.id,
+          startFrame: before,
+          durationInFrames: item.durationInFrames,
+          volumeDb,
+          audioPitchSemitones,
+          audioPitchCents,
+          audioEqStages,
+        },
       ],
       contentStartOffsetFrames: before,
       contentEndOffsetFrames: after,
@@ -592,11 +660,7 @@ export function buildTransitionVideoAudioSegments(
       Math.abs(active.playbackRate - segment.playbackRate) <= 0.0001 &&
       active.isReversed !== true &&
       segment.isReversed !== true &&
-      Math.abs(active.volumeDb - segment.volumeDb) <= 0.0001 &&
       active.muted === segment.muted &&
-      active.audioPitchSemitones === segment.audioPitchSemitones &&
-      active.audioPitchCents === segment.audioPitchCents &&
-      areAudioEqStagesEqual(active.audioEqStages, segment.audioEqStages) &&
       canShareDuckingTarget(active.clip, segment.clip) &&
       active.afterFrames === 0 &&
       segment.beforeFrames === 0
@@ -617,6 +681,13 @@ export function buildTransitionVideoAudioSegments(
           startFrame: span.startFrame + (segment.from - activeFrom),
         })),
       ]
+      active.parts = [
+        ...active.parts,
+        ...segment.parts.map((part) => ({
+          ...part,
+          startFrame: part.startFrame + (segment.from - activeFrom),
+        })),
+      ]
       active.clip = segment.clip
       active.afterFrames = segment.afterFrames
       continue
@@ -635,6 +706,7 @@ export function buildTransitionVideoAudioSegments(
       reverseSourceEnd: active.reverseSourceEnd,
       sourceFps: active.sourceFps,
       volumeDb: active.volumeDb,
+      trackVolumeDb: active.trackVolumeDb,
       muted: active.muted,
       audioFadeIn: active.audioFadeIn,
       audioFadeOut: active.audioFadeOut,
@@ -646,6 +718,7 @@ export function buildTransitionVideoAudioSegments(
       audioPitchCents: active.audioPitchCents,
       audioEqStages: active.audioEqStages,
       clipFadeSpans: active.clipFadeSpans,
+      parts: active.parts,
       contentStartOffsetFrames: active.contentStartOffsetFrames,
       contentEndOffsetFrames: active.contentEndOffsetFrames,
       fadeInDelayFrames: active.fadeInDelayFrames,
@@ -670,6 +743,7 @@ export function buildTransitionVideoAudioSegments(
       reverseSourceEnd: active.reverseSourceEnd,
       sourceFps: active.sourceFps,
       volumeDb: active.volumeDb,
+      trackVolumeDb: active.trackVolumeDb,
       muted: active.muted,
       audioFadeIn: active.audioFadeIn,
       audioFadeOut: active.audioFadeOut,
@@ -681,6 +755,7 @@ export function buildTransitionVideoAudioSegments(
       audioPitchCents: active.audioPitchCents,
       audioEqStages: active.audioEqStages,
       clipFadeSpans: active.clipFadeSpans,
+      parts: active.parts,
       contentStartOffsetFrames: active.contentStartOffsetFrames,
       contentEndOffsetFrames: active.contentEndOffsetFrames,
       fadeInDelayFrames: active.fadeInDelayFrames,

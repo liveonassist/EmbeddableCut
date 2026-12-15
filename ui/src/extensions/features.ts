@@ -103,6 +103,7 @@ export const FEATURE_IDS = [
   'track.add',
   'track.delete',
   'track.close-gaps',
+  'track.ducking',
 
   // AI and analysis, wherever they appear
   'ai',

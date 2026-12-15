@@ -16,9 +16,14 @@ import {
   evaluateAudioFadeInCurve,
   evaluateAudioFadeOutCurve,
 } from '@/shared/utils/audio-fade-curve'
+import { routePreviewOutput } from './preview-output'
 import { useDuckingGain } from '../contexts/audio-ducking-context.svelte'
 import { resolvePreviewAudioEqStages } from '@/shared/utils/audio-eq'
-import { useMixerLiveGain, clearMixerLiveGain } from '@/shared/state/mixer-live-gain'
+import {
+  useLiveMasterBusDb,
+  useMixerLiveGain,
+  clearMixerLiveGain,
+} from '@/shared/state/mixer-live-gain'
 import type { ResolvedAudioEqSettings } from '@/types/audio'
 import {
   createPreviewClipAudioGraph,
@@ -44,6 +49,7 @@ export function applyVideoElementAudioState(
   video: HTMLVideoElement,
   audioVolume: number,
   audioEqStages: ReadonlyArray<ResolvedAudioEqSettings>,
+  output?: GainNode,
 ): void {
   // Pool creates elements muted. Keep element unmuted and control via volume/gain.
   video.muted = false
@@ -53,6 +59,7 @@ export function applyVideoElementAudioState(
   if (connectedVideoElements.has(video)) {
     const graph = videoAudioGraphs.get(video)
     const audioContext = videoAudioContexts.get(video)
+    if (graph) routePreviewOutput(graph, output, () => safeVolume)
     if (graph && audioContext?.state === 'running') {
       if (appliedEqStages.get(graph) !== audioEqStages) {
         rampPreviewClipEq(graph, audioEqStages)
@@ -80,6 +87,7 @@ export function applyVideoElementAudioState(
       return
     }
 
+    routePreviewOutput(graph, output, () => safeVolume)
     video.volume = 1
     const sourceNode = graph.context.createMediaElementSource(video)
     sourceNode.connect(graph.sourceInputNode)
@@ -172,6 +180,7 @@ export function useVideoAudioState(
   audioEqStages: () => ReadonlyArray<ResolvedAudioEqSettings>,
 ): {
   readonly audioVolume: number
+  readonly output: GainNode | undefined
   readonly resolvedAudioEqStages: ResolvedAudioEqSettings[]
 } {
   const videoConfig = useVideoConfig()
@@ -188,6 +197,7 @@ export function useVideoAudioState(
   const previewMasterVolume = select(usePlaybackStore, (s) => s.volume)
   const previewMasterMuted = select(usePlaybackStore, (s) => s.muted)
   const masterBusDb = select(usePlaybackStore, (s) => s.masterBusDb)
+  const liveMasterBusDb = useLiveMasterBusDb()
 
   const itemKeyframes = useRuntimeItemKeyframes(() => itemId)
 
@@ -283,15 +293,21 @@ export function useVideoAudioState(
     const itemVolume = Math.max(0, linearVolume * fadeMultiplier)
 
     // Apply master bus gain (project) then monitor volume (per-device).
-    const masterBusGain = Math.pow(10, masterBusDb.current / 20)
+    const masterBusGain = Math.pow(10, (liveMasterBusDb.current ?? masterBusDb.current) / 20)
     const effectiveMonitorVolume = previewMasterMuted.current ? 0 : previewMasterVolume.current
 
     return (
-      itemVolume * duckingGain.current * masterBusGain * effectiveMonitorVolume * mixerGain.current
+      itemVolume *
+      duckingGain.current *
+      (duckingGain.output ? 1 : masterBusGain * effectiveMonitorVolume) *
+      mixerGain.current
     )
   })
 
   return {
+    get output() {
+      return duckingGain.output
+    },
     get audioVolume() {
       return audioVolume
     },

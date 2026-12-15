@@ -17,6 +17,7 @@
     resolvePreviewAudioPitchShiftSemitones,
   } from '@/shared/utils/audio-pitch'
   import { useStoreSelector } from '../../../use-sync-external-store.svelte'
+  import { useAudioPathHandoff } from '../hooks/use-audio-path-handoff.svelte'
   import CustomDecoderBufferedAudio from '../custom-decoder-buffered-audio.svelte'
   import CustomDecoderPitchPreservedAudio from './custom-decoder-pitch-preserved-audio.svelte'
   import type { CustomDecoderAudioProps } from './types'
@@ -26,31 +27,46 @@
   const playbackRate = $derived(props.playbackRate ?? 1)
   const transportPlaybackRate = useClockPlaybackRate()
   const isShuttleRate = $derived(Math.abs(transportPlaybackRate.current - 1) > 0.0001)
-  const itemPreview = useStoreSelector(useGizmoStore, (state) => state.preview?.[props.itemId])
-  const resolvedPitchShiftSemitones = $derived(
-    resolvePreviewAudioPitchShiftSemitones({
-      base: {
-        audioPitchSemitones: props.audioPitchSemitones,
-        audioPitchCents: props.audioPitchCents,
-      },
-      preview: itemPreview.current?.properties,
-      additionalSemitones: props.audioPitchShiftSemitones,
-    }),
-  )
+  // Any clip of a merged segment may be the one pitched or previewing its pitch,
+  // and the whole segment plays on one path.
+  const parts = $derived(props.parts ?? [props])
   // Stay on the SoundTouch path while a pitch preview is active so crossing the
   // zero boundary mid-drag doesn't remount between buffered and pitch-preserved.
-  const hasActivePitchPreview = $derived(hasAudioPitchOverride(itemPreview.current?.properties))
+  const hasActivePitchPreview = useStoreSelector(useGizmoStore, (state) =>
+    parts.some((part) => hasAudioPitchOverride(state.preview?.[part.itemId]?.properties)),
+  )
   const shouldUseBufferedPlayback = $derived(
     props.isReversed !== true &&
       !isShuttleRate &&
       Math.abs(playbackRate - 1) <= 0.0001 &&
-      !hasActivePitchPreview &&
-      !isAudioPitchShiftActive(resolvedPitchShiftSemitones),
+      !hasActivePitchPreview.current &&
+      !parts.some((part) =>
+        isAudioPitchShiftActive(
+          resolvePreviewAudioPitchShiftSemitones({
+            base: part,
+            additionalSemitones: props.audioPitchShiftSemitones,
+          }),
+        ),
+      ),
+  )
+  const handoff = useAudioPathHandoff(() =>
+    shouldUseBufferedPlayback ? 'buffered' : 'pitch-preserved',
   )
 </script>
 
-{#if shouldUseBufferedPlayback}
-  <CustomDecoderBufferedAudio {...props} {playbackRate} />
-{:else}
-  <CustomDecoderPitchPreservedAudio {...props} {playbackRate} />
+{#if handoff.mounted('buffered')}
+  <CustomDecoderBufferedAudio
+    {...props}
+    {playbackRate}
+    volumeMultiplier={(props.volumeMultiplier ?? 1) * handoff.gain('buffered')}
+    onReady={() => handoff.ready('buffered')}
+  />
+{/if}
+{#if handoff.mounted('pitch-preserved')}
+  <CustomDecoderPitchPreservedAudio
+    {...props}
+    {playbackRate}
+    volumeMultiplier={(props.volumeMultiplier ?? 1) * handoff.gain('pitch-preserved')}
+    onReady={() => handoff.ready('pitch-preserved')}
+  />
 {/if}

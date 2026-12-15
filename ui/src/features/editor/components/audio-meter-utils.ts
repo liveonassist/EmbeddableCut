@@ -14,6 +14,7 @@ import {
   buildCompoundAudioTransitionSegments,
   buildStandaloneAudioSegments,
   buildTransitionVideoAudioSegments,
+  getAudioSegmentPartAt,
   resolveCompositionRenderPlan,
   type AudioSegment,
   type CompoundAudioSegment,
@@ -251,7 +252,8 @@ function getDirectSegmentGain(
     useEqualPower: true,
   })
 
-  return Math.max(0, toLinearGain(segment.volumeDb) * clipFadeMultiplier * crossfadeMultiplier)
+  const volumeDb = getAudioSegmentPartAt(segment.parts, localFrame)?.volumeDb ?? segment.volumeDb
+  return Math.max(0, toLinearGain(volumeDb) * clipFadeMultiplier * crossfadeMultiplier)
 }
 
 function appendDirectSegmentSources(params: {

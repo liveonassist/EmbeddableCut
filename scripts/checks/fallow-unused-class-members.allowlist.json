@@ -516,6 +516,17 @@
       ]
     },
     {
+      "path": "engine/src/shared/utils/track-sidechain.ts",
+      "reason": "Called on detectors held in a map by the range sidechain warm-up, which fallow does not resolve.",
+      "members": [
+        {
+          "parentName": "SidechainDetector",
+          "memberName": "matches",
+          "kind": "class_method"
+        }
+      ]
+    },
+    {
       "path": "sdk/src/editor.ts",
       "reason": "Public SDK API: hosts call it; nothing inside the repository has to.",
       "members": [

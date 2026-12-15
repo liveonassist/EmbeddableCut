@@ -44,11 +44,12 @@ export function applyVolume(samples: Float32Array, volumeDb: number): Float32Arr
  *
  * @param samples - Audio samples for one channel
  * @param volumeKeyframes - Volume keyframes (frame-relative to item start)
- * @param staticVolumeDb - Static volume dB fallback
+ * @param staticVolumeDb - Static volume dB fallback, including `trackVolumeDb`
  * @param segmentStartFrame - Timeline frame where this segment starts
  * @param itemFrom - Timeline frame where the original item starts
  * @param fps - Frames per second
  * @param sampleRate - Audio sample rate
+ * @param trackVolumeDb - Track and wrapper gain, applied on top of the keyframed level
  */
 export function applyAnimatedVolume(
   samples: Float32Array,
@@ -58,15 +59,18 @@ export function applyAnimatedVolume(
   itemFrom: number,
   fps: number,
   sampleRate: number,
+  trackVolumeDb = 0,
 ): Float32Array {
   const output = new Float32Array(samples.length)
+  const clipVolumeDb = staticVolumeDb - trackVolumeDb
 
   for (let i = 0; i < samples.length; i++) {
     // Convert sample index to timeline frame
     const timelineFrame = segmentStartFrame + (i / sampleRate) * fps
     // Convert to item-relative frame for keyframe interpolation
     const relativeFrame = timelineFrame - itemFrom
-    const db = interpolatePropertyValue(volumeKeyframes, relativeFrame, staticVolumeDb)
+    const db =
+      interpolatePropertyValue(volumeKeyframes, relativeFrame, clipVolumeDb) + trackVolumeDb
     const gain = dbToGain(db)
     output[i] = samples[i]! * gain
   }
@@ -156,13 +160,14 @@ export function applyClipFadeSpans(
   output.set(samples)
 
   for (const span of fadeSpans) {
-    const spanStart = Math.max(0, Math.floor((span.startFrame / fps) * sampleRate))
-    const spanEnd = Math.min(
-      output.length,
-      Math.floor(((span.startFrame + span.durationInFrames) / fps) * sampleRate),
-    )
+    // A span can reach past the buffer on either side (a clip cut by an export
+    // range), so curves run from the span's own ends and only the writes clamp.
+    const spanStart = Math.floor((span.startFrame / fps) * sampleRate)
+    const spanEnd = Math.floor(((span.startFrame + span.durationInFrames) / fps) * sampleRate)
     const spanLength = Math.max(0, spanEnd - spanStart)
     if (spanLength === 0) continue
+    const writeStart = Math.max(0, spanStart)
+    const writeEnd = Math.min(output.length, spanEnd)
 
     const fadeInSamples = Math.max(
       0,
@@ -173,17 +178,17 @@ export function applyClipFadeSpans(
       Math.min(spanLength, Math.floor(((span.fadeOutFrames ?? 0) / fps) * sampleRate)),
     )
 
-    for (let i = 0; i < fadeInSamples; i++) {
-      const progress = i / Math.max(1, fadeInSamples)
+    const fadeInEnd = Math.min(writeEnd, spanStart + fadeInSamples)
+    for (let sampleIndex = writeStart; sampleIndex < fadeInEnd; sampleIndex++) {
+      const progress = (sampleIndex - spanStart) / Math.max(1, fadeInSamples)
       const gain = evaluateAudioFadeInCurve(progress, span.fadeInCurve, span.fadeInCurveX)
-      output[spanStart + i] = output[spanStart + i]! * gain
+      output[sampleIndex] = output[sampleIndex]! * gain
     }
 
     const fadeOutStart = spanEnd - fadeOutSamples
-    for (let i = 0; i < fadeOutSamples; i++) {
-      const sampleIndex = fadeOutStart + i
-      if (sampleIndex < spanStart || sampleIndex >= spanEnd) continue
-      const progress = i / Math.max(1, fadeOutSamples)
+    const fadeOutWriteStart = Math.max(writeStart, fadeOutStart)
+    for (let sampleIndex = fadeOutWriteStart; sampleIndex < writeEnd; sampleIndex++) {
+      const progress = (sampleIndex - fadeOutStart) / Math.max(1, fadeOutSamples)
       const gain = evaluateAudioFadeOutCurve(progress, span.fadeOutCurve, span.fadeOutCurveX)
       output[sampleIndex] = output[sampleIndex]! * gain
     }

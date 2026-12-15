@@ -190,29 +190,39 @@
   // Current frame, throttled to reduce updates during playback
   const currentFrame = useThrottledFrame()
 
-  const selectedItemKeyframes = $derived(
-    select(
+  // The selectors read `ids`, taken when each `select` is made (it's remade
+  // whenever `itemIds` changes), not the prop itself. `itemIds` is often a
+  // derived of the parent panel. When an edit removes the panel's clip, the
+  // panel unmounts, but `select` keeps its store subscription for one more
+  // microtask. A store write in that microtask would read the prop through the
+  // destroyed panel, and Svelte warns `derived_inert` in dev. That would be a
+  // harmless warning: its value goes to a subscription that is already closing.
+  const selectedItemKeyframes = $derived.by(() => {
+    const ids = itemIds
+    return select(
       useKeyframesStore,
-      (s) => itemIds.map((itemId) => s.keyframesByItemId[itemId]),
+      (s) => ids.map((itemId) => s.keyframesByItemId[itemId]),
       shallow,
-    ),
-  )
-  const selectedItemBounds = $derived(
-    select(
+    )
+  })
+  const selectedItemBounds = $derived.by(() => {
+    const ids = itemIds
+    return select(
       useItemsStore,
       (state) =>
-        itemIds.flatMap((itemId): Array<number | undefined> => {
+        ids.flatMap((itemId): Array<number | undefined> => {
           const item = state.itemById[itemId]
           return item ? [item.from, item.durationInFrames] : [undefined, undefined]
         }),
       shallow,
-    ),
-  )
+    )
+  })
 
   // Transitions, to check for blocked regions
-  const transitions = $derived(
-    select(useTransitionsStore, (s) => getRelevantTransitions(s.transitions, itemIds), shallow),
-  )
+  const transitions = $derived.by(() => {
+    const ids = itemIds
+    return select(useTransitionsStore, (s) => getRelevantTransitions(s.transitions, ids), shallow)
+  })
 
   const targetStates = $derived(
     buildTargetStates(

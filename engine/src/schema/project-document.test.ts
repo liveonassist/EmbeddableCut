@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vite-plus/test'
 import type { Project } from '@/types/project'
+import type { TrackSidechain } from '@/types/timeline'
 import { CURRENT_SCHEMA_VERSION } from '@/shared/projects/migrations'
 import type { AssetRecord } from './asset'
 import { SchemaError } from './errors'
@@ -51,6 +52,25 @@ function makeProject(overrides: Partial<Project> = {}): Project {
   } as Project
 }
 
+const sidechain: TrackSidechain = {
+  enabled: true,
+  sourceTrackIds: ['v1', 'guest'],
+  thresholdDb: -24,
+  reductionDb: 12,
+  attackSec: 0.05,
+  releaseSec: 0.4,
+}
+
+function makeDuckedProject(): Project {
+  const project = makeProject()
+  const tracks = project.timeline!.tracks
+  tracks.push(
+    { ...tracks[0]!, id: 'a1', kind: 'audio', name: 'Music', order: 1, sidechain },
+    { ...tracks[0]!, id: 'guest', kind: 'audio', name: 'Guest', order: 2 },
+  )
+  return project
+}
+
 const asset: AssetRecord = {
   id: 'media-1',
   fileName: 'clip.mp4',
@@ -92,6 +112,75 @@ describe('project documents', () => {
     expect(codeOf(() => readProjectDocument({ ...written, project: unversioned }))).toBe(
       'SCHEMA_MIGRATION_FAILED',
     )
+  })
+
+  it('round-trips active and bypassed sidechains in separate timelines', () => {
+    const project = makeDuckedProject()
+    const [source, receiver] = project.timeline!.tracks
+    const bypassed = { ...sidechain, enabled: false, sourceTrackIds: ['voice'] }
+    project.timeline!.compositions = [
+      {
+        id: 'comp',
+        name: 'Nested',
+        tracks: [
+          { ...source!, id: 'voice' },
+          { ...receiver!, sidechain: bypassed },
+        ],
+        items: [],
+        ...project.metadata,
+        durationInFrames: 90,
+      },
+    ]
+
+    const written = writeProjectDocument(project, [asset])
+    const { document } = readProjectDocument(JSON.parse(JSON.stringify(written)))
+    const timeline = document.project.timeline!
+    expect(timeline.tracks[1]?.sidechain).toEqual(sidechain)
+    expect(timeline.compositions?.[0]?.tracks[1]?.sidechain).toEqual(bypassed)
+  })
+
+  it('round-trips the tracks a compound clip was made from, each naming a track', () => {
+    const project = makeProject()
+    const [track] = project.timeline!.tracks
+    project.timeline!.compositions = [
+      {
+        id: 'comp',
+        name: 'Compound',
+        tracks: [{ ...track!, id: 'inner' }],
+        trackSources: { inner: track!.id },
+        items: [],
+        ...project.metadata,
+        durationInFrames: 90,
+      },
+    ]
+
+    const written = writeProjectDocument(project, [asset])
+    const { document } = readProjectDocument(JSON.parse(JSON.stringify(written)))
+    expect(document.project.timeline?.compositions?.[0]?.trackSources).toEqual({ inner: track!.id })
+
+    written.project.timeline!.compositions![0]!.trackSources = { inner: '' }
+    expect(codeOf(() => readProjectDocument(written))).toBe('SCHEMA_INVALID')
+  })
+
+  it.each([
+    { enabled: undefined },
+    { sourceTrackIds: [] },
+    { sourceTrackIds: ['v1', ''] },
+    { sourceTrackIds: ['v1', 'v1'] },
+    { sourceTrackIds: 'v1' },
+    { thresholdDb: -81 },
+    { thresholdDb: 1 },
+    { reductionDb: -1 },
+    { reductionDb: 61 },
+    { attackSec: -0.1 },
+    { attackSec: 5.1 },
+    { releaseSec: -0.1 },
+    { releaseSec: 5.1 },
+    { ratio: 2 },
+  ])('refuses invalid sidechain fields: %o', (patch) => {
+    const written = writeProjectDocument(makeDuckedProject(), [asset])
+    Object.assign(written.project.timeline!.tracks[1]!.sidechain!, patch)
+    expect(codeOf(() => readProjectDocument(written))).toBe('SCHEMA_INVALID')
   })
 
   it('refuses newer envelopes and newer projects rather than reading what it can', () => {

@@ -217,3 +217,29 @@ export function useMixerLiveGainProduct(itemIds: () => readonly string[]): {
 export function useMixerLiveGain(itemId: () => string): { readonly current: number } {
   return useMixerLiveGainProduct(() => [itemId()])
 }
+
+// The master fader's level while it's dragged. It stands in for the committed
+// master bus gain, after ducking: scaling every item instead would change what
+// each sidechain hears.
+let liveMasterBusDb: number | null = null
+let notifyLiveMasterBus: (() => void) | undefined
+const trackLiveMasterBus = createSubscriber((update) => {
+  notifyLiveMasterBus = update
+  return () => (notifyLiveMasterBus = undefined)
+})
+
+export function setLiveMasterBusDb(volumeDb: number | null): void {
+  if (liveMasterBusDb === volumeDb) return
+  liveMasterBusDb = volumeDb
+  notifyLiveMasterBus?.()
+}
+
+/** The dragged master bus level in dB, or null when the fader is at rest. */
+export function useLiveMasterBusDb(): { readonly current: number | null } {
+  return {
+    get current() {
+      trackLiveMasterBus()
+      return liveMasterBusDb
+    },
+  }
+}

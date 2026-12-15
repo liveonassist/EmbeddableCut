@@ -219,4 +219,5 @@ mounted.setFeatures({ export: 'locked' })       // replaces every switch given b
 | `timeline.trim-tool`, `.razor`, `.rate-stretch`, `.slip-slide`, `.history`, `.in-out`, `.markers`, `.record`, `.snap`, `.audio-skimming`, `.keyframes`, `.linked-selection` | The timeline header's tools and toggles, with their shortcuts |
 | `clip.delete`, `.ripple-delete`, `.clipboard`, `.join`, `.link`, `.reverse`, `.freeze-frame`, `.compound` | A clip's menu entries and shortcuts |
 | `track.add`, `track.delete`, `track.close-gaps` | A track header's menu entries |
+| `track.ducking` | Signal-based ducking on audio tracks, in the mixer and track header menu |
 | `ai.generate`, `.transcript`, `.captions`, `.speech`, `.scenes`, `.cleanup`, `.media` | AI wherever it appears: the AI and transcript tabs, caption generation, text to speech, scene detection, silence and filler removal, media analysis, interpolation and upscaling |

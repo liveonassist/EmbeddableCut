@@ -4,7 +4,7 @@
  */
 
 import type { ResolvedAudioEqSettings } from '@/types/audio'
-import type { CompositionInputProps } from '@/types/export'
+import type { ClipRangeTrim, CompositionInputProps } from '@/types/export'
 import type { Keyframe as VolumeKeyframe } from '@/types/keyframe'
 import type {
   AudioItem,
@@ -68,9 +68,10 @@ interface NestedExpansionContext {
   linkedSubCompVideoIds: Set<string>
 }
 
-/** The gain, mute state and source fps a nested item contributes to a segment. */
+/** The gains, mute state and source fps a nested item contributes to a segment. */
 interface NestedItemMix {
   volume: number
+  trackVolume: number
   muted: boolean
   sourceFps: number
 }
@@ -81,7 +82,9 @@ function resolveNestedExpansionContext(
   return {
     segments: params.segments,
     track: params.track,
-    trackVolume: params.track.volume ?? 0,
+    trackVolume:
+      (params.track.volume ?? 0) +
+      (params.compositionItem.type === 'audio' ? (params.compositionItem.volume ?? 0) : 0),
     trackMuted: params.track.muted ?? false,
     subComp: params.subComp,
     fps: params.fps,
@@ -124,8 +127,10 @@ function resolveNestedItemMix(
   subItem: VideoItem | AudioItem,
   subTrack: TimelineTrack | undefined,
 ): NestedItemMix {
+  const trackVolume = context.trackVolume + (subTrack?.volume ?? 0)
   return {
-    volume: (subItem.volume ?? 0) + context.trackVolume + (subTrack?.volume ?? 0),
+    volume: (subItem.volume ?? 0) + trackVolume,
+    trackVolume,
     muted: context.trackMuted || (subTrack?.muted ?? false),
     sourceFps: subItem.sourceFps ?? context.fps,
   }
@@ -141,16 +146,23 @@ function findNestedVolumeKeyframes(
   return volumeKeyframes.length > 0 ? volumeKeyframes : undefined
 }
 
+/** A nested item's fades in parent frames, and how much of the item its window hides. */
+interface NestedItemFades {
+  fadeInFrames: number
+  fadeOutFrames: number
+  hidden: ClipRangeTrim
+}
+
 /**
- * Fades are authored in the wrapper's source fps, then clipped to the visible
- * window: the part of a fade that falls outside it never plays.
+ * Fades are authored in the wrapper's source fps and run over the whole nested
+ * item: the part of a fade that falls outside the visible window never plays.
  */
 function resolveNestedFadeFrames(
   subItem: VideoItem | AudioItem,
   window: NestedItemWindow,
   wrapper: CompositionWrapperTiming,
   fps: number,
-): { fadeInFrames: number; fadeOutFrames: number } {
+): NestedItemFades {
   const { wrapperSpeed, wrapperSourceFps } = wrapper
   const rawFadeInFrames = sourceToTimelineFrames(
     (subItem.audioFadeIn ?? 0) * wrapperSourceFps,
@@ -177,8 +189,9 @@ function resolveNestedFadeFrames(
     fps,
   )
   return {
-    fadeInFrames: Math.max(0, rawFadeInFrames - clippedStartFrames),
-    fadeOutFrames: Math.max(0, rawFadeOutFrames - clippedEndFrames),
+    fadeInFrames: rawFadeInFrames,
+    fadeOutFrames: rawFadeOutFrames,
+    hidden: { start: clippedStartFrames, end: clippedEndFrames },
   }
 }
 
@@ -229,7 +242,7 @@ function buildNestedItemAudioSegment(params: {
   subTrack: TimelineTrack | undefined
   window: NestedItemWindow
   src: string
-  fades: { fadeInFrames: number; fadeOutFrames: number }
+  fades: NestedItemFades
   speed: number
   volumeKeyframes?: VolumeKeyframe[]
 }): AudioSegment {
@@ -244,8 +257,9 @@ function buildNestedItemAudioSegment(params: {
     sourceStartFrame: window.effectiveSourceStart,
     sourceFps: mix.sourceFps,
     volume: mix.volume,
-    fadeInFrames: fades.fadeInFrames,
-    fadeOutFrames: fades.fadeOutFrames,
+    trackVolume: mix.trackVolume,
+    fadeInFrames: Math.max(0, fades.fadeInFrames - fades.hidden.start),
+    fadeOutFrames: Math.max(0, fades.fadeOutFrames - fades.hidden.end),
     fadeInCurve: subItem.audioFadeInCurve ?? 0,
     fadeOutCurve: subItem.audioFadeOutCurve ?? 0,
     fadeInCurveX: subItem.audioFadeInCurveX ?? 0.52,
@@ -265,6 +279,7 @@ function buildNestedItemAudioSegment(params: {
       buildClipFadeSpan({
         startFrame: 0,
         durationInFrames: window.effectiveDuration,
+        cut: fades.hidden,
         fadeInFrames: fades.fadeInFrames,
         fadeOutFrames: fades.fadeOutFrames,
         fadeInCurve: subItem.audioFadeInCurve,

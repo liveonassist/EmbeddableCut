@@ -21,7 +21,9 @@
   import { useTrackDrag } from '../hooks/use-track-drag.svelte'
   import { EDITOR_LAYOUT_CSS_VALUES } from '@/config/editor-layout'
   import { useItemsStore } from '@/features/timeline/stores/items-store'
-  import { isTrackDisabled } from '@/features/timeline/utils/classic-tracks'
+  import { showSidechain } from '@/shared/state/sidechain.svelte'
+  import { useCompositionNavigationStore } from '@/features/timeline/stores/composition-navigation-store'
+  import { getTrackKind, isTrackDisabled } from '@/features/timeline/utils/classic-tracks'
   import { isTrackSyncLockActive } from '@/features/timeline/utils/track-sync-lock'
   import { useFeatures } from '../../../extensions/feature-gate.svelte'
 
@@ -73,6 +75,8 @@
     select(useItemsStore, (s) => s.itemsByTrackId[track.id]?.length ?? 0),
   )
   const features = useFeatures()
+  const nested = select(useCompositionNavigationStore, (state) => state.stashStack.length > 0)
+  const duckMode = $derived(features.mode('track.ducking', { track }))
   const closeGapsMode = $derived(features.mode('track.close-gaps', { track }))
   const addMode = $derived(features.mode('track.add', { track }))
   const deleteMode = $derived(features.mode('track.delete', { track }))
@@ -244,6 +248,11 @@
   </ContextMenuTrigger>
 
   <ContextMenuContent class="w-52">
+    {#if !nested.current && !track.isGroup && getTrackKind(track) === 'audio' && duckMode !== 'hidden'}
+      <ContextMenuItem disabled={duckMode === 'locked'} onclick={() => showSidechain(track.id)}>
+        {t('editor.ducking.menu')}
+      </ContextMenuItem>
+    {/if}
     {#if closeGapsMode !== 'hidden'}
       <ContextMenuItem disabled={closeGapsMode === 'locked'} onclick={onCloseGaps}>
         {t('timeline.trackHeader.closeAllGaps')}

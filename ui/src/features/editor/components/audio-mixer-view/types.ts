@@ -11,6 +11,8 @@ export interface AudioMixerTrack {
   solo: boolean
   volume: number // dB, -60 to +12
   eqEnabled?: boolean
+  duckingMode?: 'on' | 'hidden' | 'locked'
+  duckingEnabled?: boolean
   itemIds: string[] // item IDs on this track (for live gain during fader drag)
 }
 

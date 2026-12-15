@@ -8,6 +8,7 @@
     resolvePreviewAudioPitchShiftSemitones,
   } from '@/shared/utils/audio-pitch'
   import { useStoreSelector } from '../../../use-sync-external-store.svelte'
+  import { useAudioPathHandoff } from '../hooks/use-audio-path-handoff.svelte'
   import NativePitchCorrectedAudio from './native-pitch-corrected-audio.svelte'
   import DecodedPitchCorrectedAudio from './decoded-pitch-corrected-audio.svelte'
   import { PLAYBACK_RATE_TOLERANCE, type PitchCorrectedAudioProps } from './types'
@@ -17,23 +18,25 @@
   const playbackRate = $derived(props.playbackRate ?? 1)
   const clockPlaybackRate = useClockPlaybackRate()
   const isReverseShuttle = $derived(clockPlaybackRate.current < 0)
-  const itemPreview = useStoreSelector(useGizmoStore, (state) => state.preview?.[props.itemId])
-  const resolvedPitchShiftSemitones = $derived(
-    resolvePreviewAudioPitchShiftSemitones({
-      base: {
-        audioPitchSemitones: props.audioPitchSemitones,
-        audioPitchCents: props.audioPitchCents,
-      },
-      preview: itemPreview.current?.properties,
-      additionalSemitones: props.audioPitchShiftSemitones,
-    }),
-  )
+  // Any clip of a merged segment may be the one pitched or previewing its pitch,
+  // and the whole segment plays on one path.
+  const parts = $derived(props.parts ?? [props])
   // Stay on the decoded SoundTouch path while the user is actively previewing a
   // pitch change — even if the resolved shift currently lands on 0 — so crossing
   // the zero boundary during a drag doesn't tear down and re-decode the graph.
-  const hasActivePitchPreview = $derived(hasAudioPitchOverride(itemPreview.current?.properties))
+  const hasActivePitchPreview = useStoreSelector(useGizmoStore, (state) =>
+    parts.some((part) => hasAudioPitchOverride(state.preview?.[part.itemId]?.properties)),
+  )
   const requiresPitchCorrection = $derived(
-    hasActivePitchPreview || isAudioPitchShiftActive(resolvedPitchShiftSemitones),
+    hasActivePitchPreview.current ||
+      parts.some((part) =>
+        isAudioPitchShiftActive(
+          resolvePreviewAudioPitchShiftSemitones({
+            base: part,
+            additionalSemitones: props.audioPitchShiftSemitones,
+          }),
+        ),
+      ),
   )
   const decodeMediaId = $derived(props.mediaId ?? `legacy-src:${props.src}`)
   const shouldUseNativePath = $derived(
@@ -42,10 +45,25 @@
       !requiresPitchCorrection &&
       Math.abs(playbackRate - 1) <= PLAYBACK_RATE_TOLERANCE,
   )
+  // The element plays while the decoded path decodes and starts, even when
+  // the decoded path is the first choice.
+  const handoff = useAudioPathHandoff(() => (shouldUseNativePath ? 'native' : 'decoded'), 'native')
 </script>
 
-{#if shouldUseNativePath}
-  <NativePitchCorrectedAudio {...props} {playbackRate} />
-{:else}
-  <DecodedPitchCorrectedAudio {...props} mediaId={decodeMediaId} {playbackRate} />
+{#if handoff.mounted('native')}
+  <NativePitchCorrectedAudio
+    {...props}
+    {playbackRate}
+    volumeMultiplier={(props.volumeMultiplier ?? 1) * handoff.gain('native')}
+    onReady={() => handoff.ready('native')}
+  />
+{/if}
+{#if handoff.mounted('decoded')}
+  <DecodedPitchCorrectedAudio
+    {...props}
+    mediaId={decodeMediaId}
+    {playbackRate}
+    volumeMultiplier={(props.volumeMultiplier ?? 1) * handoff.gain('decoded')}
+    onReady={() => handoff.ready('decoded')}
+  />
 {/if}

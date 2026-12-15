@@ -80,6 +80,52 @@ describe('repairLegacyAvTrackLayout', () => {
     })
   })
 
+  it('moves sidechain routes with the audio a split takes off a legacy track', () => {
+    const sidechain = {
+      enabled: true,
+      thresholdDb: -30,
+      reductionDb: 12,
+      attackSec: 0.08,
+      releaseSec: 0.25,
+    }
+    const result = repairLegacyAvTrackLayout({
+      tracks: [
+        makeTrack({
+          id: 'track-v1',
+          name: 'Track 1',
+          order: 0,
+          sidechain: { ...sidechain, sourceTrackIds: ['track-music'] },
+        }),
+        makeTrack({
+          id: 'track-music',
+          name: 'Track 2',
+          order: 1,
+          sidechain: { ...sidechain, sourceTrackIds: ['track-v1'] },
+        }),
+      ],
+      items: [
+        makeVideoItem({ id: 'video-1', trackId: 'track-v1', mediaId: 'media-1' }),
+        makeAudioItem({ id: 'music-1', trackId: 'track-music', mediaId: 'music-1' }),
+      ],
+      keyframes: [],
+      fps: 30,
+      videoHasAudioByMediaId: { 'media-1': true },
+      createId: (() => {
+        let counter = 0
+        return () => `generated-${++counter}`
+      })(),
+    })
+
+    const trackOf = (predicate: (item: (typeof result.items)[number]) => boolean) =>
+      result.tracks.find((track) => track.id === result.items.find(predicate)?.trackId)!
+    const video = trackOf((item) => item.type === 'video')
+    const speech = trackOf((item) => item.type === 'audio' && item.mediaId === 'media-1')
+    const music = trackOf((item) => item.id === 'music-1')
+    expect(video.sidechain).toBeUndefined()
+    expect(speech.sidechain).toEqual({ ...sidechain, sourceTrackIds: [music.id] })
+    expect(music.sidechain).toEqual({ ...sidechain, sourceTrackIds: [speech.id] })
+  })
+
   it('moves existing companion audio to the matching paired lane and clones volume keyframes for generated audio', () => {
     const volumeKeyframes: ItemKeyframes[] = [
       {

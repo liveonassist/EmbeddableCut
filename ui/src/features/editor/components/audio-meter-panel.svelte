@@ -23,7 +23,6 @@
         busEq: AudioEqSettings | undefined
         eqEnabled: boolean
       }
-  const MUTE_SOLO_LIVE_GAIN_LAYER_ID = 'track-mute-solo'
 
   function toWaveformSnapshot(
     waveform:
@@ -81,16 +80,7 @@
     const targetTrack = currentTracks.find((track) => track.id === trackId)
     if (!targetTrack) return null
 
-    const snapshot = captureSnapshot()
-    return {
-      itemsState,
-      currentTracks,
-      targetTrack,
-      beforeSnapshot: {
-        ...snapshot,
-        tracks: snapshot.tracks.map((track) => ({ ...track })),
-      },
-    }
+    return { itemsState, currentTracks, targetTrack, beforeSnapshot: captureSnapshot() }
   }
 
   // Segmented LED mask — matches the mixer view segments
@@ -101,7 +91,11 @@
 </script>
 
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { onDestroy, untrack } from 'svelte'
+  import { useFeatures } from '../../../extensions/feature-gate.svelte'
+  import { sidechainPanel, showSidechain, sidechainReduction } from '@/shared/state/sidechain.svelte'
+  import { activeSidechains } from '@/shared/utils/track-sidechain'
+  import SidechainPanel from './audio-meter-panel/sidechain-panel.svelte'
   import { createSubscriber } from 'svelte/reactivity'
   import Check from '@lucide/svelte/icons/check'
   import MoreHorizontal from '@lucide/svelte/icons/ellipsis'
@@ -110,6 +104,7 @@
   import {
     markDirty,
     selectAudioGraphItems,
+    useCompositionNavigationStore,
     useCompositionsStore,
     useTimelineCommandStore,
     useTransitionsStore,
@@ -153,7 +148,6 @@
   import type { AudioEqPatch } from './properties-sidebar/clip-panel/audio-eq-types'
   import AudioEqPanelSurface from './audio-meter-panel/audio-eq-panel-surface.svelte'
   import { getSparseAudioEqSettings } from '@/shared/utils/audio-eq'
-  import { clearMixerLiveGainLayer, setMixerLiveGainLayer } from '@/shared/state/mixer-live-gain'
 
   let panelMode: PanelMode = $state('meter')
   let eqPanelTarget: EqPanelTarget | null = $state.raw(null)
@@ -302,7 +296,14 @@
   })
 
   // Per-track sources include track volume but not master/bus volume.
-  const perTrackSources = $derived(!isMeterActive || muted.current ? [] : preloadSources)
+  const perTrackSources = $derived.by(() => {
+    if (!isMeterActive || muted.current) return []
+    if (!sidechainReduction.size) return preloadSources
+    return preloadSources.map((source) => {
+      const reduction = source.trackId && sidechainReduction.get(source.trackId)
+      return reduction ? { ...source, gain: source.gain * 10 ** (-reduction / 20) } : source
+    })
+  })
 
   // Bus/master sources include both track volume and master volume.
   const sources = $derived.by(() => {
@@ -310,7 +311,7 @@
       return []
     }
 
-    return preloadSources.map((source) => ({
+    return perTrackSources.map((source) => ({
       ...source,
       gain: source.gain * playbackGain,
     }))
@@ -539,7 +540,10 @@
   // Mixer-mode data
   // ---------------------------------------------------------------------------
 
+  const features = useFeatures()
+  const nested = select(useCompositionNavigationStore, (state) => state.stashStack.length > 0)
   const mixerSourceTracks = $derived(combinedTracks.filter((track) => isAudioMixerTrack(track)))
+  const duckedTrackIds = $derived(activeSidechains(tracks.current))
 
   const mixerTracks = $derived<AudioMixerTrack[]>(
     mixerSourceTracks.map((track) => ({
@@ -550,6 +554,8 @@
       muted: track.muted,
       solo: track.solo,
       volume: track.volume || 0,
+      duckingMode: nested.current ? 'hidden' : features.mode('track.ducking', { track }),
+      duckingEnabled: duckedTrackIds.has(track.id),
       eqEnabled: !!track.audioEq && track.audioEq.enabled !== false,
       itemIds: track.items.map((item) => item.id),
     })),
@@ -565,6 +571,15 @@
       targetTrackIds: mixerSourceTracks.map((track) => track.id),
     })
   })
+
+  const duckTarget = $derived(mixerSourceTracks.find((track) => track.id === sidechainPanel.trackId))
+  $effect(() => {
+    if (!sidechainPanel.trackId) return
+    if (!duckTarget || nested.current || features.mode('track.ducking', { track: duckTarget }) !== 'on') {
+      showSidechain(null)
+    }
+  })
+  onDestroy(() => showSidechain(null))
 
   const eqPanelDescriptor = $derived.by<EqPanelDescriptor | null>(() => {
     const target = eqPanelTarget
@@ -596,39 +611,31 @@
     }
   })
 
-  // Commit track volume in place to avoid preview playback stalls during active playback.
-  // Undo remains correct because we add an explicit pre-mutation snapshot entry.
-  // Local version state forces the mixer UI to pick up the mutated track value.
+  // Called once per fader release: the fader previews the drag through live gains,
+  // which the composition clears when it re-renders with the committed volume.
   function handleTrackVolumeChange(trackId: string, volumeDb: number) {
     if (!Number.isFinite(volumeDb)) return
     const edit = getTrackEditContext(trackId)
     if (!edit) return
-    const { beforeSnapshot, currentTracks, targetTrack } = edit
+    const { beforeSnapshot, currentTracks, itemsState, targetTrack } = edit
 
-    let didChange = false
     const safeTargetVolume =
       typeof targetTrack.volume === 'number' && Number.isFinite(targetTrack.volume)
         ? targetTrack.volume
         : 0
-    if (Math.abs(safeTargetVolume - volumeDb) > 0.0001) {
+    let didChange = Math.abs(safeTargetVolume - volumeDb) > 0.0001
+    const nextTracks = currentTracks.map((track) => {
+      if (track.id === trackId) return { ...track, volume: volumeDb }
+      if (Number.isFinite(track.volume)) return track
       didChange = true
-    }
-
-    for (const track of currentTracks) {
-      if (track.id === trackId) {
-        ;(track as { volume: number }).volume = volumeDb
-        continue
-      }
-      if (!Number.isFinite(track.volume)) {
-        ;(track as { volume: number }).volume = 0
-        didChange = true
-      }
-    }
+      return { ...track, volume: 0 }
+    })
 
     if (!didChange) {
       return
     }
 
+    itemsState.setTracks(nextTracks)
     markDirty()
     useTimelineCommandStore
       .getState()
@@ -728,61 +735,14 @@
     return true
   }
 
-  // Collect all item IDs for a track (needed for live gain bridging)
-  function getTrackItemIds(trackId: string): string[] {
-    const items = useItemsStore.getState().itemsByTrackId[trackId]
-    return items ? items.map((item) => item.id) : []
-  }
-
-  // Apply live gains to reflect current mute/solo state across all mixer tracks.
-  // Called after in-place mutation so the audio path picks up changes immediately
-  // without waiting for a full composition re-render.
-  function applyMuteSoloLiveGains() {
-    const currentTracks = useItemsStore.getState().tracks
-    const currentItemsByTrackId = useItemsStore.getState().itemsByTrackId
-    const audioTracks = currentTracks
-      .filter((t) => !t.isGroup)
-      .map((track) => ({
-        ...track,
-        items: currentItemsByTrackId[track.id] ?? [],
-      }))
-      .filter((track) => isAudioMixerTrack(track))
-    if (audioTracks.length === 0) {
-      clearMixerLiveGainLayer(MUTE_SOLO_LIVE_GAIN_LAYER_ID)
-      return
-    }
-    const anySoloed = audioTracks.some((t) => t.solo)
-    const liveGainEntries: Array<{ itemId: string; gain: number }> = []
-
-    for (const t of audioTracks) {
-      const shouldMute = t.muted || (anySoloed && !t.solo)
-      const gain = shouldMute ? 0 : 1
-      for (const itemId of getTrackItemIds(t.id)) {
-        liveGainEntries.push({ itemId, gain })
-      }
-    }
-
-    if (liveGainEntries.length > 0) {
-      setMixerLiveGainLayer(MUTE_SOLO_LIVE_GAIN_LAYER_ID, liveGainEntries)
-    } else {
-      clearMixerLiveGainLayer(MUTE_SOLO_LIVE_GAIN_LAYER_ID)
-    }
-  }
-
-  // In-place mutation for mute/solo — same pattern as volume change.
-  // setTracks() triggers full composition re-render which stalls playback.
-  // Live gains bridge the gap so audio responds immediately.
   function handleTrackMuteToggle(trackId: string) {
-    const currentTracks = useItemsStore.getState().tracks
-    const track = currentTracks.find((t) => t.id === trackId)
-    if (!track) return
-    const snapshot = captureSnapshot()
-    const beforeSnapshot = {
-      ...snapshot,
-      tracks: snapshot.tracks.map((t) => ({ ...t })),
-    }
-    ;(track as { muted: boolean }).muted = !track.muted
-    applyMuteSoloLiveGains()
+    const edit = getTrackEditContext(trackId)
+    if (!edit) return
+    const { beforeSnapshot, currentTracks, itemsState } = edit
+    const nextTracks = currentTracks.map((track) =>
+      track.id === trackId ? { ...track, muted: !track.muted } : track,
+    )
+    itemsState.setTracks(nextTracks)
     markDirty()
     useTimelineCommandStore
       .getState()
@@ -791,16 +751,13 @@
   }
 
   function handleTrackSoloToggle(trackId: string) {
-    const currentTracks = useItemsStore.getState().tracks
-    const track = currentTracks.find((t) => t.id === trackId)
-    if (!track) return
-    const snapshot = captureSnapshot()
-    const beforeSnapshot = {
-      ...snapshot,
-      tracks: snapshot.tracks.map((t) => ({ ...t })),
-    }
-    ;(track as { solo: boolean }).solo = !track.solo
-    applyMuteSoloLiveGains()
+    const edit = getTrackEditContext(trackId)
+    if (!edit) return
+    const { beforeSnapshot, currentTracks, itemsState } = edit
+    const nextTracks = currentTracks.map((track) =>
+      track.id === trackId ? { ...track, solo: !track.solo } : track,
+    )
+    itemsState.setTracks(nextTracks)
     markDirty()
     useTimelineCommandStore
       .getState()
@@ -965,6 +922,12 @@
     />
   {/await}
 {/snippet}
+
+{#if duckTarget}
+  {#key duckTarget.id}
+    <SidechainPanel target={duckTarget} tracks={combinedTracks} />
+  {/key}
+{/if}
 
 <!-- Detached EQ window -->
 {#if eqPanelDescriptor && eqPanelContentProps}

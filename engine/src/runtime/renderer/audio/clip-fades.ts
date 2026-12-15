@@ -4,6 +4,7 @@
  * identically.
  */
 
+import type { ClipRangeTrim } from '@/types/export'
 import type { AudioClipFadeSpan } from '@/shared/utils/audio-fade-curve'
 
 /** The fade durations and curves an item's own `audioFade*` properties describe. */
@@ -40,9 +41,15 @@ export function resolveItemFadeFields(item: ItemFadeSource, fps: number): ItemFa
   }
 }
 
+/**
+ * A clip cut short, by an export range or by the compound clip around it, keeps
+ * its span on the whole clip, reaching before and past its segment, so its
+ * fades play on as they do uncut.
+ */
 export function buildClipFadeSpan(params: {
   startFrame: number
   durationInFrames: number
+  cut?: ClipRangeTrim
   fadeInFrames?: number
   fadeOutFrames?: number
   fadeInCurve?: number
@@ -50,9 +57,11 @@ export function buildClipFadeSpan(params: {
   fadeInCurveX?: number
   fadeOutCurveX?: number
 }): AudioClipFadeSpan {
+  const cutStart = params.cut?.start ?? 0
+  const cutEnd = params.cut?.end ?? 0
   return {
-    startFrame: params.startFrame,
-    durationInFrames: params.durationInFrames,
+    startFrame: params.startFrame - cutStart,
+    durationInFrames: params.durationInFrames + cutStart + cutEnd,
     fadeInFrames: params.fadeInFrames ?? 0,
     fadeOutFrames: params.fadeOutFrames ?? 0,
     fadeInCurve: params.fadeInCurve ?? 0,

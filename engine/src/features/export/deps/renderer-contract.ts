@@ -38,4 +38,5 @@ export {
   runRender,
 } from '@/runtime/renderer/render-pipeline'
 export { buildTranscriptSubtitleCues } from '@/runtime/renderer/embedded-subtitle-export'
+export { processAudio, processAudioWindows } from '@/runtime/renderer/canvas-audio'
 export { releaseTemporaryExportOutput } from '@/runtime/renderer/export-output-target'

@@ -29,8 +29,6 @@
       ? 'panel-bg flex h-full flex-col overflow-hidden w-fit'
       : 'panel-bg border-l border-border flex h-full flex-col overflow-hidden w-fit',
   )
-
-  const allItemIds = $derived(tracks.flatMap((track) => track.itemIds))
 </script>
 
 <aside class={outerClass} aria-label={t('editor.audioMeters.audioMixer')}>
@@ -65,7 +63,6 @@
     {expanded}
     {masterVolumeDb}
     {masterMuted}
-    {allItemIds}
     {onMasterVolumeChange}
     {onMasterMuteToggle}
     {onTrackVolumeChange}

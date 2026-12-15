@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { CompositionInputProps } from '@/types/export'
-import type { AudioItem, CompositionItem, TimelineTrack, VideoItem } from '@/types/timeline'
+import type { ItemKeyframes } from '@/types/keyframe'
+import type {
+  AudioItem,
+  CompositionItem,
+  TimelineTrack,
+  TrackSidechain,
+  VideoItem,
+} from '@/types/timeline'
 import type { Transition } from '@/types/transition'
 import { useCompositionsStore } from '@/runtime/renderer/deps/timeline-compositions-contract'
 
@@ -28,6 +35,7 @@ vi.mock('mediabunny', () => {
     }
 
     async getPrimaryAudioTrack() {
+      if (this.source.url.includes('no-audio')) return null
       return { src: this.source.url, isDisposed: () => this.disposed }
     }
 
@@ -70,6 +78,23 @@ vi.mock('mediabunny', () => {
         return plane
       }
       const planes = [makePlane(), makePlane()]
+      const guest = this.track.src === 'blob:long-guest-bursts'
+      if (guest || this.track.src === 'blob:long-voice-bursts') {
+        for (let i = 0; i < frameCount; i++) {
+          const time = (startIndex + i) / sampleRate - (guest ? 0.25 : 0)
+          const speaking = (time >= 29.5 && time < 30) || (time >= 31 && time < 31.5)
+          planes[0]![i] = 0
+          planes[1]![i] = speaking ? (guest ? -0.1 : 0.1) : 0.018
+        }
+      }
+      if (this.track.src === 'blob:long-clicks') {
+        // Loud for 10 s, then one-sample clicks every 1.275 s on the right.
+        for (let i = 0; i < frameCount; i++) {
+          const index = startIndex + i
+          planes[0]![i] = 0
+          planes[1]![i] = index < 480_000 || (index - 480_000) % 61_200 === 0 ? 0.1 : 0
+        }
+      }
 
       yield {
         numberOfFrames: frameCount,
@@ -825,6 +850,25 @@ describe('windowed audio processing', () => {
     }
   })
 
+  it('mixes a video with no audio stream as silence, as full processing does', async () => {
+    const composition = simpleComposition()
+    composition.tracks.push(
+      makeTrack({
+        id: 'track-v1',
+        order: 1,
+        kind: 'video',
+        items: [makeVideoItem({ src: 'https://cdn.example/no-audio.mp4', mediaId: 'media-2' })],
+      }),
+    )
+
+    const full = await processAudio(composition)
+    const windows = []
+    for await (const window of processAudioWindows(composition)) windows.push(window)
+
+    expect(windows).toHaveLength(1)
+    expect(windows[0]!.samples).toEqual(full!.samples)
+  })
+
   it('applies 44.1 kHz fades before resampling, matching full processing', async () => {
     class ResamplingOfflineAudioContext {
       readonly destination = {}
@@ -988,6 +1032,16 @@ describe('audio packet passthrough eligibility', () => {
   it('rejects a modified master bus', () => {
     expect(getAudioPacketPassthroughPlan({ ...compositionWith(), masterBusDb: -2 })).toBeNull()
   })
+
+  it('rejects a range whose track can arrive ducked', () => {
+    const composition = compositionWith()
+    expect(
+      getAudioPacketPassthroughPlan({
+        ...composition,
+        sidechainPreroll: { composition, endFrame: 30 },
+      }),
+    ).toBeNull()
+  })
 })
 
 describe('downmixToOutputChannels', () => {
@@ -1093,6 +1147,186 @@ describe('audio DSP through processAudio (real pipeline, mocked decode)', () => 
     const muted = dspComposition({})
     muted.tracks[0]! = { ...muted.tracks[0]!, muted: true }
     await expect(hasAudioContent(muted)).resolves.toBe(false)
+  })
+})
+
+describe('signal-based track sidechains', () => {
+  const music = makeTrack({
+    id: 'music',
+    order: 0,
+    kind: 'audio',
+    items: [
+      makeAudioItem({ id: 'bed', trackId: 'music', durationInFrames: 960, src: 'blob:long-bed' }),
+    ],
+  })
+  const voice = makeTrack({
+    id: 'voice',
+    order: 1,
+    kind: 'audio',
+    items: [
+      makeAudioItem({
+        id: 'speech',
+        trackId: 'voice',
+        durationInFrames: 960,
+        src: 'blob:long-voice-bursts',
+      }),
+    ],
+  })
+  const sidechain = {
+    sourceTrackIds: ['voice'],
+    enabled: true,
+    thresholdDb: -30,
+    reductionDb: 12,
+    attackSec: 0.1,
+    releaseSec: 0.2,
+  }
+
+  it('listens after the compound clip and nested track faders, before the master', async () => {
+    const sub = {
+      id: 'voice-take',
+      name: 'Voice',
+      width: 640,
+      height: 360,
+      fps: 30,
+      durationInFrames: 30,
+      tracks: [{ ...makeTrack({ id: 'take', order: 0, kind: 'audio' }), volume: -6 }],
+      items: [makeAudioItem({ trackId: 'take', src: 'blob:take', durationInFrames: 30 })],
+      transitions: [],
+      keyframes: [],
+    }
+    useCompositionsStore.setState({ compositions: [sub], compositionById: { [sub.id]: sub } })
+    const bed = makeAudioItem({ id: 'music-bed', trackId: music.id, durationInFrames: 30 })
+    const render = (volume: number) =>
+      processAudio({
+        fps: 30,
+        durationInFrames: 30,
+        masterBusDb: -20,
+        tracks: [
+          { ...music, sidechain, items: [bed] },
+          {
+            ...voice,
+            items: [
+              makeAudioItem({
+                id: 'wrapper',
+                trackId: voice.id,
+                compositionId: sub.id,
+                volume,
+                durationInFrames: 30,
+              }),
+            ],
+          },
+        ],
+      })
+    const quiet = await render(-6)
+    const loud = await render(0)
+    // At -32 dB the key is below threshold; at -26 dB it ducks the bed.
+    expect(quiet!.samples[0]![24000]).toBeCloseTo(0.01 * (1 + 10 ** (-12 / 20)), 5)
+    expect(loud!.samples[0]![24000]).toBeCloseTo(0.01 * (10 ** (-12 / 20) + 10 ** (-6 / 20)), 5)
+  })
+
+  it('keys off track and compound gain under volume keyframes', async () => {
+    const neutral = (itemId: string): ItemKeyframes => ({
+      itemId,
+      properties: [
+        {
+          property: 'volume',
+          keyframes: [{ id: `${itemId}-volume`, frame: 0, value: 0, easing: 'linear' }],
+        },
+      ],
+    })
+    const take = makeAudioItem({ id: 'take', trackId: 'take-track', durationInFrames: 30 })
+    const sub = {
+      id: 'stems',
+      name: 'Stems',
+      width: 640,
+      height: 360,
+      fps: 30,
+      durationInFrames: 30,
+      tracks: [{ ...makeTrack({ id: 'take-track', order: 0, kind: 'audio' }), volume: -6 }],
+      items: [take],
+      transitions: [],
+      keyframes: [neutral(take.id)],
+    }
+    useCompositionsStore.setState({ compositions: [sub], compositionById: { [sub.id]: sub } })
+    const bed = makeAudioItem({ id: 'music-bed', trackId: music.id, durationInFrames: 30 })
+    const speech = makeAudioItem({ id: 'speech', trackId: voice.id, durationInFrames: 30 })
+    const wrapper = makeAudioItem({
+      id: 'wrapper',
+      trackId: voice.id,
+      compositionId: sub.id,
+      volume: -8,
+      durationInFrames: 30,
+    })
+    const compositions: CompositionInputProps[] = [
+      {
+        fps: 30,
+        durationInFrames: 30,
+        tracks: [
+          { ...music, sidechain, items: [bed] },
+          { ...voice, volume: -14, items: [speech] },
+        ],
+        keyframes: [neutral(speech.id)],
+      },
+      {
+        fps: 30,
+        durationInFrames: 30,
+        tracks: [
+          { ...music, sidechain, items: [bed] },
+          { ...voice, items: [wrapper] },
+        ],
+      },
+    ]
+    // Each key sits at -34 dB, below the -30 dB threshold, so the bed stays put.
+    const expected = 0.1 + 0.1 * 10 ** (-14 / 20)
+    for (const composition of compositions) {
+      const full = await processAudio(composition)
+      expect(full!.samples[0]![24_000]).toBeCloseTo(expected, 5)
+      for await (const window of processAudioWindows(composition)) {
+        expect(window.samples[0]![24_000]).toBeCloseTo(expected, 5)
+      }
+    }
+  })
+
+  it('shares one envelope across speakers, overlaps and export windows', async () => {
+    const guest = makeTrack({
+      id: 'guest',
+      order: 2,
+      kind: 'audio',
+      items: [
+        makeAudioItem({
+          id: 'guest-take',
+          trackId: 'guest',
+          durationInFrames: 960,
+          src: 'blob:long-guest-bursts',
+        }),
+      ],
+    })
+    const route = { ...sidechain, sourceTrackIds: ['voice', 'guest'] }
+    const composition = {
+      fps: 30,
+      durationInFrames: 960,
+      tracks: [{ ...music, sidechain: route }, voice, guest],
+    }
+    const full = await processAudio(composition)
+    // The keys live on the right only. Their quiet levels sum above threshold,
+    // but during overlap they cancel. Neither sum should drive the left bed.
+    const probes = [29, 29.55, 29.7, 29.9, 30.125, 30.375, 30.6, 31.65, 31.99]
+    const expected = [0, -6, -12, -12, -12, -6, 0, -12, 0].map((db) => 0.1 * 10 ** (db / 20))
+    let start = 0
+    let checked = 0
+    for await (const window of processAudioWindows(composition)) {
+      const length = window.samples[0]!.length
+      for (const [i, time] of probes.entries()) {
+        const sample = Math.round(time * window.sampleRate)
+        if (sample < start || sample >= start + length) continue
+        expect(window.samples[0]![sample - start]).toBeCloseTo(expected[i]!, 4)
+        expect(full!.samples[0]![sample]).toBeCloseTo(expected[i]!, 4)
+        checked++
+      }
+      start += length
+    }
+    expect(checked).toBe(probes.length)
+    expect(full!.samples[1]![29.7 * 48000]).toBeCloseTo(expected[2]! + 0.1 + 0.018, 4)
   })
 })
 
@@ -1725,5 +1959,169 @@ describe('sidechain ducking', () => {
     expect(probe(0.5)).toBeCloseTo(0.1, 2) // before window: untouched
     expect(probe(1.5)).toBeCloseTo(0.1 * gainDb(-12), 2) // mid window: ducked
     expect(probe(2.7)).toBeCloseTo(0.1, 2) // after release: recovered
+  })
+})
+
+describe('sidechain ducking in range exports', () => {
+  const route = (attackSec: number, releaseSec: number): TrackSidechain => ({
+    enabled: true,
+    sourceTrackIds: ['voice'],
+    thresholdDb: -30,
+    reductionDb: 12,
+    attackSec,
+    releaseSec,
+  })
+
+  function timeline(
+    sidechain: TrackSidechain,
+    durationInFrames: number,
+    voice: { src: string; frames: number },
+  ) {
+    const clip = (id: string, trackId: string, src: string, frames: number) =>
+      // No media ID: the warm-up resolves IDs through the media library.
+      makeAudioItem({ id, trackId, src, mediaId: undefined, durationInFrames: frames })
+    return {
+      fps: 30,
+      durationInFrames,
+      tracks: [
+        {
+          ...makeTrack({
+            id: 'music',
+            order: 0,
+            kind: 'audio',
+            items: [clip('bed', 'music', 'blob:long-bed', durationInFrames)],
+          }),
+          sidechain,
+        },
+        makeTrack({
+          id: 'voice',
+          order: 1,
+          kind: 'audio',
+          items: [clip('speech', 'voice', voice.src, voice.frames)],
+        }),
+      ],
+    } satisfies CompositionInputProps
+  }
+
+  // What the export conversion makes of plain clips for an in/out range.
+  function exportRange(composition: CompositionInputProps, inPoint: number, outPoint: number) {
+    return {
+      ...composition,
+      durationInFrames: outPoint - inPoint,
+      tracks: composition.tracks.map((track) => ({
+        ...track,
+        items: track.items
+          .filter((item) => item.from + item.durationInFrames > inPoint && item.from < outPoint)
+          .map((item) => ({
+            ...item,
+            from: Math.max(0, item.from - inPoint),
+            durationInFrames:
+              Math.min(item.from + item.durationInFrames, outPoint) - Math.max(item.from, inPoint),
+            sourceStart: Math.max(0, inPoint - item.from),
+          })),
+      })),
+      sidechainPreroll: { composition, endFrame: inPoint },
+    } satisfies CompositionInputProps
+  }
+
+  async function mixdown(composition: CompositionInputProps) {
+    const windows: Float32Array[][] = []
+    for await (const window of processAudioWindows(composition)) windows.push(window.samples)
+    return [0, 1].map((channel) => {
+      const joined = new Float32Array(windows.reduce((sum, w) => sum + w[channel]!.length, 0))
+      let offset = 0
+      for (const window of windows) {
+        joined.set(window[channel]!, offset)
+        offset += window[channel]!.length
+      }
+      return joined
+    })
+  }
+
+  async function expectRangeMatchesFullExport(
+    composition: CompositionInputProps,
+    inPoint: number,
+    full: Float32Array[],
+  ) {
+    const range = await mixdown(exportRange(composition, inPoint, composition.durationInFrames!))
+    const start = inPoint * 1600
+    for (const channel of [0, 1]) {
+      // The range can end a rounding sample past the timeline; compare what both hold.
+      const expected = full[channel]!.subarray(start)
+      const mismatch = expected.findIndex((sample, i) => sample !== range[channel]![i])
+      expect(mismatch, `first differing sample on channel ${channel}`).toBe(-1)
+    }
+    return range
+  }
+
+  it('opens mid-attack, mid-release or at rest exactly as the full export does', async () => {
+    // Speech ends at frame 30; the bed releases over the next second.
+    const composition = timeline(route(0.08, 1), 90, { src: 'blob:speech', frames: 30 })
+    const full = await mixdown(composition)
+    const ducked = await expectRangeMatchesFullExport(composition, 24, full)
+    // The speech itself still plays here, on both channels.
+    expect(ducked[0]![1600]).toBeCloseTo(0.1 + 0.1 * 10 ** (-12 / 20), 5)
+    const releasing = await expectRangeMatchesFullExport(composition, 33, full)
+    expect(releasing[0]![0]).toBeCloseTo(0.1 * 10 ** (-(12 - 12 * 0.075) / 20), 4)
+    const settled = await expectRangeMatchesFullExport(composition, 75, full)
+    expect(settled[0]![0]).toBe(Math.fround(0.1))
+  })
+
+  it('reaches back to the first frame when no shorter history settles the envelope', async () => {
+    // Each click adds as much reduction as the 1.275 s until the next one
+    // releases, so an envelope left at full reduction by the first 10 s
+    // swings between 9 and 12 dB for the rest of the timeline. A detector
+    // started anywhere later swings between 0 and 3 dB instead.
+    const composition = timeline(route(0.1, 5), 3000, { src: 'blob:long-clicks', frames: 3000 })
+    const full = await mixdown(composition)
+    const range = await expectRangeMatchesFullExport(composition, 2850, full)
+    expect(range[0]![0]).toBeLessThan(0.1 * 10 ** (-9 / 20))
+  })
+
+  it('decodes nothing the detectors cannot hear before the range', async () => {
+    const clip = (overrides: Partial<AudioItem>) =>
+      makeAudioItem({ trackId: 'voice', mediaId: undefined, ...overrides })
+    const composition = {
+      fps: 30,
+      durationInFrames: 3060,
+      tracks: [
+        {
+          ...makeTrack({
+            id: 'music',
+            order: 0,
+            kind: 'audio',
+            items: [
+              makeAudioItem({
+                id: 'bed',
+                trackId: 'music',
+                src: 'blob:long-bed',
+                mediaId: undefined,
+                durationInFrames: 3060,
+              }),
+            ],
+          }),
+          sidechain: route(0.08, 0.25),
+        },
+        makeTrack({
+          id: 'voice',
+          order: 1,
+          kind: 'audio',
+          items: [
+            // Processed whole, and over long before the warm-up's first window.
+            clip({ id: 'intro', src: 'blob:reversed-intro', durationInFrames: 30, isReversed: true }),
+            clip({ id: 'speech', src: 'blob:long-speech', from: 2940, durationInFrames: 30 }),
+            // Starts after the in-point, so only the range itself plays it.
+            clip({ id: 'outro', src: 'blob:long-outro', from: 3030, durationInFrames: 30 }),
+          ],
+        }),
+      ],
+    } satisfies CompositionInputProps
+
+    inputConstructor.mockClear()
+    await mixdown(exportRange(composition, 3000, 3015))
+    const opened = inputConstructor.mock.calls.map(([src]) => src)
+    expect(opened).toContain('blob:long-speech')
+    expect(opened).not.toContain('blob:reversed-intro')
+    expect(opened).not.toContain('blob:long-outro')
   })
 })

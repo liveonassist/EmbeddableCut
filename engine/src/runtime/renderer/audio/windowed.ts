@@ -16,11 +16,14 @@ import {
   MEDIA_INPUT_FORMAT_OPTIONS,
 } from '@/infrastructure/browser/mediabunny-input-source'
 import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
+import { resolveMediaUrls } from '@/runtime/renderer/deps/media-library-contract'
+import { activeSidechains, SidechainDetector } from '@/shared/utils/track-sidechain'
 import type { AudioProcessingConfig, AudioSegment, DecodedAudio } from './types'
 import { decodeAudioFromSource, decodeAudioRangeFromSink } from './decode'
 import { applyAnimatedVolume, applyVolume, dbToGain, resample } from './dsp'
 import { applyDucking, collectDuckingSources, type DuckingSource } from './ducking'
 import { downmixToOutputChannels, softClipAudioMix } from './mixdown'
+import { createSidechainMix } from './sidechain-mix'
 import { processAudioSegment } from './pipeline'
 import { resolveSubCompMediaUrls } from './media-urls'
 import { extractAudioSegments, supportsWindowedAudioSegment } from './planning'
@@ -38,7 +41,8 @@ function applyClipFadeSpanToWindow(
   segmentOffsetSamples: number,
   toSamples: FramesToSamples,
 ): void {
-  const spanStart = toSamples(span.startFrame)
+  // A clip cut by an export range has its span start before the segment.
+  const spanStart = Math.sign(span.startFrame) * toSamples(Math.abs(span.startFrame))
   const spanEnd = spanStart + toSamples(span.durationInFrames)
   const fadeInSamples = Math.min(spanEnd - spanStart, toSamples(span.fadeInFrames))
   const fadeOutSamples = Math.min(spanEnd - spanStart, toSamples(span.fadeOutFrames))
@@ -164,7 +168,7 @@ interface WindowedAudioDecoderPool {
     startTime: number,
     endTime: number,
     continues: boolean,
-  ) => Promise<DecodedAudio>
+  ) => Promise<DecodedAudio | null>
   release: (src: string) => Promise<void>
   endWindow: () => Promise<void>
   dispose: () => Promise<void>
@@ -174,7 +178,8 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
   const mb = await import('mediabunny')
   type Session = {
     input: InstanceType<typeof mb.Input>
-    sink: InstanceType<typeof mb.AudioSampleSink>
+    /** Null for a file that has no audio stream, such as a silent video. */
+    sink: InstanceType<typeof mb.AudioSampleSink> | null
     /** In source time; `origin` is where it starts in the file's. */
     duration: number
     origin: number
@@ -225,7 +230,7 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
       })
       try {
         const track = await input.getPrimaryAudioTrack()
-        if (!track) throw new Error('No audio track found')
+        if (!track) return { input, sink: null, duration: 0, origin: 0 }
         const origin = await getMediaTimeOrigin(input)
         return {
           input,
@@ -246,6 +251,7 @@ async function createWindowedAudioDecoderPool(): Promise<WindowedAudioDecoderPoo
     async decode(segment, startTime, endTime, continues) {
       try {
         const session = await getSession(segment.src, continues)
+        if (!session.sink) return null
         return await decodeAudioRangeFromSink(
           session.sink,
           segment.itemId,
@@ -348,6 +354,7 @@ async function processAudioWindowChannels(
         segment.itemFrom,
         fps,
         decoded.sampleRate,
+        segment.trackVolume,
       )
     } else if (segment.volume !== 0) {
       samples = applyVolume(samples, segment.volume)
@@ -401,7 +408,7 @@ function mixAudioWindowChannels(
 
 async function mixSegmentIntoAudioWindow(params: {
   segment: AudioSegment
-  mixed: Float32Array[]
+  mixed: () => Float32Array[]
   chunkStart: number
   chunkEnd: number
   hasNextWindow: boolean
@@ -439,6 +446,7 @@ async function mixSegmentIntoAudioWindow(params: {
     sourceStartTime + requestedFrames / sampleRate,
     hasNextWindow && intersection.segmentStart + intersection.segmentLength > chunkEnd,
   )
+  if (!decoded) return
   const processed = await processAudioWindowChannels(
     decoded,
     segment,
@@ -448,7 +456,7 @@ async function mixSegmentIntoAudioWindow(params: {
     duckingSources,
   )
   mixAudioWindowChannels(
-    mixed,
+    mixed(),
     processed,
     intersection.intersectionStart - chunkStart,
     requestedFrames,
@@ -466,16 +474,16 @@ async function mixWholeSegmentIntoAudioWindow(
   wholeSegments: Map<AudioSegment, WholeSegment | null>,
   config: AudioProcessingConfig,
   duckingSources: readonly DuckingSource[],
-  window: { mixed: Float32Array[]; chunkStart: number; chunkEnd: number },
+  window: { mixed: () => Float32Array[]; chunkStart: number; chunkEnd: number },
 ): Promise<void> {
-  const { mixed, chunkStart, chunkEnd } = window
+  const { chunkStart, chunkEnd } = window
   const startSample = Math.floor((segment.startFrame / config.fps) * config.sampleRate)
   if (startSample >= chunkEnd) return
   let whole = wholeSegments.get(segment)
   if (whole === undefined) {
     whole = await processAudioSegment(segment, config, duckingSources).then(
       (processed) => ({
-        samples: downmixToOutputChannels(processed.samples, mixed.length),
+        samples: downmixToOutputChannels(processed.samples, config.channels),
         startSample: processed.startSample,
       }),
       (error) => {
@@ -492,12 +500,194 @@ async function mixWholeSegmentIntoAudioWindow(
   if (segmentEnd <= chunkEnd) wholeSegments.set(segment, null)
   const from = Math.max(chunkStart, whole.startSample)
   const to = Math.min(chunkEnd, segmentEnd)
+  if (from >= to) return
+  const mixed = window.mixed()
   for (let channel = 0; channel < mixed.length; channel++) {
     const source = whole.samples[channel]!
     const destination = mixed[channel]!
     for (let i = from; i < to; i++) {
       destination[i - chunkStart] = destination[i - chunkStart]! + source[i - whole.startSample]!
     }
+  }
+}
+
+interface AudioWindowMix {
+  segments: AudioSegment[]
+  totalSamples: number
+  config: AudioProcessingConfig
+  decoderPool: WindowedAudioDecoderPool
+  duckingSources: readonly DuckingSource[]
+  wholeSegments: Map<AudioSegment, WholeSegment | null>
+  lastDecoderUses: Map<string, { segment: AudioSegment; chunkStart: number }>
+}
+
+/** Mixes each segment's share of one window into the buffers `mixed` gives for it. */
+async function mixAudioWindow(
+  mix: AudioWindowMix,
+  chunkStart: number,
+  chunkEnd: number,
+  mixed: (segment: AudioSegment) => Float32Array[],
+): Promise<void> {
+  const { config, decoderPool, duckingSources } = mix
+  for (const segment of mix.segments) {
+    if (!supportsWindowedAudioSegment(segment)) {
+      await mixWholeSegmentIntoAudioWindow(segment, mix.wholeSegments, config, duckingSources, {
+        mixed: () => mixed(segment),
+        chunkStart,
+        chunkEnd,
+      })
+      continue
+    }
+    await mixSegmentIntoAudioWindow({
+      segment,
+      mixed: () => mixed(segment),
+      chunkStart,
+      chunkEnd,
+      hasNextWindow: chunkEnd < mix.totalSamples,
+      sampleRate: config.sampleRate,
+      fps: config.fps,
+      decoderPool,
+      duckingSources,
+    })
+    const lastUse = mix.lastDecoderUses.get(segment.src)
+    if (lastUse?.segment === segment && lastUse.chunkStart === chunkStart) {
+      await decoderPool.release(segment.src)
+    }
+  }
+  await decoderPool.endWindow()
+}
+
+/**
+ * The range's detectors as a full export leaves them at its first sample. The
+ * timeline before the in-point is mixed on the same window grid as a full
+ * export, so the detectors hear identical samples.
+ *
+ * Detector updates are monotone, so a detector started at rest and one started
+ * at full reduction bound the true state from below and above; once they meet,
+ * every start agrees. Until they have met by the in-point, the run starts twice
+ * as far back, down to the timeline's first sample, which is exact.
+ */
+async function warmSidechainDetectors(
+  composition: CompositionInputProps,
+  chunkSamples: number,
+  signal?: AbortSignal,
+): Promise<Map<string, SidechainDetector> | undefined> {
+  const preroll = composition.sidechainPreroll
+  const routes = activeSidechains(composition.tracks)
+  if (!preroll || routes.size === 0) return undefined
+
+  const sampleRate = 48_000
+  const { fps, durationInFrames = 0 } = preroll.composition
+  const end = Math.round((preroll.endFrame / fps) * sampleRate)
+  if (end <= 0) return undefined
+
+  // Planning reads only the media of the segment's own item, so only the
+  // sources' media is resolved.
+  const sources = new Set([...routes.values()].flatMap((route) => route.sourceTrackIds))
+  const sourceTracks = preroll.composition.tracks.filter((track) => sources.has(track.id))
+  const itemIds = new Set(sourceTracks.flatMap((track) => track.items.map((item) => item.id)))
+  const history: CompositionInputProps = {
+    ...preroll.composition,
+    tracks: await resolveMediaUrls(preroll.composition.tracks, {
+      useProxy: false,
+      signal,
+      itemIds,
+    }),
+  }
+  await resolveSubCompMediaUrls({ ...history, tracks: sourceTracks })
+
+  const segments = extractAudioSegments(history, fps).filter(
+    (segment) =>
+      !segment.muted &&
+      sources.has(segment.trackId) &&
+      Math.floor((segment.startFrame / fps) * sampleRate) < end,
+  )
+  if (segments.some((segment) => isAc3AudioCodec(segment.audioCodec))) {
+    await ensureAc3DecoderRegistered()
+  }
+  const duckingSources = collectDuckingSources(history, fps)
+  const config: AudioProcessingConfig = {
+    sampleRate,
+    channels: 2,
+    fps,
+    totalFrames: durationInFrames,
+  }
+  const length = Math.max(end, Math.ceil((durationInFrames / fps) * sampleRate))
+  const lastWindow = Math.floor((end - 1) / chunkSamples)
+  const lastDecoderUses = collectLastWindowedDecoderUses(
+    segments,
+    end,
+    chunkSamples,
+    sampleRate,
+    fps,
+  )
+
+  const decoderPool = await createWindowedAudioDecoderPool()
+  try {
+    for (let span = 1; ; span *= 2) {
+      const firstWindow = Math.max(0, lastWindow - span)
+      const detectors = new Map(
+        [...routes].map(([id, settings]) => {
+          const low = new SidechainDetector(sampleRate, settings)
+          const high =
+            firstWindow > 0 ? new SidechainDetector(sampleRate, settings).saturate() : null
+          return [id, { low, high }]
+        }),
+      )
+      const mix: AudioWindowMix = {
+        // A clip processed whole is decoded when the first window reaches it,
+        // so one that ended before this run's first window is left out. Its
+        // processed length can pass the planned one by resampling's rounding.
+        segments: segments.filter(
+          (segment) =>
+            supportsWindowedAudioSegment(segment) ||
+            Math.floor(((segment.startFrame + segment.durationFrames) / fps) * sampleRate) +
+              sampleRate >
+              firstWindow * chunkSamples,
+        ),
+        totalSamples: length,
+        config,
+        decoderPool,
+        duckingSources,
+        wholeSegments: new Map(),
+        lastDecoderUses,
+      }
+      for (let window = firstWindow; window <= lastWindow; window++) {
+        if (signal?.aborted) throw new DOMException('Audio processing cancelled', 'AbortError')
+        const chunkStart = window * chunkSamples
+        const chunkEnd = Math.min(chunkStart + chunkSamples, length)
+        const buses = new Map<string, Float32Array[]>()
+        await mixAudioWindow(mix, chunkStart, chunkEnd, (segment) => {
+          let bus = buses.get(segment.trackId)
+          if (!bus) {
+            bus = [new Float32Array(chunkEnd - chunkStart), new Float32Array(chunkEnd - chunkStart)]
+            buses.set(segment.trackId, bus)
+          }
+          return bus
+        })
+
+        const steps = Math.min(chunkEnd, end) - chunkStart
+        for (const [id, pair] of detectors) {
+          const inputs: Float32Array[][] = []
+          for (const sourceId of routes.get(id)!.sourceTrackIds) {
+            const bus = buses.get(sourceId)
+            if (bus) inputs.push(bus)
+          }
+          for (let i = 0; i < steps; i++) {
+            pair.low.nextGain(inputs, i)
+            if (!pair.high) continue
+            pair.high.nextGain(inputs, i)
+            if (pair.high.matches(pair.low)) pair.high = null
+          }
+        }
+      }
+      if (firstWindow === 0 || [...detectors.values()].every((pair) => !pair.high)) {
+        log.debug('Warmed sidechain detectors', { windows: lastWindow - firstWindow + 1 })
+        return new Map([...detectors].map(([id, pair]) => [id, pair.low]))
+      }
+    }
+  } finally {
+    await decoderPool.dispose()
   }
 }
 
@@ -538,6 +728,11 @@ export async function* processAudioWindows(
       : 1
 
   const duckingSources = collectDuckingSources(composition, fps)
+  const sidechains = createSidechainMix(
+    composition.tracks,
+    sampleRate,
+    await warmSidechainDetectors(composition, chunkSamples, signal),
+  )
   // EmbeddableCut: speed, reverse, pitch and EQ carry state across the whole
   // clip, so such a segment is processed whole when the first window reaches
   // it and held only until its last; the rest of the timeline stays windowed.
@@ -547,8 +742,6 @@ export async function* processAudioWindows(
     fps,
     totalFrames: durationInFrames,
   }
-  const wholeSegments = new Map<AudioSegment, WholeSegment | null>()
-
   const lastDecoderUses = collectLastWindowedDecoderUses(
     segments,
     totalSamples,
@@ -557,45 +750,36 @@ export async function* processAudioWindows(
     fps,
   )
   const decoderPool = await createWindowedAudioDecoderPool()
+  const mix: AudioWindowMix = {
+    segments,
+    totalSamples,
+    config,
+    decoderPool,
+    duckingSources,
+    wholeSegments: new Map(),
+    lastDecoderUses,
+  }
   try {
     for (let chunkStart = 0; chunkStart < totalSamples; chunkStart += chunkSamples) {
       if (signal?.aborted) throw new DOMException('Audio processing cancelled', 'AbortError')
 
       const chunkLength = Math.min(chunkSamples, totalSamples - chunkStart)
       const chunkEnd = chunkStart + chunkLength
-      const mixed = [new Float32Array(chunkLength), new Float32Array(chunkLength)]
+      const output = [new Float32Array(chunkLength), new Float32Array(chunkLength)]
 
-      for (const segment of segments) {
-        if (!supportsWindowedAudioSegment(segment)) {
-          await mixWholeSegmentIntoAudioWindow(segment, wholeSegments, config, duckingSources, {
-            mixed,
-            chunkStart,
-            chunkEnd,
-          })
-          continue
-        }
-        await mixSegmentIntoAudioWindow({
-          segment,
-          mixed,
-          chunkStart,
-          chunkEnd,
-          hasNextWindow: chunkEnd < totalSamples,
-          sampleRate,
-          fps,
-          decoderPool,
-          duckingSources,
-        })
-        const lastUse = lastDecoderUses.get(segment.src)
-        if (lastUse?.segment === segment && lastUse.chunkStart === chunkStart) {
-          await decoderPool.release(segment.src)
-        }
-      }
+      // Fetched only once a segment reaches this window, so a sidechain bus
+      // isn't zeroed and mixed for a track that is silent here.
+      await mixAudioWindow(
+        mix,
+        chunkStart,
+        chunkEnd,
+        (segment) => sidechains?.input(segment.trackId, output) ?? output,
+      )
+      sidechains?.finish(output)
+      softClipAudioMix(output)
+      applyAudioWindowMasterGain(output, masterGain)
 
-      await decoderPool.endWindow()
-      softClipAudioMix(mixed)
-      applyAudioWindowMasterGain(mixed, masterGain)
-
-      yield { samples: mixed, sampleRate, channels }
+      yield { samples: output, sampleRate, channels }
     }
   } finally {
     await decoderPool.dispose()

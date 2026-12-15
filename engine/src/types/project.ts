@@ -6,7 +6,7 @@ import type { TextStylePresetId } from '@/shared/typography/text-style-preset-id
 import type { TextLayoutDrafts, TextSpan, TextStyleFields } from './text'
 import type { TextMotionSpec } from './text-motion'
 import type { MaskVertex } from './masks'
-import type { ShapeStyleFields } from './timeline'
+import type { ShapeStyleFields, TrackSidechain } from './timeline'
 import type { CompositionControlOverrides, CompositionControlSchema } from './composition-controls'
 
 /**
@@ -68,6 +68,7 @@ export interface ProjectTimeline {
     solo: boolean
     volume?: number
     audioEq?: AudioEqSettings
+    sidechain?: TrackSidechain
     color?: string
     order: number
     parentTrackId?: string
@@ -265,6 +266,7 @@ export interface ProjectTimeline {
     editorKind?: CompositionEditorKind
     items: ProjectTimeline['items']
     tracks: ProjectTimeline['tracks']
+    trackSources?: Record<string, string>
     transitions?: ProjectTimeline['transitions']
     keyframes?: ProjectTimeline['keyframes']
     fps: number

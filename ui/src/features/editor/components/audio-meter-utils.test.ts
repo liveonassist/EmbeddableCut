@@ -86,6 +86,22 @@ describe('audio meter utils', () => {
     expect(sources[0]?.gain).toBeCloseTo(Math.pow(10, 6 / 20), 5)
   })
 
+  it('meters each clip of a continuous cut at its own gain', () => {
+    const tracks = [
+      makeTrack({
+        items: [
+          makeAudioItem({ id: 'a' }),
+          makeAudioItem({ id: 'b', from: 30, sourceStart: 30, volume: -12 }),
+        ],
+      }),
+    ]
+    const gainAt = (frame: number) =>
+      resolveAudioMeterSources({ tracks, transitions: [], frame, fps: 30, masterGain: 1 })[0]?.gain
+
+    expect(gainAt(15)).toBeCloseTo(1, 5)
+    expect(gainAt(45)).toBeCloseTo(Math.pow(10, -12 / 20), 5)
+  })
+
   it('resolves nested sources from composition audio wrappers', () => {
     const wrapper = makeAudioItem({
       id: 'comp-audio',

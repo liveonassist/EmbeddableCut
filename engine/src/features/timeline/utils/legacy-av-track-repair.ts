@@ -8,6 +8,7 @@ import type {
 } from '@/types/timeline'
 import { canLinkItems } from './linked-items'
 import { getLinkedAudioCompanion } from '@/shared/utils/linked-media'
+import { remapSidechainSources } from '@/shared/utils/track-sidechain'
 import { getTrackKind, type TrackKind } from './classic-tracks'
 import { DEFAULT_TRACK_HEIGHT } from '../constants'
 
@@ -464,6 +465,63 @@ function rebuildRepairedTracks(options: {
   }
 }
 
+function collectAudioTracksBySource(
+  originalItems: TimelineItem[],
+  repairedItems: TimelineItem[],
+  trackById: Map<string, TimelineTrack>,
+  repairedTracks: TimelineTrack[],
+): Map<string, Set<string>> {
+  const audioTracksBySource = new Map<string, Set<string>>()
+  const add = (sourceTrackId: string | undefined, trackId: string) => {
+    if (!sourceTrackId) return
+    const trackIds = audioTracksBySource.get(sourceTrackId) ?? new Set<string>()
+    trackIds.add(trackId)
+    audioTracksBySource.set(sourceTrackId, trackIds)
+  }
+  // Clones that kept their source's ID cover audio tracks that hold no clips.
+  for (const track of repairedTracks) {
+    if (track.kind === 'audio' && trackById.has(track.id)) add(track.id, track.id)
+  }
+  const originalTrackIdByItemId = new Map(originalItems.map((item) => [item.id, item.trackId]))
+  const videoTrackIdByGroupId = new Map<string, string>()
+  for (const item of repairedItems) {
+    if (item.type === 'video' && item.linkedGroupId) {
+      videoTrackIdByGroupId.set(item.linkedGroupId, originalTrackIdByItemId.get(item.id)!)
+    }
+  }
+  for (const item of repairedItems) {
+    if (item.type !== 'audio') continue
+    // Generated audio has a new ID; it shares its video's linked group.
+    const sourceTrackId =
+      originalTrackIdByItemId.get(item.id) ??
+      (item.linkedGroupId ? videoTrackIdByGroupId.get(item.linkedGroupId) : undefined)
+    add(sourceTrackId, item.trackId)
+  }
+  return audioTracksBySource
+}
+
+// Routes follow a track's audio, which a split moves to audio tracks with new
+// IDs and away from the video clone that keeps the original ID.
+function routeRepairedSidechains(
+  repairedTracks: TimelineTrack[],
+  trackById: Map<string, TimelineTrack>,
+  audioTracksBySource: Map<string, Set<string>>,
+): void {
+  const repairedTrackById = new Map(repairedTracks.map((track) => [track.id, track]))
+  for (const [sourceTrackId, trackIds] of audioTracksBySource) {
+    const sidechain = trackById.get(sourceTrackId)?.sidechain
+    if (!sidechain) continue
+    for (const trackId of trackIds) {
+      const track = repairedTrackById.get(trackId)
+      if (!track || track.sidechain) continue
+      const remapped = remapSidechainSources(sidechain, trackId, (id) => [
+        ...(audioTracksBySource.get(id) ?? []),
+      ])
+      if (remapped) track.sidechain = remapped
+    }
+  }
+}
+
 function deepCloneKeyframes(keyframes: ItemKeyframes[]): ItemKeyframes[] {
   return keyframes.map((entry) => ({
     ...entry,
@@ -780,6 +838,11 @@ export function repairLegacyAvTrackLayout(params: LegacyAvRepairParams): LegacyA
   repairLegacyItems(params.items, existingAudioPairs, itemCtx)
 
   repairedItems.push(...generatedAudioItems)
+  routeRepairedSidechains(
+    repairedTracks,
+    trackById,
+    collectAudioTracksBySource(params.items, repairedItems, trackById, repairedTracks),
+  )
 
   return {
     tracks: repairedTracks,
