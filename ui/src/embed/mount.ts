@@ -111,6 +111,17 @@ export async function mountEditor(
   // A click on the canvas or a clip would otherwise leave focus on the host's
   // body, outside the shadow root that owns the editor's shortcuts.
   root.tabIndex = -1
+  const focus = () => root.focus({ preventScroll: true })
+  if (isolation === 'shadow') {
+    // Drag handles cancel mousedown, which would leave a host field focused.
+    root.addEventListener(
+      'pointerdown',
+      () => {
+        if (!root.matches(':focus-within')) focus()
+      },
+      true,
+    )
+  }
 
   const contributions = new ContributionRegistry(editor, ui)
   const gate = new FeatureGate(editor, features)
@@ -151,7 +162,7 @@ export async function mountEditor(
 
   return {
     editor,
-    focus: () => root.focus({ preventScroll: true }),
+    focus,
     setTheme: (next) => themes.setTheme(next),
     configure: (next) => contributions.setHost(next),
     setFeatures: (next) => gate.set(next),
