@@ -58,6 +58,7 @@ import { resolveSubCompRenderDataForInstance } from './composition-instance'
 import {
   GPU_BITMAP_MASK_TEXTURE_CACHE_MAX_BYTES,
   GPU_TEXT_TEXTURE_CACHE_MAX_BYTES,
+  applyAnimatedCropToItem,
   log,
   resolveItemTransform,
 } from './shared'
@@ -557,7 +558,8 @@ export function renderPreviewVideoGpuEffectsToCanvas(
   }
 
   if (!canRenderPreviewGpuEffectFrame(item, rctx, recordFastPath)) return null
-  if (skipPreviewGpuEffectForItem(item, rctx.fps, recordFastPath)) return null
+  const currentItem = applyAnimatedCropToItem(item, frame, rctx)
+  if (skipPreviewGpuEffectForItem(currentItem, rctx.fps, recordFastPath)) return null
   if (skipPreviewGpuEffectForTransform(item, transform, recordFastPath)) return null
   const enabledEffects = resolvePreviewGpuEffectEnabledEffects(effects, recordFastPath)
   if (!enabledEffects) return null
@@ -693,7 +695,7 @@ export async function prepareGpuMediaParticipant(
     media.sourceHeight,
     participant.transform,
     rctx.canvasSettings,
-    media.item.crop,
+    applyAnimatedCropToItem(media.item, frame, rctx, participant.renderSpan).crop,
     media.kind === 'composition' ? 'fill' : 'contain',
   )
   if (layout.viewportRect.width <= 0 || layout.viewportRect.height <= 0) {
@@ -1246,9 +1248,7 @@ async function renderGpuSubCompChildrenToTexture(
   const occlusionCutoffOrder = findSubCompOcclusionCutoffOrder(
     subData,
     localFrame,
-    subCanvasSettings,
-    subAdjustmentLayers,
-    rctx,
+    subRctx,
     activeMasks,
   )
   const childLayers = resolveSubCompChildLayers({

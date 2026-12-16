@@ -1658,8 +1658,9 @@ export async function createCompositionRenderer(
    * Scans the visible tracks for any item needing the GPU path at `frame`
    * (enabled GPU effects on the item or inside compound sub-compositions).
    */
-  const detectFrameGpuEffects = (frame: number): boolean => {
+  const detectFrameGpuEffects = (frame: number, cutoffOrder: number | null): boolean => {
     for (const track of sortedTracks) {
+      if (cutoffOrder !== null && (track.order ?? 0) > cutoffOrder) continue
       if (!visibleTrackIds.has(track.id)) continue
       for (const baseItem of track.items ?? []) {
         const item = getCurrentItem(baseItem)
@@ -2191,7 +2192,6 @@ export async function createCompositionRenderer(
     adjustmentLayers,
     lottieItems,
     transitionTrackOrderById,
-    videoExtractors,
     sortedTracks,
     tracksTopToBottom,
     visibleTrackIds,

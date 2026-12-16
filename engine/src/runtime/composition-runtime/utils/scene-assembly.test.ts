@@ -810,7 +810,7 @@ describe('scene assembly', () => {
         visibleTrackIds: state.visibleTrackIds,
         disableOcclusion: false,
         shouldRenderItem: () => true,
-        isFullyOccluding: (item) => item.id === 'top-video',
+        addOccluder: (item) => item.id === 'top-video',
       }),
     ).toBe(0)
 
@@ -820,7 +820,7 @@ describe('scene assembly', () => {
         visibleTrackIds: state.visibleTrackIds,
         disableOcclusion: true,
         shouldRenderItem: () => true,
-        isFullyOccluding: () => true,
+        addOccluder: () => true,
       }),
     ).toBeNull()
   })
@@ -875,7 +875,7 @@ describe('scene assembly', () => {
       getTransitionTrackOrder: () => 0,
       disableOcclusion: false,
       shouldRenderItem: (item) => item.id !== 'video-top',
-      isFullyOccluding: (item) => item.id === 'video-bottom',
+      addOccluder: (item) => item.id === 'video-bottom',
     })
 
     expect(scene.occlusionCutoffOrder).toBe(2)

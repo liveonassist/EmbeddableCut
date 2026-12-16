@@ -1,188 +1,185 @@
-import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import type { ImageItem, TextItem, TimelineItem, VideoItem } from '@/types/timeline'
-import { getAnimatedCrop, getAnimatedTransform } from './canvas-keyframes'
-import { hasMediaCrop } from '@/shared/utils/media-crop'
-import { resolveAnimatedColorEffects } from '@/runtime/renderer/deps/keyframes-contract'
-import { getAdjustmentLayerEffects } from './canvas-effects'
-import { isItemFullyOccluding, type FrameOcclusionContext } from './frame-occlusion'
+// @vitest-environment node
+// SPDX-License-Identifier: MIT
 
-// Mock the geometry/effect helpers so the predicate's own branching is the unit
-// under test, independent of transform/crop/effect resolution.
-vi.mock('./canvas-keyframes', () => ({
-  getAnimatedTransform: vi.fn(),
-  getAnimatedCrop: vi.fn(),
-}))
-vi.mock('@/shared/utils/media-crop', () => ({ hasMediaCrop: vi.fn() }))
-vi.mock('@/runtime/renderer/deps/keyframes-contract', () => ({
-  resolveAnimatedColorEffects: vi.fn(),
-}))
-vi.mock('./canvas-effects', () => ({ getAdjustmentLayerEffects: vi.fn() }))
+import { describe, expect, it } from 'vite-plus/test'
+import type { ItemEffect } from '@/types/effects'
+import type { TimelineTrack, VideoItem } from '@/types/timeline'
+import {
+  resolveFrameRenderScene,
+  resolveTrackRenderState,
+} from './deps/composition-runtime-contract'
+import { createFrameOcclusionTest } from './frame-occlusion'
+import { shouldRenderResolvedItemAtFrame } from './render-engine-predicates'
 
-const CANVAS_W = 1920
-const CANVAS_H = 1080
-
-// A transform that fully covers the canvas with full opacity.
-function fullCoverTransform(overrides: Record<string, number> = {}) {
-  return {
-    x: 0,
-    y: 0,
-    width: CANVAS_W,
-    height: CANVAS_H,
-    opacity: 1,
-    rotation: 0,
-    cornerRadius: 0,
-    ...overrides,
-  }
+const canvas = { width: 1920, height: 1080, fps: 30 }
+const blur: ItemEffect = {
+  id: 'blur',
+  enabled: true,
+  effect: { type: 'gpu-effect', gpuEffectType: 'gpu-gaussian-blur', params: { radius: 20 } },
 }
 
-function makeVideoItem(overrides: Partial<VideoItem> = {}): VideoItem {
+function video(id: string, overrides: Partial<VideoItem> = {}): VideoItem {
   return {
-    id: 'v1',
+    id,
     type: 'video',
-    trackId: 't1',
+    trackId: id,
     from: 0,
     durationInFrames: 30,
-    label: 'clip.mp4',
-    src: 'blob:x',
-    mediaId: 'm1',
+    label: id,
+    src: 'blob:source',
+    sourceWidth: canvas.width,
+    sourceHeight: canvas.height,
+    transform: { width: canvas.width, height: canvas.height },
     ...overrides,
   }
 }
 
-function makeContext(overrides: Partial<FrameOcclusionContext> = {}): FrameOcclusionContext {
+const left = video('left', { crop: { right: 0.5 } })
+const right = video('right', { crop: { left: 0.5 } })
+const background = video('background', { effects: [blur] })
+
+function context(items: VideoItem[]): Parameters<typeof createFrameOcclusionTest>[1] {
   return {
-    frame: 0,
-    canvasWidth: CANVAS_W,
-    canvasHeight: CANVAS_H,
-    canvasSettings: { width: CANVAS_W, height: CANVAS_H, fps: 30 },
+    canvasSettings: canvas,
     renderMode: 'export',
-    transitionClipIds: new Set<string>(),
+    videoExtractors: new Map(
+      items.map((item) => [
+        item.id,
+        {
+          getCanBeTransparent: () => false,
+          getDimensions: () => ({ width: item.sourceWidth!, height: item.sourceHeight! }),
+        },
+      ]),
+    ),
+    imageElements: new Map(),
     adjustmentLayers: [],
-    getCurrentItem: <T extends TimelineItem>(item: T) => item,
-    getCurrentKeyframes: () => undefined,
-    ...overrides,
+    keyframesMap: new Map(),
   }
 }
 
-describe('isItemFullyOccluding', () => {
-  beforeEach(() => {
-    vi.mocked(getAnimatedTransform).mockReturnValue(fullCoverTransform() as never)
-    vi.mocked(getAnimatedCrop).mockReturnValue(undefined as never)
-    vi.mocked(hasMediaCrop).mockReturnValue(false)
-    vi.mocked(resolveAnimatedColorEffects).mockReturnValue([])
-    vi.mocked(getAdjustmentLayerEffects).mockReturnValue([])
+function covers(...items: VideoItem[]) {
+  return items.some(createFrameOcclusionTest(0, context(items)))
+}
+
+describe('frame occlusion', () => {
+  it('drops the blurred copy only on the frames where both foreground crops cover it', () => {
+    const items = [left, right, background]
+    const tracks = items.map((item, order): TimelineTrack => ({
+      id: item.trackId,
+      name: item.label,
+      order,
+      height: 60,
+      items: [item],
+      visible: true,
+      locked: false,
+      muted: false,
+      solo: false,
+    }))
+    const state = resolveTrackRenderState(tracks)
+    const ctx = context(items)
+    ctx.keyframesMap.set(right.id, {
+      itemId: right.id,
+      properties: [
+        {
+          property: 'cropLeft',
+          keyframes: [
+            { id: 'closed', frame: 0, value: 960, easing: 'linear' },
+            { id: 'gap', frame: 1, value: 961, easing: 'linear' },
+          ],
+        },
+      ],
+    })
+    function plan(frame: number, transitionClipIds = new Set<string>()) {
+      const { renderTasks } = resolveFrameRenderScene({
+        tracksByOrderAsc: state.visibleTracksByOrderAsc,
+        tracksByOrderDesc: state.visibleTracksByOrderDesc,
+        visibleTrackIds: state.visibleTrackIds,
+        activeTransitions: [],
+        getTransitionTrackOrder: () => 0,
+        disableOcclusion: false,
+        shouldRenderItem: (item) => shouldRenderResolvedItemAtFrame(item, frame, transitionClipIds),
+        addOccluder: createFrameOcclusionTest(frame, ctx),
+      })
+      return renderTasks.map((task) => task.type === 'item' && task.item.id)
+    }
+    expect(plan(0)).toEqual(['right', 'left'])
+    expect(plan(1)).toEqual(['background', 'right', 'left'])
+    expect(plan(0, new Set([right.id]))).toEqual(['background', 'left'])
   })
 
-  it('returns true for a full-cover opaque video', () => {
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(true)
+  it('uses the fitted video, not the transform box, and clips overscan to the canvas', () => {
+    const half = (x: number) =>
+      video(String(x), {
+        sourceWidth: 960,
+        transform: { x, width: 1920, height: 1080 },
+      })
+    expect(covers(half(0))).toBe(false)
+    expect(covers(half(-480), half(480))).toBe(true)
+    expect(covers(half(-480), half(481))).toBe(false)
+    expect(
+      covers(video('a', { transform: { x: -900 } }), video('b', { transform: { x: 900 } })),
+    ).toBe(true)
   })
 
-  it('returns true for a full-cover opaque image', () => {
-    const image = { ...makeVideoItem(), type: 'image' } as unknown as ImageItem
-    expect(isItemFullyOccluding(image, 0, makeContext())).toBe(true)
+  it('fits a refitted crop into each half instead of letterboxing the entire source there', () => {
+    const half = (x: number, refit: boolean) =>
+      video(String(x), { transform: { x, width: 960, height: 1080 }, crop: { left: 0.5, refit } })
+    expect(covers(half(-480, true), half(480, true))).toBe(true)
+    expect(covers(half(-480, false), half(480, false))).toBe(false)
   })
 
-  it('returns false for non-opaque item types (text)', () => {
-    const text = { id: 't', type: 'text', trackId: 't1', from: 0, durationInFrames: 30 } as TextItem
-    expect(isItemFullyOccluding(text, 0, makeContext())).toBe(false)
+  it('does not count overlaps twice or bridge a fractional seam', () => {
+    const top = video('top', { crop: { bottom: 0.5 } })
+    const corner = video('corner', { crop: { left: 0.5, top: 0.5 } })
+    expect(covers(left, top)).toBe(false)
+    expect(covers(left, top, corner)).toBe(true)
+    expect(covers(left, { ...right, transform: { x: 0.25 } })).toBe(false)
   })
 
-  it('returns false for an item participating in a transition', () => {
-    const ctx = makeContext({ transitionClipIds: new Set(['v1']) })
-    expect(isItemFullyOccluding(makeVideoItem(), 0, ctx)).toBe(false)
+  it('keeps the single-layer rounding allowance and centered half turns', () => {
+    expect(covers(video('a', { transform: { x: 1, rotation: 180 } }))).toBe(true)
+    expect(covers(video('a', { transform: { x: 2 } }))).toBe(false)
   })
 
-  it('returns false for a non-normal blend mode', () => {
-    expect(isItemFullyOccluding(makeVideoItem({ blendMode: 'multiply' }), 0, makeContext())).toBe(
-      false,
-    )
+  it.each<Partial<VideoItem>>([
+    { transform: { opacity: 0.5 } },
+    { transform: { rotation: 90 } },
+    { transform: { cornerRadius: 8 } },
+    { blendMode: 'multiply' },
+    { cornerPin: { topLeft: [1, 2], topRight: [0, 0], bottomLeft: [0, 0], bottomRight: [0, 0] } },
+    { crop: { left: 0.5, softness: 0.1 } },
+    { effects: [blur] },
+  ])('does not rely on uncertain coverage: %o', (override) => {
+    expect(covers(left, { ...right, ...override })).toBe(false)
   })
 
-  it('returns false when a corner pin is present', () => {
-    const item = makeVideoItem({ cornerPin: {} as VideoItem['cornerPin'] })
-    expect(isItemFullyOccluding(item, 0, makeContext())).toBe(false)
+  it('allows color grades but not keying or a blur sampling across the split', () => {
+    const graded = (gpuEffectType: string) => ({
+      ...right,
+      effects: [{ ...blur, effect: { ...blur.effect, gpuEffectType } }],
+    })
+    expect(covers(left, graded('gpu-saturation'))).toBe(true)
+    expect(covers(left, graded('gpu-chroma-key'))).toBe(false)
+    expect(covers(left, background)).toBe(true)
   })
 
-  it('returns false when the item is cropped', () => {
-    vi.mocked(hasMediaCrop).mockReturnValue(true)
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(false)
-  })
-
-  it('returns false when opacity is below 1', () => {
-    vi.mocked(getAnimatedTransform).mockReturnValue(fullCoverTransform({ opacity: 0.5 }) as never)
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(false)
-  })
-
-  it('returns false for a full-cover video whose source can be transparent', () => {
-    const ctx = makeContext({ hasTransparentVideoSource: () => true })
-    expect(isItemFullyOccluding(makeVideoItem(), 0, ctx)).toBe(false)
-  })
-
-  it('returns true for a full-cover video whose source is opaque', () => {
-    const ctx = makeContext({ hasTransparentVideoSource: () => false })
-    expect(isItemFullyOccluding(makeVideoItem(), 0, ctx)).toBe(true)
-  })
-
-  it('ignores the transparent-source check for images (video-only)', () => {
-    const image = { ...makeVideoItem(), type: 'image' } as unknown as ImageItem
-    const ctx = makeContext({ hasTransparentVideoSource: () => true })
-    expect(isItemFullyOccluding(image, 0, ctx)).toBe(true)
-  })
-
-  it('returns true for a 180-degree rotation (still covers)', () => {
-    vi.mocked(getAnimatedTransform).mockReturnValue(fullCoverTransform({ rotation: 180 }) as never)
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(true)
-  })
-
-  it('returns false for a 90-degree rotation (exposes corners)', () => {
-    vi.mocked(getAnimatedTransform).mockReturnValue(fullCoverTransform({ rotation: 90 }) as never)
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(false)
-  })
-
-  it('returns false with a non-zero corner radius', () => {
-    vi.mocked(getAnimatedTransform).mockReturnValue(
-      fullCoverTransform({ cornerRadius: 8 }) as never,
-    )
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(false)
-  })
-
-  it('returns false when the item does not cover the canvas', () => {
-    vi.mocked(getAnimatedTransform).mockReturnValue(
-      fullCoverTransform({ width: 100, height: 100 }) as never,
-    )
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(false)
-  })
-
-  it('returns false when an adjustment-layer effect adds transparency', () => {
-    vi.mocked(getAdjustmentLayerEffects).mockReturnValue([
-      { enabled: true, effect: { opacity: 0.5 } },
-    ] as never)
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(false)
-  })
-
-  it('ignores a disabled transparency effect', () => {
-    vi.mocked(getAdjustmentLayerEffects).mockReturnValue([
-      { enabled: false, effect: { opacity: 0.5 } },
-    ] as never)
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(true)
-  })
-
-  it('accepts the one-pixel coverage tolerance but rejects a larger gap', () => {
-    vi.mocked(getAnimatedTransform).mockReturnValue(
-      fullCoverTransform({ x: 1, width: CANVAS_W }) as never,
-    )
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(true)
-
-    vi.mocked(getAnimatedTransform).mockReturnValue(
-      fullCoverTransform({ x: 2, width: CANVAS_W }) as never,
-    )
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(false)
-  })
-
-  it('rejects an enabled item effect that adds transparency', () => {
-    vi.mocked(resolveAnimatedColorEffects).mockReturnValue([
-      { enabled: true, effect: { opacity: 0.75 } },
-    ] as never)
-    expect(isItemFullyOccluding(makeVideoItem(), 0, makeContext())).toBe(false)
+  it('ignores alpha video, preview effects and active adjustment effects', () => {
+    const ctx = context([left, right])
+    const covered = () => [left, right].some(createFrameOcclusionTest(0, ctx))
+    const source = ctx.videoExtractors.get(right.id)!
+    source.getCanBeTransparent = () => true
+    expect(covered()).toBe(false)
+    source.getCanBeTransparent = () => false
+    ctx.renderMode = 'preview'
+    ctx.getPreviewEffectsOverride = (id) => (id === right.id ? [blur] : undefined)
+    expect(covered()).toBe(false)
+    ctx.getPreviewEffectsOverride = undefined
+    ctx.adjustmentLayers.push({
+      trackOrder: 0,
+      layer: { ...background, type: 'adjustment', effects: [blur] },
+    })
+    expect(covered()).toBe(false)
+    ctx.adjustmentLayers[0]!.layer.effects = [{ ...blur, enabled: false }]
+    expect(covered()).toBe(true)
   })
 })

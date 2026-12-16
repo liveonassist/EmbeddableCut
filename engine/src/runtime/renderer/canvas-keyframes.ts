@@ -197,7 +197,14 @@ export function getAnimatedCrop(
   }
 
   const resolvedItem = applyRenderTimelineSpan(item, renderSpan)
-  return resolveAnimatedCrop(resolvedItem.crop, keyframes, frame - resolvedItem.from, dimensions)
+  const crop = resolveAnimatedCrop(
+    resolvedItem.crop,
+    keyframes,
+    frame - resolvedItem.from,
+    dimensions,
+  )
+  // Interpolation normalizes the edge ratios, not the layout mode.
+  return crop && resolvedItem.crop?.refit ? { ...crop, refit: true } : crop
 }
 
 /**

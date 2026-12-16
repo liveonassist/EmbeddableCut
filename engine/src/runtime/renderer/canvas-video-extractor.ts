@@ -59,6 +59,7 @@ interface MediabunnyInput {
 interface MediabunnyVideoTrack {
   duration: number
   getFirstTimestamp(): Promise<number>
+  getFirstTimestampOrNull(): Promise<number | null>
   displayWidth: number
   displayHeight: number
   canDecode?: () => Promise<boolean>
@@ -114,6 +115,7 @@ export class VideoFrameExtractor {
    * source time; the sink and every sample held here speak file time.
    */
   private timeOrigin = 0
+  private firstSampleTime = Infinity
   private ready: boolean = false
   /**
    * Whether the decoded source can carry alpha (resolved once during init).
@@ -201,11 +203,17 @@ export class VideoFrameExtractor {
       // layers beneath it — identical output, just a little more work. Opaque H.264
       // reports false, so the common case (plain video base track) keeps culling.
       if (typeof this.videoTrack.canBeTransparent === 'function') {
-        this.canBeTransparent = await this.videoTrack.canBeTransparent().catch(() => false)
+        this.canBeTransparent = await this.videoTrack.canBeTransparent().catch(() => true)
       }
 
       this.timeOrigin = await getMediaTimeOrigin(this.input!)
-      this.duration = (await this.input!.computeDuration()) - this.timeOrigin
+      const [duration, first] = await Promise.all([
+        this.input!.computeDuration(),
+        this.videoTrack.getFirstTimestampOrNull().catch(() => null),
+      ])
+      this.duration = duration - this.timeOrigin
+      // An edit list can leave a gap before the first picture, even on an opaque track.
+      this.firstSampleTime = (first ?? Infinity) - this.timeOrigin
 
       this.sink = new mb.VideoSampleSink(
         this.videoTrack as unknown as ConstructorParameters<typeof mb.VideoSampleSink>[0],
@@ -792,8 +800,8 @@ export class VideoFrameExtractor {
    */
   // Called via the shared extractor pool (shared-video-extractor.ts getItemCanBeTransparent), which static tracing misses
   // fallow-ignore-next-line unused-class-member
-  getCanBeTransparent(): boolean {
-    return this.canBeTransparent || !this.ready
+  getCanBeTransparent(sourceTime: number): boolean {
+    return this.canBeTransparent || !this.ready || sourceTime < this.firstSampleTime
   }
 
   /**

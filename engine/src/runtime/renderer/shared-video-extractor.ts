@@ -41,8 +41,8 @@ export interface VideoFrameSource {
   getLastFailureKind(): VideoFrameFailureKind
   getDimensions(): { width: number; height: number }
   getDuration(): number
-  /** Whether the source may carry alpha (transparent video). False until init resolves it. */
-  getCanBeTransparent(): boolean
+  /** True unless an opaque track has started by this source time. */
+  getCanBeTransparent(sourceTime: number): boolean
   prewarmBatch(
     ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
     timestamps: number[],
@@ -256,8 +256,8 @@ class SharedItemVideoSource implements VideoFrameSource {
     return this.pool.getItemDuration(this.itemId, this.src)
   }
 
-  getCanBeTransparent(): boolean {
-    return this.pool.getItemCanBeTransparent(this.itemId, this.src)
+  getCanBeTransparent(sourceTime: number): boolean {
+    return this.pool.getItemCanBeTransparent(this.itemId, this.src, sourceTime)
   }
 
   prewarmBatch(
@@ -506,9 +506,9 @@ export class SharedVideoExtractorPool {
     return extractor?.getDuration() ?? this.sourceStates.get(src)?.duration ?? 0
   }
 
-  getItemCanBeTransparent(itemId: string, src: string): boolean {
+  getItemCanBeTransparent(itemId: string, src: string, sourceTime: number): boolean {
     const extractor = this.getExtractorForItem(itemId, src)
-    return extractor?.getCanBeTransparent() ?? false
+    return extractor?.getCanBeTransparent(sourceTime) ?? true
   }
 
   /**

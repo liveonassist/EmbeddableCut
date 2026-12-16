@@ -200,6 +200,19 @@ async function writeSources(dir) {
     await execFileAsync('ffmpeg', ['-v', 'error', '-y', ...args, '-t', String(SECONDS), file])
     files[name] = file
   }
+  files.delayed = path.join(dir, 'delayed.mp4')
+  await execFileAsync('ffmpeg', [
+    '-v',
+    'error',
+    '-i',
+    files.steps,
+    '-c',
+    'copy',
+    '-output_ts_offset',
+    '0.5',
+    files.delayed,
+  ])
+
   // Mark the quadrants for a 90° clockwise display turn, as a phone does:
   // `-display_rotation` from ffmpeg 6, the `rotate` tag before it.
   const turned = path.join(dir, 'quadrants-turned.mp4')
@@ -645,6 +658,69 @@ function check(name, condition, detail) {
   }
 }
 
+async function checkSplitScreenBlur(page, media, composeOn) {
+  const split = project({
+    tracks: [track('left', 0), track('right', 1), track('back', 2), track('bottom', 3)],
+    items: [
+      video('left-clip', 'steps', 'left', { crop: { right: 0.5 } }),
+      video('right-clip', 'delayed', 'right', { crop: { left: 0.5 } }),
+      video('blur', 'steps', 'back', {
+        effects: [gpuEffect('gpu-gaussian-blur', { radius: 6 })],
+      }),
+      video('other-blur', 'delayed', 'bottom', { effects: [gpuEffect('gpu-gaussian-blur')] }),
+    ],
+    keyframes: [
+      {
+        itemId: 'right-clip',
+        properties: [
+          {
+            property: 'cropLeft',
+            keyframes: [
+              { id: 'closed', frame: 15, value: WIDTH / 2, easing: 'linear' },
+              { id: 'gap', frame: 16, value: WIDTH / 2 + 1, easing: 'linear' },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+
+  // Identical pixels with and without the hidden layer: count actual blur passes.
+  const counter = await page.evaluateHandle(() => {
+    const { setPipeline } = GPURenderPassEncoder.prototype
+    let passes = 0
+    GPURenderPassEncoder.prototype.setPipeline = function (pipeline) {
+      if (pipeline.label === 'effect-gpu-gaussian-blur-pipeline') passes++
+      return setPipeline.call(this, pipeline)
+    }
+    return (stop) => {
+      if (stop) GPURenderPassEncoder.prototype.setPipeline = setPipeline
+      const count = passes
+      passes = 0
+      return count
+    }
+  })
+  try {
+    for (const [frame, label, expectedPasses, color] of [
+      [2, 'before the first right-hand sample', 1, PALETTE[2]],
+      [15, 'with full coverage', 0, PALETTE[0]],
+      [16, 'with a one-pixel gap', 1, PALETTE[0]],
+    ]) {
+      const { rgba } = await grabFrame(page, { project: split, media, frame, composeOn })
+      const passes = await counter.evaluate((count) => count(false))
+      const seam = pixelAt(rgba, WIDTH / 2, HEIGHT / 2)
+      check(
+        `${composeOn}: split screen ${label}`,
+        passes === expectedPasses && near(seam, color, 24),
+        `blur passes: ${passes}, seam: ${seam}`,
+      )
+    }
+  } finally {
+    await counter.evaluate((stop) => stop(true))
+    await counter.dispose()
+  }
+}
+
 async function checkImageTextures(page, media, file) {
   const slides = [0, ...PALETTE.keys(), 0]
   const framesPerSlide = 4
@@ -771,6 +847,9 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
       check(`${testCase.name}: no fallback`, onGpu.warnings.length === 0, onGpu.warnings.join(', '))
     }
 
+    if (!only || 'split screen'.includes(only)) {
+      for (const mode of ['canvas', 'gpu']) await checkSplitScreenBlur(page, media, mode)
+    }
     if (only) return
 
     // The quadrants are stored on their side: turned for display, they land

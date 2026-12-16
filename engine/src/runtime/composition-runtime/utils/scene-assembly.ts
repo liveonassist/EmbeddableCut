@@ -492,13 +492,13 @@ export function resolveOcclusionCutoffOrder({
   visibleTrackIds,
   disableOcclusion,
   shouldRenderItem,
-  isFullyOccluding,
+  addOccluder,
 }: {
   tracksByOrderAsc: TimelineTrack[]
   visibleTrackIds: Set<string>
   disableOcclusion: boolean
   shouldRenderItem: (item: TimelineItem) => boolean
-  isFullyOccluding: (item: TimelineItem, trackOrder: number) => boolean
+  addOccluder: (item: TimelineItem, trackOrder: number) => boolean
 }): number | null {
   if (disableOcclusion) {
     return null
@@ -510,7 +510,7 @@ export function resolveOcclusionCutoffOrder({
 
     for (const item of track.items ?? []) {
       if (!shouldRenderItem(item)) continue
-      if (isFullyOccluding(item, trackOrder)) {
+      if (addOccluder(item, trackOrder)) {
         return trackOrder
       }
     }
@@ -527,7 +527,7 @@ export function resolveFrameRenderScene<TTransition>({
   getTransitionTrackOrder,
   disableOcclusion,
   shouldRenderItem,
-  isFullyOccluding,
+  addOccluder,
 }: {
   tracksByOrderDesc: TimelineTrack[]
   tracksByOrderAsc: TimelineTrack[]
@@ -536,7 +536,7 @@ export function resolveFrameRenderScene<TTransition>({
   getTransitionTrackOrder: (transition: TTransition) => number
   disableOcclusion: boolean
   shouldRenderItem: (item: TimelineItem) => boolean
-  isFullyOccluding: (item: TimelineItem, trackOrder: number) => boolean
+  addOccluder: (item: TimelineItem, trackOrder: number) => boolean
 }): ResolvedFrameRenderScene<TTransition> {
   const transitionsByTrackOrder = groupTransitionsByTrackOrder({
     activeTransitions,
@@ -547,7 +547,7 @@ export function resolveFrameRenderScene<TTransition>({
     visibleTrackIds,
     disableOcclusion,
     shouldRenderItem,
-    isFullyOccluding,
+    addOccluder,
   })
   const renderTasks = buildFrameRenderTasks({
     tracksByOrderDesc,

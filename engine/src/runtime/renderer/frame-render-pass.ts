@@ -18,7 +18,6 @@ import type { CanvasPool } from './canvas-pool'
 import type { GpuCompositeOutput, GpuPipelineManager } from './gpu-pipeline-manager'
 import type { FrameCompositionScene } from '@/runtime/composition-runtime/utils/frame-scene'
 import type { ScrubbingCache } from './deps/preview-contract'
-import type { VideoFrameSource } from './shared-video-extractor'
 import type { AdjustmentLayerWithTrackOrder } from './canvas-effects'
 import type { ActiveTransition } from './canvas-transitions'
 import type { ItemKeyframes } from '@/types/keyframe'
@@ -27,7 +26,7 @@ import type { ResolvedTransform } from '@/types/transform'
 import type { LottieItem, TimelineItem, TimelineTrack } from '@/types/timeline'
 import { createLogger } from '@/shared/logging/logger'
 import { recordPreviewCompositionRender } from '@/shared/logging/preview-scrub-performance'
-import { isItemFullyOccluding, type FrameOcclusionContext } from './frame-occlusion'
+import { createFrameOcclusionTest } from './frame-occlusion'
 import {
   renderMasksToGpuTexture as renderMasksToGpuTexturePure,
   applyTrackScopedMasks as applyTrackScopedMasksPure,
@@ -130,7 +129,6 @@ export interface FrameRenderDeps {
   adjustmentLayers: AdjustmentLayerWithTrackOrder[]
   lottieItems: LottieItem[]
   transitionTrackOrderById: Map<string, number>
-  videoExtractors: Map<string, VideoFrameSource>
   sortedTracks: TimelineTrack[]
   tracksTopToBottom: TimelineTrack[]
   visibleTrackIds: Set<string>
@@ -148,7 +146,7 @@ export interface FrameRenderDeps {
   activePreviewFramePending: boolean
   activePreviewFallbackUsed: boolean
   cacheRenderedFrame: (frame: number) => void
-  detectFrameGpuEffects: (frame: number) => boolean
+  detectFrameGpuEffects: (frame: number, cutoffOrder: number | null) => boolean
   discardFrameResults: (
     results: Array<RenderedTaskResult | null>,
     contentCanvas: OffscreenCanvas,
@@ -185,6 +183,25 @@ export class FrameRenderPass {
     this.layerCache = null
   }
 
+  private planFrame(frame: number, { activeMasks, frameScene }: FrameSceneState) {
+    const { activeTransitions, transitionClipIds } = frameScene.transitionFrameState
+    const { transitionTrackOrderById, itemRenderContext, getCurrentItem } = this.deps
+    const { renderTasks, occlusionCutoffOrder } = resolveFrameRenderScene<ActiveTransition>({
+      tracksByOrderDesc: this.deps.sortedTracks,
+      tracksByOrderAsc: this.deps.tracksTopToBottom,
+      visibleTrackIds: this.deps.visibleTrackIds,
+      activeTransitions,
+      getTransitionTrackOrder: (activeTransition) =>
+        transitionTrackOrderById.get(activeTransition.transition.id) ?? 0,
+      disableOcclusion: activeMasks.length > 0,
+      shouldRenderItem: (item) =>
+        shouldRenderResolvedItemAtFrame(getCurrentItem(item), frame, transitionClipIds),
+      addOccluder: createFrameOcclusionTest(frame, itemRenderContext),
+    })
+    const hasAnyGpuEffects = this.deps.detectFrameGpuEffects(frame, occlusionCutoffOrder)
+    return { activeMasks, activeTransitions, renderTasks, occlusionCutoffOrder, hasAnyGpuEffects }
+  }
+
   async run(frame: number): Promise<void> {
     const {
       gpu,
@@ -194,10 +211,7 @@ export class FrameRenderPass {
       itemRenderContext,
       adjustmentLayers,
       lottieItems,
-      transitionTrackOrderById,
-      videoExtractors,
       sortedTracks,
-      tracksTopToBottom,
       visibleTrackIds,
       setupGpuCompositor,
       scrubbingCache,
@@ -205,7 +219,6 @@ export class FrameRenderPass {
       canvas,
       renderMode,
       cacheRenderedFrame,
-      detectFrameGpuEffects,
       discardFrameResults,
       ensureFrameGpuPipelines,
       ensureLottieOverridesFresh,
@@ -274,10 +287,8 @@ export class FrameRenderPass {
       }
     }
 
-    const { activeMasks, frameScene } = resolveFrameSceneState(frame)
-    const { activeTransitions, transitionClipIds } = frameScene.transitionFrameState
-
-    const hasAnyGpuEffects = detectFrameGpuEffects(frame)
+    const { activeMasks, activeTransitions, renderTasks, occlusionCutoffOrder, hasAnyGpuEffects } =
+      this.planFrame(frame, resolveFrameSceneState(frame))
     await ensureFrameGpuPipelines(hasAnyGpuEffects, activeTransitions.length > 0)
     if (isSupersededActivePreviewFrame()) {
       abortActivePreviewRender()
@@ -331,71 +342,6 @@ export class FrameRenderPass {
       if (!blendMode || blendMode === 'normal') return blendMode
       return blendMode
     }
-
-    // Helper to check if item should be rendered
-    const shouldRenderItem = (baseItem: TimelineItem): boolean =>
-      shouldRenderResolvedItemAtFrame(getCurrentItem(baseItem), frame, transitionClipIds)
-    // === OCCLUSION CULLING OPTIMIZATION ===
-    // Find the topmost (lowest order) track with a fully occluding item.
-    // Skip rendering all tracks below it (higher order) since they'll be fully covered.
-    //
-    // An item is fully occluding if:
-    // - Covers entire canvas (after transform/keyframes)
-    // - Opacity = 1 (after keyframe animation)
-    // - No rotation (or 0/180 that still covers)
-    // - No corner radius
-    // - Is video/image (opaque content)
-    // - Not in a transition
-    // - No transparency effects
-    // - No active masks (masks could reveal content below)
-
-    const occlusionContext: FrameOcclusionContext = {
-      frame,
-      canvasWidth: canvas.width,
-      canvasHeight: canvas.height,
-      canvasSettings,
-      renderMode,
-      transitionClipIds,
-      adjustmentLayers,
-      getCurrentItem,
-      getCurrentKeyframes,
-      getPreviewEffectsOverride,
-      getLiveItemSnapshot,
-      hasTransparentVideoSource: (occItem) =>
-        videoExtractors.get(occItem.id)?.getCanBeTransparent() ?? false,
-    }
-    const isFullyOccluding = (baseItem: TimelineItem, trackOrder: number): boolean =>
-      isItemFullyOccluding(baseItem, trackOrder, occlusionContext)
-
-    // Find occlusion cutoff – the lowest track order with a fully occluding item
-    // If masks are active, disable occlusion culling (masks could reveal content)
-    const { occlusionCutoffOrder, renderTasks } = resolveFrameRenderScene<ActiveTransition>({
-      tracksByOrderDesc: sortedTracks,
-      tracksByOrderAsc: tracksTopToBottom,
-      visibleTrackIds,
-      activeTransitions,
-      getTransitionTrackOrder: (activeTransition) =>
-        transitionTrackOrderById.get(activeTransition.transition.id) ?? 0,
-      disableOcclusion: activeMasks.length > 0,
-      shouldRenderItem,
-      isFullyOccluding,
-    })
-
-    const logOcclusionCulling = (): void => {
-      if (occlusionCutoffOrder === null || !import.meta.env.DEV || frame % 30 !== 0) return
-      const occludingTask = sortedTracks
-        .filter(
-          (track) => visibleTrackIds.has(track.id) && (track.order ?? 0) === occlusionCutoffOrder,
-        )
-        .flatMap((track) => track.items ?? [])
-        .find((item) => shouldRenderItem(item) && isFullyOccluding(item, occlusionCutoffOrder))
-      if (occludingTask) {
-        getLog().debug(
-          `Occlusion culling: item ${occludingTask.id.substring(0, 8)} on track order ${occlusionCutoffOrder} fully occludes canvas`,
-        )
-      }
-    }
-    logOcclusionCulling()
 
     const { shouldDirectRenderSingleTask, shouldUseDeferredGpuBatch } =
       resolveFrameRenderOptimization({
@@ -671,15 +617,8 @@ export class FrameRenderPass {
       maskSettings,
       itemRenderContext,
       adjustmentLayers,
-      transitionTrackOrderById,
-      videoExtractors,
-      sortedTracks,
-      tracksTopToBottom,
-      visibleTrackIds,
       ctx,
-      canvas,
       renderMode,
-      detectFrameGpuEffects,
       ensureFrameGpuPipelines,
       refreshFrameRenderContext,
       resolveFrameSceneState,
@@ -691,9 +630,10 @@ export class FrameRenderPass {
 
     itemRenderContext.previewRootTimelineFrame = frame
     refreshFrameRenderContext(frame)
-    const { activeMasks, frameScene } = resolveFrameSceneState(frame, { paint: false })
-    const { activeTransitions, transitionClipIds } = frameScene.transitionFrameState
-    const hasAnyGpuEffects = detectFrameGpuEffects(frame)
+    const { activeMasks, activeTransitions, renderTasks, hasAnyGpuEffects } = this.planFrame(
+      frame,
+      resolveFrameSceneState(frame, { paint: false }),
+    )
     await ensureFrameGpuPipelines(hasAnyGpuEffects, activeTransitions.length > 0)
 
     const itemRenderDeps: FrameItemRenderDeps = {
@@ -713,34 +653,6 @@ export class FrameRenderPass {
       getPreviewEffectsOverride,
       getLiveItemSnapshot,
     }
-    const occlusionContext: FrameOcclusionContext = {
-      frame,
-      canvasWidth: canvas.width,
-      canvasHeight: canvas.height,
-      canvasSettings,
-      renderMode,
-      transitionClipIds,
-      adjustmentLayers,
-      getCurrentItem,
-      getCurrentKeyframes,
-      getPreviewEffectsOverride,
-      getLiveItemSnapshot,
-      hasTransparentVideoSource: (item) =>
-        videoExtractors.get(item.id)?.getCanBeTransparent() ?? false,
-    }
-    const { renderTasks } = resolveFrameRenderScene<ActiveTransition>({
-      tracksByOrderDesc: sortedTracks,
-      tracksByOrderAsc: tracksTopToBottom,
-      visibleTrackIds,
-      activeTransitions,
-      getTransitionTrackOrder: (activeTransition) =>
-        transitionTrackOrderById.get(activeTransition.transition.id) ?? 0,
-      disableOcclusion: activeMasks.length > 0,
-      shouldRenderItem: (item) =>
-        shouldRenderResolvedItemAtFrame(getCurrentItem(item), frame, transitionClipIds),
-      isFullyOccluding: (item, trackOrder) =>
-        isItemFullyOccluding(item, trackOrder, occlusionContext),
-    })
     if (renderTasks.length === 0) {
       this.layerCache?.endFrame()
       return null
