@@ -2067,16 +2067,23 @@ describe('sidechain ducking in range exports', () => {
     expect(settled[0]![0]).toBe(Math.fround(0.1))
   })
 
-  it('reaches back to the first frame when no shorter history settles the envelope', async () => {
-    // Each click adds as much reduction as the 1.275 s until the next one
-    // releases, so an envelope left at full reduction by the first 10 s
-    // swings between 9 and 12 dB for the rest of the timeline. A detector
-    // started anywhere later swings between 0 and 3 dB instead.
-    const composition = timeline(route(0.1, 5), 3000, { src: 'blob:long-clicks', frames: 3000 })
-    const full = await mixdown(composition)
-    const range = await expectRangeMatchesFullExport(composition, 2850, full)
-    expect(range[0]![0]).toBeLessThan(0.1 * 10 ** (-9 / 20))
-  })
+  // Failing twice before the warm-up reaches frame 0 takes more than two of its
+  // 30 s windows of history, so this mixes about 300 s of audio: well past 5 s
+  // under coverage on CI.
+  it(
+    'reaches back to the first frame when no shorter history settles the envelope',
+    { timeout: 30_000 },
+    async () => {
+      // Each click adds as much reduction as the 1.275 s until the next one
+      // releases, so an envelope left at full reduction by the first 10 s
+      // swings between 9 and 12 dB for the rest of the timeline. A detector
+      // started anywhere later swings between 0 and 3 dB instead.
+      const composition = timeline(route(0.1, 5), 3000, { src: 'blob:long-clicks', frames: 3000 })
+      const full = await mixdown(composition)
+      const range = await expectRangeMatchesFullExport(composition, 2850, full)
+      expect(range[0]![0]).toBeLessThan(0.1 * 10 ** (-9 / 20))
+    },
+  )
 
   it('decodes nothing the detectors cannot hear before the range', async () => {
     const clip = (overrides: Partial<AudioItem>) =>
