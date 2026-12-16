@@ -22,9 +22,8 @@ export const TIMELINE_RULER_HEIGHT = EDITOR_LAYOUT.timelineRulerHeight
 export const MIN_TRACK_HEIGHT = 48
 export const MAX_TRACK_HEIGHT = 140
 
-// "Compact" track-size preset — comfortably above the bare minimum so clip
-// content stays legible.
-export const COMPACT_TRACK_HEIGHT = 72
+// One label row and one strip of thumbnails or waveform.
+export const COMPACT_TRACK_HEIGHT = MIN_TRACK_HEIGHT
 export const TRACK_SECTION_DIVIDER_HEIGHT = 3
 
 // Track heights behind the Track Size presets. The chosen preset is persisted

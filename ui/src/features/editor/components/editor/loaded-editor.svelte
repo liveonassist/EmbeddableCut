@@ -390,14 +390,18 @@
 
   let editorWidth = $state(0)
   let editorHeight = $state(0)
-  // Below 800px the toolbar, tabs, ruler and navigator leave less than a
-  // label per lane. Paneforge keys saved splits by the panel constraints,
-  // so use one compact preset rather than a new split for every pixel.
-  const timelineDefaultSize = $derived(
-    editorHeight > 0 && editorHeight < 800 && !isMotionWorkspace && !replacement('timeline')
-      ? 36
-      : editorLayout.timelineDefaultSize,
-  )
+  // Allow for the fixed toolbar, tabs, ruler and navigator before the A/V
+  // split. Paneforge keys saved splits by constraints, so use a few sizes
+  // rather than a new split for every pixel of editor height.
+  const timelineDefaultSize = $derived.by(() => {
+    if (!editorHeight || isMotionWorkspace || replacement('timeline')) {
+      return editorLayout.timelineDefaultSize
+    }
+    if (editorHeight < 850) return 46
+    if (editorHeight < 1000) return 40
+    if (editorHeight < 1200) return 34
+    return editorLayout.timelineDefaultSize
+  })
   const leftSidebarOpen = select(useEditorStore, (s) => s.leftSidebarOpen)
   const rightSidebarOpen = select(useEditorStore, (s) => s.rightSidebarOpen)
   const leftSidebarWidth = select(useEditorStore, (s) => s.sidebarWidth)

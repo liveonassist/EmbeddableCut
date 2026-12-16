@@ -7,7 +7,7 @@ import type {
   VideoItem,
 } from '@/types/timeline'
 import { resetTimelineItemsTestState } from '@/features/timeline/test-helpers'
-import { DEFAULT_TRACK_HEIGHT } from '../constants'
+import { COMPACT_TRACK_HEIGHT } from '../constants'
 import { useItemsStore } from './items-store'
 import { selectReplaceableCaptionClipIds } from './items-store-indexes'
 import { useMarkersStore } from './markers-store'
@@ -870,6 +870,6 @@ describe('items-store track heights', () => {
     useItemsStore.getState().setTracks([track])
 
     // Height is a local view preference, so the stored 80 is discarded.
-    expect(useItemsStore.getState().tracks).toEqual([{ ...track, height: DEFAULT_TRACK_HEIGHT }])
+    expect(useItemsStore.getState().tracks).toEqual([{ ...track, height: COMPACT_TRACK_HEIGHT }])
   })
 })

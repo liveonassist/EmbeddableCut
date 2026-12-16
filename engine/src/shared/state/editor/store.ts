@@ -27,7 +27,7 @@ function loadTrackSizePreset(): TrackSizePreset {
   } catch {
     /* noop */
   }
-  return 'medium'
+  return 'compact'
 }
 
 function workspaceLayoutStorageKey(workspace: EditorWorkspaceId): string {
