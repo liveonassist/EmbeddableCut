@@ -654,8 +654,10 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
     // second worker; they only replace `scrubRequestedFrameRef` and let the
     // current owner pick up the newest request on the next loop iteration.
     const pumpRenderLoop = async () => {
-      if (scrubRenderInFlightRef.current) return
-      scrubRenderInFlightRef.current = true
+      // Release the same lock even if the editor unmounts and the derived refs go inert.
+      const inFlight = scrubRenderInFlightRef
+      if (inFlight.current) return
+      inFlight.current = true
       const generation = scrubRenderGenerationRef.current
       // Fast bail-out: check if this pump has been superseded by a newer
       // seek/play cycle. Checked after every await to abandon stale work
@@ -1221,7 +1223,7 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
           // are changing modes. Keep the last good front buffer visible; the
           // active generation will rerender instead of exposing Player mid-seek.
           logger.debug('Ignoring stale preview render failure:', error)
-          scrubOffscreenRenderedFrameRef.current = null
+          if (!unmountingRef.current) scrubOffscreenRenderedFrameRef.current = null
         } else {
           logger.warn('Render failed, using Player seek fallback:', error)
           hideAllOverlays()
@@ -1232,7 +1234,7 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
           !effectDisposed && scrubRenderGenerationRef.current === generation
         // A lifecycle change invalidates this request, but never transfers
         // ownership while renderFrame is still touching the shared canvas.
-        scrubRenderInFlightRef.current = false
+        inFlight.current = false
         if (
           isCurrentGeneration &&
           scrubRequestedFrameRef.current === scrubOffscreenRenderedFrameRef.current
@@ -1247,14 +1249,18 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
         }
         const ownerDrained = onRenderOwnerDrained
         onRenderOwnerDrained = null
-        ownerDrained?.()
-        if (scrubRequestedFrameRef.current !== null && !playbackPrewarmInFlight) {
+        if (!unmountingRef.current) ownerDrained?.()
+        if (
+          !unmountingRef.current &&
+          scrubRequestedFrameRef.current !== null &&
+          !playbackPrewarmInFlight
+        ) {
           // Break the promise-recursion chain. Under synchronous test doubles
           // (and occasionally a run of cache hits in browsers), an immediate
           // restart can recurse until the stack overflows.
           if (effectDisposed) {
             queueMicrotask(() => {
-              void resumeScrubLoopRef.current()
+              if (!unmountingRef.current) void resumeScrubLoopRef.current()
             })
           } else {
             scheduleRenderPumpRestart()

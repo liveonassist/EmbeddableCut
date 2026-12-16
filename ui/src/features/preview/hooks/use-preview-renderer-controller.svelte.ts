@@ -455,6 +455,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         const offscreenCtx = offscreen.getContext('2d')
         if (!offscreenCtx) return null
         const { createCompositionRenderer } = await importCompositionRenderer()
+        if (liveScopeCaptureInitGenerationRef.current !== initGeneration) return null
         const renderer = await createCompositionRenderer(
           fastScrubInputProps,
           offscreen,
@@ -522,6 +523,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         const ctx = canvas.getContext('2d')
         if (!ctx) return null
         const { createCompositionRenderer } = await importCompositionRenderer()
+        if (bgTransitionInitGenerationRef.current !== initGeneration) return null
         const renderer = await createCompositionRenderer(fastScrubInputProps, canvas, ctx, {
           mode: 'preview',
           useProxyMedia: useProxy,
@@ -546,7 +548,10 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       } catch {
         return null
       } finally {
-        if (bgTransitionInitPromiseRef.current === initPromise) {
+        if (
+          bgTransitionInitGenerationRef.current === initGeneration &&
+          bgTransitionInitPromiseRef.current === initPromise
+        ) {
           bgTransitionInitPromiseRef.current = null
         }
       }
@@ -588,6 +593,8 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         if (!offscreenCtx) return null
 
         const { createCompositionRenderer } = await importCompositionRenderer()
+        // The editor may have closed while the chunk loaded. Its derived inputs are inert then.
+        if (scrubInitGenerationRef.current !== initGeneration) return null
         const renderer = await createCompositionRenderer(
           fastScrubInputProps,
           offscreen,
@@ -688,7 +695,10 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         }
         return null
       } finally {
-        if (scrubInitPromiseRef.current === initPromise) {
+        if (
+          scrubInitGenerationRef.current === initGeneration &&
+          scrubInitPromiseRef.current === initPromise
+        ) {
           scrubInitPromiseRef.current = null
         }
       }
