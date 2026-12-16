@@ -26,8 +26,8 @@
 # newer; a prebuilt FFmpeg that takes the newest headers moves that floor
 # under you. Pin a release by its manifest.toml's linux-x86_64 sha256.
 FROM docker.io/library/debian:bookworm-slim AS ffmpeg
-ARG FFMPEG_RELEASE=9.0.3-r3
-ARG FFMPEG_SHA256=c314505ce501ab9f0ea67b3aaf6d0a12701438e2869e19cd681418ff3f367322
+ARG FFMPEG_RELEASE=9.0.3-r4
+ARG FFMPEG_SHA256=e17e5da8aad08e1b16d4e924c05c1fd08fe21291332f834690cf4990b1b1856b
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates wget zstd \
  && rm -rf /var/lib/apt/lists/*
