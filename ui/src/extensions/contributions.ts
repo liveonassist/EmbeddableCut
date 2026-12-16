@@ -44,7 +44,8 @@ export interface ToolbarContribution {
   id: string
   label: string
   icon?: IconRef
-  region: 'left' | 'center' | 'right'
+  /** The top bar groups, or the leading edge of the timeline's tool strip. */
+  region: 'left' | 'center' | 'right' | 'timeline'
   order?: number
   /** A plain button; give `content` instead for a control of your own. */
   onSelect?: (context: UiContext) => void

@@ -37,7 +37,7 @@
   } from '@/components/ui/dropdown-menu'
   import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
   import { Separator } from '@/components/ui/separator'
-  import type { ToolbarContribution } from '../../../extensions/contributions'
+  import ContributedToolbarItems from '@/components/contributed-toolbar-items.svelte'
   import {
     actionHandler,
     actionName,
@@ -90,9 +90,6 @@
 
   const editorUi = maybeEditorUi()
   const projectMenu = $derived(editorUi?.contributions.replacement('project-menu') ?? null)
-  const leftItems = $derived(editorUi?.contributions.toolbar('left') ?? [])
-  const centerItems = $derived(editorUi?.contributions.toolbar('center') ?? [])
-  const rightItems = $derived(editorUi?.contributions.toolbar('right') ?? [])
   const features = useFeatures()
   const exportVideoMode = $derived(features.mode('export.video'))
   const exportBundleMode = $derived(features.mode('export.bundle'))
@@ -207,31 +204,6 @@
     }
   }
 </script>
-
-{#snippet contributedItem(item: ToolbarContribution)}
-  {#if editorUi}
-    {#if item.content}
-      <Contribution content={item.content} context={{ editor: editorUi.editor }} class="flex items-center" />
-    {:else}
-      <Button
-        variant="outline"
-        size="icon"
-        class="h-7 w-7"
-        onclick={() => item.onSelect?.({ editor: editorUi.editor })}
-        data-tooltip={item.label}
-        data-tooltip-side="bottom"
-        aria-label={item.label}
-        data-contribution-id={item.id}
-      >
-        {#if item.icon}
-          <ContributionIcon icon={item.icon} class="h-4 w-4" />
-        {:else}
-          <span class="text-[10px] font-medium leading-none">{item.label}</span>
-        {/if}
-      </Button>
-    {/if}
-  {/if}
-{/snippet}
 
 {#snippet saveAnimationIcon(className: string)}
   <svg
@@ -354,16 +326,12 @@
       </div>
       </Feature>
     {/if}
-    {#each leftItems as item (item.id)}
-      {@render contributedItem(item)}
-    {/each}
+    <ContributedToolbarItems region="left" />
   </div>
 
   <div class="flex flex-1 items-center justify-center gap-1.5">
     <Feature id="toolbar.workspaces"><WorkspaceSwitcher /></Feature>
-    {#each centerItems as item (item.id)}
-      {@render contributedItem(item)}
-    {/each}
+    <ContributedToolbarItems region="center" />
   </div>
 
   <LocalInferenceStatusPill />
@@ -473,7 +441,7 @@
       variant="outline"
       size="sm"
       class={cn('gap-1.5', saveAs && 'rounded-r-none')}
-      onclick={() => handleSave()}
+      onclick={() => void handleSave().catch(() => {})}
       aria-label={saveName.label ?? t('toolbar.saveAria')}
     >
       <div class="relative">
@@ -618,8 +586,6 @@
     </Feature>
     {/if}
 
-    {#each rightItems as item (item.id)}
-      {@render contributedItem(item)}
-    {/each}
+    <ContributedToolbarItems region="right" />
   </div>
 </div>

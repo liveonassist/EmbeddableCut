@@ -27,6 +27,7 @@
   import Volume2 from '@lucide/svelte/icons/volume-2'
   import Diamond from '@lucide/svelte/icons/diamond'
   import { Separator } from '@/components/ui/separator'
+  import ContributedToolbarItems from '@/components/contributed-toolbar-items.svelte'
   import Feature from '@/components/feature.svelte'
   import { formatHotkeyBinding } from '@/config/hotkeys'
   import { useMarkersStore } from '@/features/timeline/stores/markers-store'
@@ -132,6 +133,8 @@
       {t('timeline.header.title')}
     </h2>
   </div>
+
+  <ContributedToolbarItems region="timeline" />
 
   <!-- Middle: Timeline Controls -->
   <div {@attach scrollToolStrip} class="min-w-0 flex-1 overflow-x-auto overflow-y-hidden">

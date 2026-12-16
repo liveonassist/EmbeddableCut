@@ -103,7 +103,7 @@ await mountEditor(target, {
 
 | Contribution | Where it appears |
 | --- | --- |
-| `toolbar` | The top bar's left, center or right group: a button (`onSelect`) or your own control (`content`) |
+| `toolbar` | The top bar's `left`, `center` or `right` group, or `timeline` before the timeline tools: a button (`onSelect`) or your own control (`content`) |
 | `panels` | `media`: a tab in the left sidebar; `inspector`: beside the properties sidebar; `bottom`: beside the timeline |
 | `inspector` | A section in the clip inspector, for the items `when` accepts |
 | `menus` | The context menu of a `clip` or `media` item. `track` and `timeline` entries are accepted but not shown yet |
