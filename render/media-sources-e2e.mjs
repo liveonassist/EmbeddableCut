@@ -35,6 +35,7 @@ const ffmpeg = (args) =>
  * A clip whose every frame shows its time as bars (value + 1, so black reads
  * as -1), with a 50 ms 1 kHz beep at the start of each second. `video` and
  * `audio` are ffmpeg's codec arguments; `after` go before the output.
+ * `beeps` is a file of those beeps already encoded, taken instead of making them.
  */
 async function source(
   name,
@@ -48,6 +49,7 @@ async function source(
     after = [],
     ext = 'mp4',
     filter = '',
+    beeps,
   } = {},
 ) {
   const file = path.join(root, 'sources', `${name}.${ext}`)
@@ -56,12 +58,14 @@ async function source(
   const bits = `(floor(T*${UNITS_PER_SECOND}+0.5)+1)/pow(2\\,floor(X/${bar}))`
   await ffmpeg([
     ...['-f', 'lavfi', '-i', `color=c=black:s=${WIDTH}x${HEIGHT}:r=${rate}:d=${seconds}`],
-    ...[
-      '-f',
-      'lavfi',
-      '-i',
-      `aevalsrc='if(lt(mod(t\\,1)\\,0.05)\\,0.5*sin(2*PI*1000*t)\\,0)':s=${sampleRate}:c=${layout}:d=${seconds}`,
-    ],
+    ...(beeps
+      ? ['-i', beeps]
+      : [
+          '-f',
+          'lavfi',
+          '-i',
+          `aevalsrc='if(lt(mod(t\\,1)\\,0.05)\\,0.5*sin(2*PI*1000*t)\\,0)':s=${sampleRate}:c=${layout}:d=${seconds}`,
+        ]),
     ...[
       '-vf',
       `format=yuv420p,geq=lum='if(bitand(floor(${bits})\\,1)\\,235\\,16)':cb=128:cr=128${filter}`,
@@ -405,8 +409,15 @@ check('streams that start after zero keep their picture and sound together', asy
   }
 })
 
+/**
+ * Four seconds of `source`'s beeps as Vorbis, encoded once with `-c:a libvorbis
+ * -q:a 0 -map_metadata -1 -fflags +bitexact -flags:a +bitexact`: the renderer
+ * only ever decodes Vorbis, so the suite doesn't need an ffmpeg that encodes it.
+ */
+const VORBIS_BEEPS = path.join(import.meta.dirname, 'fixtures', 'beeps.ogg')
+
 check('VP9, AV1 and VP8 sources render frame for frame', async () => {
-  for (const [name, video, audio, ext, mimeType, codec] of [
+  for (const [name, video, audio, ext, mimeType, codec, beeps] of [
     [
       'vp9',
       ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '2M'],
@@ -426,13 +437,15 @@ check('VP9, AV1 and VP8 sources render frame for frame', async () => {
     [
       'vp8',
       ['-c:v', 'libvpx', '-deadline', 'realtime', '-b:v', '2M'],
-      ['-c:a', 'libvorbis'],
+      // Vorbis primes from just before zero: shifting it up would start the video late.
+      ['-c:a', 'copy', '-avoid_negative_ts', 'disabled'],
       'webm',
       'video/webm',
       'vp8',
+      VORBIS_BEEPS,
     ],
   ]) {
-    const file = await source(name, { video, audio, ext })
+    const file = await source(name, { video, audio, ext, beeps })
     // Out between beeps: Opus decodes a fraction of a millisecond early.
     const clips = [{ from: 0, frames: 80, start: 0 }]
     const run = await render(`codec-${name}`, [clip('c', { frames: 80 })], {
