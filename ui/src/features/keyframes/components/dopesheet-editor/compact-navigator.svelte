@@ -287,7 +287,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
     bind:this={track}
-    class={cn('relative h-full rounded-sm bg-secondary/70', disabled && 'opacity-50')}
+    class={cn('relative h-full rounded-sm bg-secondary/70', disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer')}
     onclick={handleTrackClick}
   >
     <div
@@ -299,11 +299,9 @@
       bind:this={thumb}
       class={cn(
         'absolute top-0 flex h-full items-center justify-between rounded-sm bg-muted-foreground/55 transition-colors',
-        disabled
-          ? 'cursor-default'
-          : dragTarget
-            ? 'cursor-grabbing bg-muted-foreground/75'
-            : 'cursor-grab hover:bg-muted-foreground/70',
+        !disabled && (dragTarget
+          ? 'cursor-grabbing bg-muted-foreground/75'
+          : 'cursor-grab hover:bg-muted-foreground/70'),
       )}
       style:left="{metrics.thumbLeft}px"
       style:width="{metrics.thumbWidth}px"
@@ -315,7 +313,7 @@
         data-testid="keyframe-navigator-left-handle"
         class={cn(
           'flex h-full w-2 items-center justify-center',
-          disabled ? 'cursor-default' : 'cursor-ew-resize',
+          !disabled && 'cursor-ew-resize',
         )}
         onmousedown={disabled ? undefined : (event) => handleMouseDown(event, 'left')}
       >
@@ -326,7 +324,7 @@
         data-testid="keyframe-navigator-right-handle"
         class={cn(
           'flex h-full w-2 items-center justify-center',
-          disabled ? 'cursor-default' : 'cursor-ew-resize',
+          !disabled && 'cursor-ew-resize',
         )}
         onmousedown={disabled ? undefined : (event) => handleMouseDown(event, 'right')}
       >

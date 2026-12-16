@@ -13,7 +13,7 @@
 
 <SelectPrimitive.ScrollDownButton
   bind:ref
-  class={cn('flex cursor-default items-center justify-center py-1', className)}
+  class={cn('flex cursor-pointer items-center justify-center py-1', className)}
   {...rest}
 >
   <ChevronDown class="h-4 w-4" />

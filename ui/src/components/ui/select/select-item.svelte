@@ -8,7 +8,7 @@
 
   type Props = Omit<SelectPrimitive.ItemProps, 'children'> & { children?: Snippet }
 
-  let { ref = $bindable(null), class: className, children: content, value, ...rest }: Props = $props()
+  let { ref = $bindable(null), class: className, children: content, value, disabled, onclick, ...rest }: Props = $props()
 
   const select = getSelectState()
   const collecting = isCollecting()
@@ -24,8 +24,10 @@
   <SelectPrimitive.Item
     bind:ref
     {value}
+    {disabled}
+    onclick={disabled ? undefined : onclick}
     class={cn(
-      'relative flex w-full cursor-default select-none items-center rounded-sm py-1.5 pl-2 pr-8 text-sm outline-none focus:bg-accent focus:text-accent-foreground data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+      'relative flex w-full select-none items-center rounded-sm py-1.5 pl-2 pr-8 text-sm outline-none focus:bg-accent focus:text-accent-foreground data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:opacity-50',
       className,
     )}
     {...rest}

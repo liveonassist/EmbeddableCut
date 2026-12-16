@@ -1349,7 +1349,7 @@
           type="button"
           onclick={layerSelection.createGroupFromSelection}
           disabled={!canGroupSelectedLayers}
-          class="flex h-6 shrink-0 items-center gap-1 rounded border border-border/70 bg-background px-2 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+          class="flex h-6 shrink-0 items-center gap-1 rounded border border-border/70 bg-background px-2 text-[10px] font-medium text-muted-foreground enabled:hover:bg-accent enabled:hover:text-foreground disabled:opacity-35"
           aria-label={t('editor.compose.groupSelected')}
           {...{ 'aria-description': t('editor.compose.layerGroupDescription') }}
           title={t('editor.compose.layerGroupDescription')}
@@ -1365,7 +1365,7 @@
           type="button"
           onclick={trimAndFitMotionTimeViewport}
           disabled={!canTrimToActiveRegion}
-          class="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/70 bg-background text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+          class="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/70 bg-background text-muted-foreground enabled:hover:bg-accent enabled:hover:text-foreground disabled:opacity-35"
           aria-label={t('editor.compose.trimToActiveRegion')}
           data-tooltip={t('editor.compose.trimToActiveRegionTooltip')}
         >

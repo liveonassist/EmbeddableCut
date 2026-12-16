@@ -95,7 +95,7 @@
     bind:this={input}
     aria-label="{propertyLabel} {axis.toUpperCase()}"
     autocomplete="off"
-    class="min-w-0 flex-1 cursor-ew-resize select-none bg-transparent text-right font-mono text-[9px] tabular-nums outline-none disabled:cursor-default disabled:opacity-50"
+    class="min-w-0 flex-1 cursor-ew-resize select-none bg-transparent text-right font-mono text-[9px] tabular-nums outline-none disabled:cursor-not-allowed disabled:opacity-50"
     data-bwignore="true"
     {disabled}
     inputmode="decimal"

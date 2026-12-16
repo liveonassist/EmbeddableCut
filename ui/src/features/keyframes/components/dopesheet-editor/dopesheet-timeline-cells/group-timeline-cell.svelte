@@ -81,7 +81,7 @@
             data-dopesheet-frame={frameGroup.frame}
             class={cn(
               'group absolute z-10 flex h-3 w-3 -ml-1.5 -mt-1.5 items-center justify-center',
-              movableEntries.length > 0 && 'cursor-grab active:cursor-grabbing',
+              movableEntries.length > 0 && !disabled && 'cursor-grab active:cursor-grabbing',
               movableEntries.length === 0 && 'cursor-not-allowed opacity-50',
             )}
             style:left="{renderedX}px"

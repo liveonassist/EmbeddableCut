@@ -215,7 +215,7 @@
             data-dopesheet-frame={displayedFrame(keyframe)}
             class={cn(
               'group absolute z-10 flex h-3 w-3 -ml-1.5 -mt-1.5 items-center justify-center',
-              !locked && 'cursor-grab active:cursor-grabbing',
+              !locked && !disabled && 'cursor-grab active:cursor-grabbing',
               locked && 'cursor-not-allowed opacity-50',
             )}
             style:left="{renderedX}px"

@@ -923,18 +923,18 @@
   )
 
   const listClass = $derived(`
-          ${CARD_LIST_BASE} cursor-pointer
+          ${CARD_LIST_BASE}
           ${selected ? 'border-primary ring-1 ring-primary/20' : 'border-border hover:border-primary/50'}
-          ${isPreparingMedia ? 'opacity-80 cursor-default' : ''}
+          ${isPreparingMedia ? 'opacity-80 cursor-not-allowed' : 'cursor-pointer'}
         `)
   const gridClass = $derived(`
-        ${CARD_GRID_BASE} cursor-pointer
+        ${CARD_GRID_BASE}
         ${
           selected
             ? 'border-primary ring-2 ring-primary/20'
             : 'border-border hover:border-primary/50 hover:shadow-lg hover:shadow-primary/10'
         }
-        ${isPreparingMedia ? 'cursor-default' : ''}
+        ${isPreparingMedia ? 'cursor-not-allowed' : 'cursor-pointer'}
       `)
 </script>
 

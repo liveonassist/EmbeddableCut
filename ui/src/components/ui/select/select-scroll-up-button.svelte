@@ -13,7 +13,7 @@
 
 <SelectPrimitive.ScrollUpButton
   bind:ref
-  class={cn('flex cursor-default items-center justify-center py-1', className)}
+  class={cn('flex cursor-pointer items-center justify-center py-1', className)}
   {...rest}
 >
   <ChevronUp class="h-4 w-4" />

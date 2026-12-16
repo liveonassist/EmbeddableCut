@@ -91,7 +91,7 @@
     <span class="text-muted-foreground">{label}</span>
     <input
       type="range"
-      class="h-5 min-w-0 w-full cursor-pointer accent-primary disabled:cursor-default"
+      class="h-5 min-w-0 w-full cursor-pointer accent-primary disabled:cursor-not-allowed"
       aria-label={label}
       aria-valuetext="{value} {unit}"
       {min} {max} {value}

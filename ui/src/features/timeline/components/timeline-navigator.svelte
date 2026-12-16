@@ -556,7 +556,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
     bind:this={track}
-    class="relative h-full rounded-sm bg-secondary/70"
+    class="relative h-full cursor-pointer rounded-sm bg-secondary/70"
     onclick={handleTrackClick}
   >
     <div

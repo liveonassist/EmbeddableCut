@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
   import type { Snippet } from 'svelte'
-  import { cn } from '@/shared/ui/cn'
   import { useRafCoalescedValue } from '../use-raf-coalesced-value.svelte'
   import { clampZoomValue, setPointerCaptureSafely } from './dopesheet-utils'
 
@@ -103,10 +102,7 @@
     aria-valuenow={Math.round(clampZoomValue(value))}
     {disabled}
     title={onReset ? `${label} - double-click to reset` : label}
-    class={cn(
-      'relative h-5 w-16 rounded-sm outline-none transition-colors',
-      disabled ? 'cursor-default opacity-50' : 'cursor-ew-resize',
-    )}
+    class="relative h-5 w-16 rounded-sm outline-none transition-colors enabled:cursor-ew-resize disabled:opacity-50"
     ondblclick={onReset ? handleDoubleClick : undefined}
     onkeydown={handleKeyDown}
     onpointerdown={handlePointerDown}

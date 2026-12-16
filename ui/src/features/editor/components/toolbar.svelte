@@ -472,7 +472,7 @@
     <Button
       variant="outline"
       size="sm"
-      class={cn('cursor-pointer gap-1.5', saveAs && 'rounded-r-none')}
+      class={cn('gap-1.5', saveAs && 'rounded-r-none')}
       onclick={() => handleSave()}
       aria-label={saveName.label ?? t('toolbar.saveAria')}
     >
@@ -500,7 +500,7 @@
               {...props}
               variant="outline"
               size="sm"
-              class="w-7 cursor-pointer rounded-l-none border-l-0 px-0"
+              class="w-7 rounded-l-none border-l-0 px-0"
               aria-label={t('toolbar.saveMoreOptions')}
             >
               <ChevronDown class="h-3 w-3" />
@@ -566,7 +566,7 @@
     {#if soleExport === 'video'}
       <Button
         size="sm"
-        class="cursor-pointer gap-1.5 glow-primary-sm"
+        class="gap-1.5 glow-primary-sm"
         onclick={onExport}
         disabled={exportVideoMode === 'locked'}
       >
@@ -580,7 +580,7 @@
     {:else if soleExport === 'bundle'}
       <Button
         size="sm"
-        class="cursor-pointer gap-1.5 glow-primary-sm"
+        class="gap-1.5 glow-primary-sm"
         onclick={onExportBundle}
         disabled={exportBundleMode === 'locked'}
       >
@@ -594,7 +594,7 @@
           <Button
             {...props}
             size="sm"
-            class="cursor-pointer gap-1.5 glow-primary-sm"
+            class="gap-1.5 glow-primary-sm"
             aria-label={t('toolbar.export')}
           >
             <Download class="h-4 w-4" />

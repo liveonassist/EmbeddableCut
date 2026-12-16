@@ -643,7 +643,7 @@
     class={cn(
       'relative w-full overflow-hidden touch-none select-none',
       graphClass ?? 'h-[180px] rounded-md border border-border/60 bg-muted/20',
-      disabled ? 'opacity-60' : 'cursor-move',
+      disabled ? 'cursor-not-allowed opacity-60' : 'cursor-move',
     )}
     onpointermove={(event) => {
       if (!dragState) return
@@ -717,6 +717,7 @@
           : gainToY((handle as GainHandleDefinition).getGainDb(displayedSettings))}
       <button
         type="button"
+        {disabled}
         data-eq-band={handle.id}
         aria-label="{handle.label} EQ handle"
         class={cn(
@@ -724,7 +725,7 @@
           isActive
             ? 'h-5 w-5 scale-110 bg-foreground text-background'
             : 'h-[18px] w-[18px] bg-primary text-primary-foreground',
-          disabled && 'pointer-events-none',
+          'enabled:cursor-move',
         )}
         style:left="{(frequencyToX(frequencyHz) / CURVE_WIDTH) * 100}%"
         style:top="{(top / CURVE_HEIGHT) * 100}%"

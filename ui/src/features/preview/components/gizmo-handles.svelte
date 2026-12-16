@@ -90,7 +90,8 @@
 
 <!-- Selection border -->
 <div
-  class="absolute cursor-move"
+  class="absolute"
+  class:cursor-move={!translateBlocked}
   style:inset="{-2}px"
   style:border={`2px dashed ${borderColor}`}
   style:box-sizing="border-box"

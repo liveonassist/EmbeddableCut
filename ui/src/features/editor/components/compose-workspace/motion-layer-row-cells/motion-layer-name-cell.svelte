@@ -92,7 +92,7 @@
       onpointermove={rowReorder.move}
       onpointerup={rowReorder.end}
       onpointercancel={rowReorder.cancel}
-      class="flex h-6 w-3.5 shrink-0 touch-none items-center justify-center rounded-sm text-muted-foreground/65 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-primary active:text-primary"
+      class="flex h-6 w-3.5 shrink-0 touch-none enabled:cursor-grab enabled:active:cursor-grabbing items-center justify-center rounded-sm text-muted-foreground/65 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-primary active:text-primary"
       title={t('editor.compose.reorderLayer')}
       aria-label={t('editor.compose.reorderLayer')}
     >

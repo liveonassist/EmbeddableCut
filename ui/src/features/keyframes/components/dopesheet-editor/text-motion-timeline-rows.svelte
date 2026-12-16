@@ -332,8 +332,8 @@
           aria-disabled={disabled}
           title={view.title}
           class={cn(
-            'group absolute top-1/2 z-10 h-3 -translate-y-1/2 bg-transparent aria-disabled:cursor-default aria-disabled:opacity-50',
-            band.slot === 'loop' ? 'cursor-pointer' : 'touch-none cursor-grab active:cursor-grabbing',
+            'group absolute top-1/2 z-10 h-3 -translate-y-1/2 bg-transparent aria-disabled:opacity-50',
+            !disabled && band.slot !== 'loop' && 'touch-none cursor-grab active:cursor-grabbing',
           )}
           style:left="{view.left}px"
           style:width="{view.width}px"
@@ -360,7 +360,7 @@
             title="{view.slotLabel} duration · {view.previewDuration}f"
             {disabled}
             class={cn(
-              'absolute inset-y-0 z-10 w-2 bg-transparent transition-colors enabled:cursor-ew-resize enabled:hover:bg-sky-100/10 disabled:cursor-default',
+              'absolute inset-y-0 z-10 w-2 bg-transparent transition-colors enabled:cursor-ew-resize enabled:hover:bg-sky-100/10',
               band.slot === 'out' && 'left-0',
               band.slot === 'in' && 'right-0',
             )}

@@ -531,7 +531,7 @@
                           type="button"
                           aria-selected={selected}
                           class={cn(
-                            'relative flex w-full cursor-default select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground',
+                            'relative flex w-full select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground',
                             selected && 'bg-accent text-accent-foreground',
                           )}
                           onclick={() => selectPresentationPreset(value)}

@@ -154,6 +154,22 @@
     @apply border-border;
   }
 
+  button,
+  [role='button'],
+  [role='menuitem'],
+  [role='menuitemcheckbox'],
+  [role='menuitemradio'],
+  [role='option'],
+  select,
+  input[type='checkbox'],
+  input[type='radio'] {
+    cursor: pointer;
+
+    &:is(:disabled, [aria-disabled='true'], [data-disabled]) {
+      cursor: not-allowed;
+    }
+  }
+
   *:focus-visible {
     outline: none !important;
     box-shadow: none !important;

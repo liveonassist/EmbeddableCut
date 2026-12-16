@@ -19,4 +19,15 @@ describe('ContextMenu', () => {
 
     expect(onSelect).toHaveBeenCalledOnce()
   })
+
+  it('ignores direct click handlers on disabled items and keeps the menu open', async () => {
+    const onDelete = vi.fn()
+    render(ContextMenuHarness, { onDelete })
+
+    await fireEvent.contextMenu(screen.getByText('Clip'), { clientX: 10, clientY: 10 })
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+
+    expect(onDelete).not.toHaveBeenCalled()
+    expect(screen.getByRole('menuitem', { name: 'Split' })).toBeVisible()
+  })
 })

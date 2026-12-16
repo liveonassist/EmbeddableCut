@@ -570,7 +570,7 @@
 
   const target = portalTarget()
   const pickerRowClass =
-    'relative flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground'
+    'relative flex w-full select-none items-center gap-2 rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground'
 </script>
 
 {#snippet addEffectControls()}
@@ -684,7 +684,7 @@
                 <div class="group relative flex items-center">
                   <button
                     type="button"
-                    class="relative flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 pr-7 text-xs outline-none hover:bg-accent hover:text-accent-foreground"
+                    class="relative flex w-full select-none items-center gap-2 rounded-sm px-2 py-1.5 pr-7 text-xs outline-none hover:bg-accent hover:text-accent-foreground"
                     onclick={() => {
                       handleApplyUserPreset(preset.id)
                       closePicker()

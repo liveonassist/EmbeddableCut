@@ -95,9 +95,8 @@
         type="button"
         class="min-w-[28px] rounded-[3px] px-2 py-0.5 text-[9px] font-semibold tracking-[0.14em] transition-colors {eqActive
           ? 'border border-sky-400/50 bg-sky-500/15 text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.22)]'
-          : 'border border-transparent bg-muted/30 text-muted-foreground/45 hover:bg-sky-500/10 hover:text-sky-300'} {!onEqToggle
-          ? 'pointer-events-none opacity-50'
-          : ''}"
+          : 'border border-transparent bg-muted/30 text-muted-foreground/45 enabled:hover:bg-sky-500/10 enabled:hover:text-sky-300'} disabled:opacity-50"
+        disabled={!onEqToggle}
         onclick={() => onEqToggle?.(track.id)}
         aria-label="EQ {track.name}"
         aria-pressed={eqActive}

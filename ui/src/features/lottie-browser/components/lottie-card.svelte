@@ -44,7 +44,6 @@
     class={cn(
       'relative aspect-square w-full overflow-hidden rounded-lg border border-border transition-colors',
       !disabled && 'hover:border-primary/60',
-      disabled && 'cursor-default',
       isFailed && 'border-destructive/70',
     )}
     style:background-color={animation.bgColor ?? undefined}

@@ -8,7 +8,7 @@
     ContextMenuTrigger,
   } from '.'
 
-  let { onSelect }: { onSelect?: () => void } = $props()
+  let { onSelect, onDelete }: { onSelect?: () => void; onDelete?: () => void } = $props()
 </script>
 
 <ContextMenu>
@@ -16,5 +16,6 @@
   <ContextMenuContent>
     <ContextMenuLabel>Clip</ContextMenuLabel>
     <ContextMenuItem {onSelect}>Split</ContextMenuItem>
+    <ContextMenuItem disabled onclick={onDelete}>Delete</ContextMenuItem>
   </ContextMenuContent>
 </ContextMenu>

@@ -200,7 +200,7 @@
         onclick={() => void store().goToPage(page.current - 1)}
         disabled={!canPrev}
         aria-label={t('lottieBrowser.previous')}
-        class="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+        class="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors enabled:hover:bg-secondary/60 enabled:hover:text-foreground disabled:opacity-40"
       >
         <ChevronLeft class="h-4 w-4" />
       </button>
@@ -233,7 +233,7 @@
         onclick={() => void store().goToPage(page.current + 1)}
         disabled={!canNext}
         aria-label={t('lottieBrowser.next')}
-        class="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+        class="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors enabled:hover:bg-secondary/60 enabled:hover:text-foreground disabled:opacity-40"
       >
         <ChevronRight class="h-4 w-4" />
       </button>

@@ -670,10 +670,10 @@
           <button
             onclick={() => selectBuiltInTab(id)}
             disabled={tabModes[id] === 'locked'}
-            class="w-9 h-9 rounded-lg flex items-center justify-center transition-[transform,background-color,color] duration-150 active:scale-95 disabled:pointer-events-none disabled:opacity-50 {activeBuiltInTab ===
+            class="w-9 h-9 rounded-lg flex items-center justify-center transition-[transform,background-color,color] duration-150 enabled:active:scale-95 disabled:opacity-50 {activeBuiltInTab ===
               id && leftSidebarOpen.current
-              ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-              : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'}"
+              ? 'bg-primary text-primary-foreground enabled:hover:bg-primary/90'
+              : 'text-muted-foreground enabled:hover:text-foreground enabled:hover:bg-secondary/50'}"
             data-tooltip={label}
             data-tooltip-side="right"
           >

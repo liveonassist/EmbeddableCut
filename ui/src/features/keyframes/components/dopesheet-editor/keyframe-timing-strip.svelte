@@ -314,10 +314,11 @@
       {@const label = getMarkerLabel(marker, marker.frame)}
       <button
         type="button"
+        {disabled}
         data-testid="keyframe-timing-strip-marker-{marker.id}"
         class={cn(
           'absolute -translate-x-1/2 -translate-y-1/2 shadow-[0_0_0_1px_rgba(0,0,0,0.35)]',
-          disabled ? 'cursor-default' : marker.draggable ? 'cursor-ew-resize' : 'cursor-pointer',
+          marker.draggable && 'enabled:cursor-ew-resize',
           marker.selected
             ? 'h-3 w-3 rounded-[2px] border border-blue-200/70 bg-blue-500 rotate-45'
             : 'h-2 w-2 rounded-full border border-muted-foreground/60 bg-muted-foreground/70',
