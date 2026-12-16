@@ -142,47 +142,49 @@
   )
 </script>
 
-<div style={outerStyle}>
-  <div style={boxStyle}>
-    {#if inline}
-      {@const base = spanStyles[0]!}
-      <div
-        style={styleToString({
-          fontSize: base.fontSize * scale,
-          fontFamily: loadFont(base.fontFamily),
-          fontWeight: base.fontWeight,
-          fontStyle: base.fontStyle,
-          lineHeight: style.lineHeight,
-          letterSpacing: base.letterSpacing * scaleX,
-          display: 'block',
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-word',
-          width: '100%',
-        })}
-      >
-        {#each spanStyles as span, index (`${index}:${span.text}`)}<span
-            style:color={span.color}
-            style:text-decoration={span.underline ? 'underline' : 'none'}>{span.text}</span
-          >{/each}
-      </div>
-    {:else}
-      {#each spanStyles as span, index (`${index}:${span.text}`)}
+{#if spanStyles.length}
+  <div style={outerStyle}>
+    <div style={boxStyle}>
+      {#if inline}
+        {@const base = spanStyles[0]!}
         <div
           style={styleToString({
-            fontSize: span.fontSize * scale,
-            fontFamily: loadFont(span.fontFamily),
-            fontWeight: span.fontWeight,
-            fontStyle: span.fontStyle,
-            textDecoration: span.underline ? 'underline' : 'none',
-            color: span.color,
+            fontSize: base.fontSize * scale,
+            fontFamily: loadFont(base.fontFamily),
+            fontWeight: base.fontWeight,
+            fontStyle: base.fontStyle,
             lineHeight: style.lineHeight,
-            letterSpacing: span.letterSpacing * scaleX,
+            letterSpacing: base.letterSpacing * scaleX,
             display: 'block',
             whiteSpace: 'pre-wrap',
             wordBreak: 'break-word',
             width: '100%',
-          })}>{span.text}</div>
-      {/each}
-    {/if}
+          })}
+        >
+          {#each spanStyles as span, index (`${index}:${span.text}`)}<span
+              style:color={span.color}
+              style:text-decoration={span.underline ? 'underline' : 'none'}>{span.text}</span
+            >{/each}
+        </div>
+      {:else}
+        {#each spanStyles as span, index (`${index}:${span.text}`)}
+          <div
+            style={styleToString({
+              fontSize: span.fontSize * scale,
+              fontFamily: loadFont(span.fontFamily),
+              fontWeight: span.fontWeight,
+              fontStyle: span.fontStyle,
+              textDecoration: span.underline ? 'underline' : 'none',
+              color: span.color,
+              lineHeight: style.lineHeight,
+              letterSpacing: span.letterSpacing * scaleX,
+              display: 'block',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              width: '100%',
+            })}>{span.text}</div>
+        {/each}
+      {/if}
+    </div>
   </div>
-</div>
+{/if}

@@ -113,6 +113,11 @@ export function resolveTextStyle(item: TextStyleInput): ResolvedTextStyle {
 }
 
 export function resolveSpanStyles(item: TextStyleInput): ResolvedSpanStyle[] {
+  // Keep spacing between words and blank lines, but never paint a box or
+  // underline for a caption made entirely of whitespace.
+  const spans = getTextItemSpans(item)
+  if (!spans.some((span) => /\S/.test(span.text))) return []
+
   const itemFontSize = item.fontSize ?? TEXT_DEFAULTS.fontSize
   const itemFontFamily = item.fontFamily ?? TEXT_DEFAULTS.fontFamily
   const itemFontStyle = item.fontStyle ?? TEXT_DEFAULTS.fontStyle
@@ -121,7 +126,7 @@ export function resolveSpanStyles(item: TextStyleInput): ResolvedSpanStyle[] {
   const itemColor = item.color ?? TEXT_DEFAULTS.color
   const itemUnderline = item.underline ?? TEXT_DEFAULTS.underline
 
-  return getTextItemSpans(item).map((span) => {
+  return spans.map((span) => {
     const fontSize = span.fontSize ?? itemFontSize
     const fontFamily = span.fontFamily ?? itemFontFamily
     const fontStyle = span.fontStyle ?? itemFontStyle

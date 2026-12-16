@@ -147,10 +147,21 @@ describe('layoutTextBlock', () => {
     expect(bg.radius).toBe(12)
   })
 
-  it('has no background box without words', () => {
-    for (const text of ['', '\n\n']) {
-      const item = baseTextItem({ text, backgroundColor: '#ffffff', textPadding: 12 })
-      expect(layoutTextBlock(item, 800, 300, makeMeasurer()).background).toBeUndefined()
+  it('paints neither background nor underlines for empty or whitespace-only text', () => {
+    for (const content of [
+      { text: '' },
+      { text: ' \n\t\u00a0' },
+      { text: 'fallback', textSpans: [{ text: ' ' }, { text: '\n' }] },
+    ]) {
+      const item = baseTextItem({
+        ...content,
+        backgroundColor: '#fff',
+        textPadding: 12,
+        underline: true,
+      })
+      const layout = layoutTextBlock(item, 800, 300, makeMeasurer())
+      expect(layout.background).toBeUndefined()
+      expect(layout.lines).toEqual([])
     }
   })
 })
