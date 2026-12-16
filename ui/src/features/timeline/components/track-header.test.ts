@@ -6,13 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { TimelineTrack } from '@/types/timeline'
 
 import { useItemsStore } from '@/features/timeline/stores/items-store'
+import { trackDropIndexRef } from '../hooks/use-track-drag.svelte'
 import TrackHeader from './track-header.svelte'
-
-vi.mock('../hooks/use-track-drag.svelte', () => ({
-  useTrackDrag: () => ({
-    handleDragStart: () => undefined,
-  }),
-}))
 
 function makeTrack(overrides: Partial<TimelineTrack> = {}): TimelineTrack {
   return {
@@ -64,6 +59,52 @@ describe('TrackHeader', () => {
 
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
+  })
+
+  it('moves a lane above an initially hidden neighbour by holding at the pane edge', async () => {
+    vi.useFakeTimers()
+    const store = useItemsStore.getState()
+    store.setTracks([makeTrack({ id: 'upper', name: 'V2' }), makeTrack({ order: 1 })])
+    const lower = useItemsStore.getState().tracks[1]!
+    store.setItems([
+      {
+        id: 'clip',
+        type: 'video',
+        trackId: lower.id,
+        from: 0,
+        durationInFrames: 90,
+        label: 'clip.mp4',
+        src: 'blob:clip',
+        mediaId: 'media',
+      },
+    ])
+    const { container } = renderTrackHeader(lower)
+    const header = container.querySelector<HTMLElement>('[data-track-id] > div')!
+    const pane = document.createElement('div')
+    container.id = 'timeline-track-sections'
+    pane.dataset.trackSectionScroll = 'video'
+    container.append(pane)
+    const height = lower.height
+    Object.defineProperties(pane, {
+      clientHeight: { value: height },
+      scrollHeight: { value: 2 * height + 24 },
+    })
+    pane.scrollTop = height + 24
+    pane.getBoundingClientRect = header.getBoundingClientRect = () =>
+      new DOMRect(0, 100, 200, height)
+
+    await fireEvent.mouseDown(header, { clientY: 100 + height / 2 })
+    await fireEvent.mouseMove(window, { clientY: 101 })
+    expect(trackDropIndexRef.current).toBe(1)
+    vi.advanceTimersByTime(3 * height)
+    await fireEvent.scroll(pane)
+    expect(trackDropIndexRef.current).toBe(0)
+    await fireEvent.mouseUp(window, { clientY: 101 })
+    expect(useItemsStore.getState().items[0]?.trackId).toBe('upper')
+    const releasedAt = pane.scrollTop
+    vi.advanceTimersByTime(200)
+    expect(pane.scrollTop).toBe(releasedAt)
   })
 
   it('renders a unified disable control for video tracks', async () => {

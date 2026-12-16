@@ -37,6 +37,7 @@ import { useLinkedEditPreviewStore } from '@/features/timeline/stores/linked-edi
 import { DRAG_THRESHOLD_PIXELS } from '@/features/timeline/constants'
 import { createLogger } from '@/shared/logging/logger'
 import { createRafCoalescedCallback } from '@/features/timeline/utils/raf-coalesced-callback'
+import { createTrackDragScroll } from '../utils/track-drag-scroll'
 import {
   addGlobalCursorClass,
   getGlobalCursorTargets,
@@ -435,14 +436,21 @@ function captureDragDropGeometry(tracks: TimelineTrack[]): DragDropGeometry {
 function resolveDragDropRowBounds(
   geometry: DragDropGeometry,
 ): Array<{ trackId: string; top: number; bottom: number }> {
-  const paneBaseByPane = new Map<HTMLElement | null, number>()
-  const bounds = geometry.rows.map((row) => {
-    let paneBase = paneBaseByPane.get(row.pane)
-    if (paneBase === undefined) {
-      paneBase = row.pane ? row.pane.getBoundingClientRect().top - row.pane.scrollTop : 0
-      paneBaseByPane.set(row.pane, paneBase)
+  const panes = new Map<HTMLElement, { base: number; top: number; bottom: number }>()
+  const bounds = geometry.rows.map(({ trackId, pane, top, bottom }) => {
+    if (!pane) return { trackId, top, bottom }
+    let view = panes.get(pane)
+    if (!view) {
+      const rect = pane.getBoundingClientRect()
+      view = { base: rect.top - pane.scrollTop, top: rect.top, bottom: rect.bottom }
+      panes.set(pane, view)
     }
-    return { trackId: row.trackId, top: row.top + paneBase, bottom: row.bottom + paneBase }
+    // A row scrolled behind the divider must not intercept the opposite pane.
+    return {
+      trackId,
+      top: Math.max(view.top, top + view.base),
+      bottom: Math.min(view.bottom, bottom + view.base),
+    }
   })
   bounds.sort((left, right) => left.top - right.top)
   return bounds
@@ -1094,6 +1102,8 @@ export function useTimelineDrag(
     dragOffset = value
   }
   const dragStateRef = { current: null } as { current: DragState | null }
+  let lastMove: MouseEvent | null = null
+  let dragScroll: ReturnType<typeof createTrackDragScroll> = null
   const dragVisualTopByTrackIdRef = { current: new Map() } as { current: Map<string, number> }
   const dragDropGeometryRef = { current: null } as { current: DragDropGeometry | null }
   const dragItemIndexCacheRef = { current: null } as {
@@ -1230,7 +1240,7 @@ export function useTimelineDrag(
 
     const startTrackIndex = tracks.findIndex((t) => t.id === startTrackId)
     const trackHeight = startTrack.height || 64
-    const deltaY = mouseY - (dragStateRef.current?.startMouseY || 0)
+    const deltaY = mouseY - (dragStateRef.current?.startMouseY ?? 0) + (dragScroll?.offset ?? 0)
     const trackOffset = Math.round(deltaY / trackHeight)
     const newTrackIndex = Math.max(0, Math.min(tracks.length - 1, startTrackIndex + trackOffset))
 
@@ -1248,7 +1258,10 @@ export function useTimelineDrag(
     const crossTrackThreshold = startTrack
       ? Math.max(CROSS_TRACK_SNAP_THRESHOLD_PX, Math.round(startTrack.height * 0.25))
       : CROSS_TRACK_SNAP_THRESHOLD_PX
-    if (dragState && Math.abs(mouseY - dragState.startMouseY) < crossTrackThreshold) {
+    if (
+      dragState &&
+      Math.abs(mouseY - dragState.startMouseY + (dragScroll?.offset ?? 0)) < crossTrackThreshold
+    ) {
       return { trackId: startTrackId, zone: null }
     }
 
@@ -1441,7 +1454,8 @@ export function useTimelineDrag(
 
       // Check if we've moved enough to start dragging
       if (Math.abs(deltaX) > DRAG_THRESHOLD_PIXELS || Math.abs(deltaY) > DRAG_THRESHOLD_PIXELS) {
-        // Start the drag - track Alt key state
+        // The threshold-crossing move may be the only one before an edge hold.
+        lastMove = e
         isAltDragRef.current = e.altKey
         setIsDragging(true)
         setGlobalDragCursor(e.altKey ? 'copy' : 'grabbing')
@@ -1499,7 +1513,7 @@ export function useTimelineDrag(
       const item = getItem()
 
       const deltaX = e.clientX - dragStateRef.current.startMouseX
-      const deltaY = e.clientY - dragStateRef.current.startMouseY
+      const deltaY = e.clientY - dragStateRef.current.startMouseY + (dragScroll?.offset ?? 0)
 
       // Dynamic Alt key toggle - update state and cursor
       const altKeyChanged = syncAltDragToggle(
@@ -1951,16 +1965,33 @@ export function useTimelineDrag(
 
     if (dragStateRef.current) {
       const coalescedMouseMove = createRafCoalescedCallback(handleMouseMove)
+      const { startTrackId, startMouseY } = dragStateRef.current
+      const source = tracksRef.current.find((track) => track.id === startTrackId)
+      const kind = source && getTrackKind(source)
+      if (kind) {
+        dragScroll = createTrackDragScroll(kind, startMouseY, () => {
+          if (lastMove) coalescedMouseMove.queue(lastMove)
+        })
+      }
+      const move = (event: MouseEvent) => {
+        lastMove = event
+        dragScroll?.update(event.clientY)
+        coalescedMouseMove.queue(event)
+      }
+      if (lastMove) move(lastMove)
       const handleCoalescedMouseUp = () => {
         coalescedMouseMove.flush()
         handleMouseUp()
       }
 
-      window.addEventListener('mousemove', coalescedMouseMove.queue)
+      window.addEventListener('mousemove', move)
       window.addEventListener('mouseup', handleCoalescedMouseUp)
 
       return () => {
-        window.removeEventListener('mousemove', coalescedMouseMove.queue)
+        dragScroll?.stop()
+        dragScroll = null
+        lastMove = null
+        window.removeEventListener('mousemove', move)
         window.removeEventListener('mouseup', handleCoalescedMouseUp)
         coalescedMouseMove.cancel()
         magneticSnapTargetsRef.current = []
