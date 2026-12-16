@@ -19,6 +19,7 @@ import { createLogger } from '@/shared/logging/logger'
 import {
   getObjectUrlBlob,
   getObjectUrlDirectFileMetadata,
+  getObjectUrlSourceMetadata,
 } from '@/infrastructure/browser/object-url-registry'
 import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
 import { updateMedia } from '@/infrastructure/storage'
@@ -234,10 +235,12 @@ function handleWorkerMessage(event: MessageEvent): void {
     // Register in main-thread registry for the export/edit overlay path.
     registerKeyframeIndex(msg.src, msg.keyframeTimestamps)
     keyframesSentForSrc.add(msg.src)
-    // Persist to IndexedDB so future sessions don't need re-extraction
-    const mediaId = blobUrlManager.getMediaIdByUrl(msg.src)
-    if (mediaId) {
-      void updateMedia(mediaId, { keyframeTimestamps: msg.keyframeTimestamps })
+    // URL and session media have no workspace record to update.
+    const source = getObjectUrlSourceMetadata(msg.src)
+    if (source?.mediaId && source.storageType !== 'url' && source.storageType !== 'memory') {
+      void updateMedia(source.mediaId, { keyframeTimestamps: msg.keyframeTimestamps }).catch(
+        (error) => log.debug('Could not persist the keyframe index', error),
+      )
     }
     return
   }

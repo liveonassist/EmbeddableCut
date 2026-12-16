@@ -112,7 +112,7 @@
   } from '@/features/editor/deps/timeline-store'
   import { importWaveformCache } from '@/features/editor/deps/timeline-cache'
   import { useGizmoStore, useThrottledFrame } from '@/features/editor/deps/preview'
-  import { importMediaLibraryService } from '@/features/editor/deps/media-library'
+  import { resolveMediaUrl, useMediaLibraryStore } from '@/features/editor/deps/media-library'
   import { getResolvedPlaybackFrame, usePlaybackStore } from '@/shared/state/playback'
   import {
     getAudioSkimMeterLevel,
@@ -335,14 +335,11 @@
     let cancelled = false
     const unsubscribeFns: Array<() => void> = []
 
-    void Promise.all([importWaveformCache(), importMediaLibraryService()]).then(
-      ([waveformModule, mediaLibraryModule]) => {
+    void importWaveformCache().then(
+      ({ waveformCache }) => {
         if (cancelled) {
           return
         }
-
-        const { waveformCache } = waveformModule
-        const { mediaLibraryService } = mediaLibraryModule
 
         const initial = new Map<string, AudioMeterWaveform | null>()
         for (const mediaId of stableActiveMediaIds) {
@@ -368,18 +365,13 @@
             continue
           }
 
-          void mediaLibraryService
-            .getMediaBlobUrl(mediaId)
-            .then(async (blobUrl) => {
-              if (!blobUrl) {
-                return
-              }
+          const media = useMediaLibraryStore.getState().mediaById[mediaId]
+          if (media && !media.mimeType.startsWith('audio/') && media.audioCodec == null) continue
 
-              try {
-                await waveformCache.getWaveform(mediaId, blobUrl)
-              } finally {
-                URL.revokeObjectURL(blobUrl)
-              }
+          // The waveform worker needs the resolver's registered blob or remote metadata.
+          void resolveMediaUrl(mediaId)
+            .then(async (url) => {
+              if (url && !cancelled) await waveformCache.getWaveform(mediaId, url)
             })
             .catch(() => {
               // Best-effort meter loading only.
