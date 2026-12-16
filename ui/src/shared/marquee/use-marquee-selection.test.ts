@@ -105,6 +105,24 @@ describe('useMarqueeSelection deferred commits', () => {
     expect(onSelectionChange).toHaveBeenCalledWith(['clip-1', 'clip-2'])
   })
 
+  it('ignores a drag that starts on an overlay covering the selection area', () => {
+    const onSelectionChange = vi.fn()
+    const { container, getByTestId } = render(MarqueeHarness, {
+      onSelectionChange,
+      onGestureEnd: vi.fn(),
+    })
+    sizeContainer(getByTestId('marquee-container'))
+    const overlay = container.appendChild(document.createElement('div'))
+
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 5, clientY: 5 })
+    overlay.remove()
+    fireEvent.mouseMove(document, { clientX: 50, clientY: 50 })
+    flushAnimationFrames()
+    fireEvent.mouseUp(document, { clientX: 50, clientY: 50 })
+
+    expect(onSelectionChange).not.toHaveBeenCalled()
+  })
+
   it('keeps global selection frozen during a release-only canvas marquee', () => {
     const onSelectionChange = vi.fn<(ids: string[]) => void>()
     const onGestureEnd = vi.fn<(event: MouseEvent, wasActualDrag: boolean) => void>()

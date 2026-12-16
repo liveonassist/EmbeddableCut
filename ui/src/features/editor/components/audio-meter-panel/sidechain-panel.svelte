@@ -4,6 +4,8 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down'
   import VolumeX from '@lucide/svelte/icons/volume-x'
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw'
+  import { Portal } from 'bits-ui'
+  import { portalTarget } from '$lib/context'
   import { t } from '$lib/i18n.svelte'
   import { FloatingPanel } from '@/components/ui/floating-panel'
   import {
@@ -23,6 +25,8 @@
   const defaults = { thresholdDb: -30, reductionDb: 12, attackSec: 0.08, releaseSec: 0.25 }
   type Parameter = keyof typeof defaults
   const selectionId = $props.id()
+  const portal = portalTarget()
+  let sourcesOpen = $state(false)
   const sources = $derived(
     tracks.filter((track) => track.id !== target.id && isSidechainTrack(track)),
   )
@@ -168,7 +172,13 @@
       </div>
       <div class="flex items-center gap-3">
         <span class="w-[4.5rem] shrink-0 text-muted-foreground">{t('editor.ducking.source')}</span>
-        <DropdownMenu>
+        <DropdownMenu bind:open={sourcesOpen}>
+          {#if sourcesOpen}
+            <!-- Preview handles opt back into pointer events even while the menu locks the body. -->
+            <Portal to={portal}>
+              <div aria-hidden="true" class="pointer-events-auto fixed inset-0 z-40"></div>
+            </Portal>
+          {/if}
           <DropdownMenuTrigger
             disabled={!sources.length}
             aria-label={t('editor.ducking.source')}

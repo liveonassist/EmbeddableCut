@@ -424,8 +424,10 @@ export function useMarqueeSelection(options: () => UseMarqueeSelectionOptions) {
     // Only trigger on left click
     if (e.button !== 0) return
 
-    // Check if click is inside hit area bounds
+    // A floating panel can cover the hit area without belonging to it.
     const boundsEl = boundsRef.current
+    const path = e.composedPath()
+    if (!path.includes(boundsEl)) return
     const rect = boundsEl.getBoundingClientRect()
 
     if (
@@ -439,7 +441,7 @@ export function useMarqueeSelection(options: () => UseMarqueeSelectionOptions) {
 
     // Don't start marquee if clicking on an interactive element. Seen from the
     // document, a shadow-root editor's target is its host: read the real one.
-    const target = (e.composedPath()[0] ?? e.target) as HTMLElement
+    const target = path[0] as HTMLElement
     if (
       target.tagName === 'BUTTON' ||
       target.tagName === 'INPUT' ||
