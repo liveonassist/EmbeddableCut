@@ -120,6 +120,23 @@ describe('project settings', () => {
   })
 })
 
+it('saves tracks inserted between adjacent layers without changing their stacking order', async () => {
+  const e = await newEditor()
+  await e.createProject({ name: 'Layers' })
+  const ids = [-1, -0.5, -0.75].map((order) => {
+    const [result] = e.apply({ op: 'addTrack', kind: 'video', order })
+    return (result!.detail as { trackId: string }).trackId
+  })
+  const saved = e.toDocument()
+  const tracks = saved.project.timeline!.tracks
+  expect(tracks.slice(0, 3).map((track) => track.id)).toEqual([ids[0], ids[2], ids[1]])
+  expect(new Set(tracks.map((track) => track.order)).size).toBe(tracks.length)
+  await e.loadDocument(saved)
+  expect(e.toDocument().project.timeline!.tracks.map((track) => track.id)).toEqual(
+    tracks.map((track) => track.id),
+  )
+})
+
 it('saves a timeline zoomed out further than a document can say', async () => {
   const e = await newEditor()
   await e.createProject({ name: 'Long' })

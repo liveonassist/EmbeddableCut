@@ -803,6 +803,16 @@ function captureTimelinePersistenceSnapshot(): TimelinePersistenceSnapshot {
   }
 }
 
+/** Insertions use the midpoint between lanes. Documents need integers, not rounded ties. */
+function tracksForProject(tracks: TimelineTrack[]): ProjectTimeline['tracks'] {
+  if (tracks.some((track) => !Number.isInteger(track.order))) {
+    const sorted = [...tracks].sort((a, b) => a.order - b.order)
+    const first = Math.floor(sorted[0]!.order)
+    tracks = sorted.map((track, index) => ({ ...track, order: first + index }))
+  }
+  return tracks as ProjectTimeline['tracks']
+}
+
 /**
  * Serialize the current timeline domain stores into a {@link ProjectTimeline}.
  *
@@ -817,7 +827,7 @@ function buildTimelineFromPersistenceSnapshot(
 ): ProjectTimeline {
   const rootTimeline = snapshot.rootTimeline
   const timeline: ProjectTimeline = {
-    tracks: rootTimeline.tracks as ProjectTimeline['tracks'],
+    tracks: tracksForProject(rootTimeline.tracks),
     items: rootTimeline.items as ProjectTimeline['items'],
     ...(snapshot.busAudioEq && { busAudioEq: snapshot.busAudioEq }),
     masterBusDb: snapshot.masterBusDb,
@@ -879,7 +889,7 @@ function buildTimelineFromPersistenceSnapshot(
           name: c.name,
           editorKind: c.editorKind ?? 'sequence',
           items: c.items as ProjectTimeline['items'],
-          tracks: c.tracks as ProjectTimeline['tracks'],
+          tracks: tracksForProject(c.tracks),
           ...(c.trackSources && { trackSources: c.trackSources }),
           ...(c.transitions?.length && {
             transitions: c.transitions.map(
