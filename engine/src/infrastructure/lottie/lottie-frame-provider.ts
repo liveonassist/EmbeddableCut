@@ -171,6 +171,8 @@ export class LottieRenderer {
   private _ready: Promise<void>
   private _loaded = false
   private _destroyed = false
+  /** Settles `ready` early: a renderer destroyed while it loads never fires `load`. */
+  private settleLoad: (() => void) | null = null
 
   constructor(config: LottieRendererConfig) {
     this._canvas = config.canvas
@@ -202,6 +204,7 @@ export class LottieRenderer {
     this.dotLottie = dotLottie
 
     return new Promise<void>((resolve) => {
+      this.settleLoad = resolve
       const onLoad = () => {
         this._loaded = true
         // Apply the theme + slot overrides to the loaded animation before the
@@ -289,6 +292,7 @@ export class LottieRenderer {
   destroy(): void {
     if (this._destroyed) return
     this._destroyed = true
+    this.settleLoad?.()
     try {
       this.dotLottie?.destroy()
     } catch {
@@ -323,8 +327,10 @@ export async function renderLottieThumbnail(
 }
 
 /**
- * Export-side manager: owns one OffscreenCanvas-backed {@link LottieRenderer}
- * per source, preloaded before the frame loop. Keyed by the item's `src`.
+ * Owns one OffscreenCanvas-backed {@link LottieRenderer} per key, preloaded
+ * before an export's frame loop and rebuilt as a preview's overrides change.
+ * The composition renderer keys them by item id: items of one source each
+ * have their own overrides and size.
  */
 export class LottieExportProvider {
   private readonly renderers = new Map<string, LottieRenderer>()
@@ -332,6 +338,8 @@ export class LottieExportProvider {
   private readonly signatures = new Map<string, string>()
   /** In-flight rebuilds, keyed by item key, so concurrent renders dedupe. */
   private readonly rebuilds = new Map<string, { signature: string; promise: Promise<void> }>()
+  /** Bumped when a key is released, so a rebuild it started installs nothing. */
+  private readonly generations = new Map<string, number>()
 
   /**
    * Warm a renderer for a source at a target size. Safe to call repeatedly.
@@ -385,12 +393,17 @@ export class LottieExportProvider {
     const inFlight = this.rebuilds.get(key)
     if (inFlight && inFlight.signature === signature) return inFlight.promise
 
+    const generation = this.generations.get(key) ?? 0
     const promise = (async () => {
       const canvas = new OffscreenCanvas(Math.max(1, width), Math.max(1, height))
       const renderer = new LottieRenderer(
         data ? { canvas, data, themeData, slots } : { canvas, src, themeData, slots },
       )
       await renderer.ready
+      if ((this.generations.get(key) ?? 0) !== generation) {
+        renderer.destroy()
+        return
+      }
       const previous = this.renderers.get(key)
       this.renderers.set(key, renderer)
       this.signatures.set(key, signature)
@@ -416,10 +429,21 @@ export class LottieExportProvider {
     return this.renderers.get(key)
   }
 
+  /** Every key with a renderer or one being built. */
+  keys(): IterableIterator<string> {
+    return new Set([...this.renderers.keys(), ...this.rebuilds.keys()]).values()
+  }
+
+  /** Drops the key's renderer, and any it's rebuilding, so its next preload builds it again. */
+  release(key: string): void {
+    this.generations.set(key, (this.generations.get(key) ?? 0) + 1)
+    this.renderers.get(key)?.destroy()
+    this.renderers.delete(key)
+    this.signatures.delete(key)
+    this.rebuilds.delete(key)
+  }
+
   destroy(): void {
-    for (const r of this.renderers.values()) r.destroy()
-    this.renderers.clear()
-    this.signatures.clear()
-    this.rebuilds.clear()
+    for (const key of [...this.keys()]) this.release(key)
   }
 }

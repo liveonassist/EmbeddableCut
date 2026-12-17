@@ -152,6 +152,31 @@ function serializeCaptures<T>(
   }
 }
 
+/**
+ * Brings a preview renderer to the timeline and size the preview shows now:
+ * `inputKey` names the timeline's structure, which the renderer last took
+ * under `inputKeyRef`. False when only a new renderer can take the timeline.
+ */
+export function syncPreviewRenderer(
+  renderer: PreviewCompositionRenderer,
+  inputKeyRef: { current: string | null },
+  target: {
+    inputKey: string
+    input: CompositionInputProps
+    renderText: boolean
+    useProxy: boolean
+    size: CanvasSize
+  },
+): boolean {
+  if (inputKeyRef.current !== target.inputKey) {
+    const options = { renderText: target.renderText, useProxyMedia: target.useProxy }
+    if (!renderer.updateInput(target.input, options)) return false
+    inputKeyRef.current = target.inputKey
+  }
+  renderer.resize(target.size.width, target.size.height)
+  return true
+}
+
 interface UsePreviewRendererControllerParams {
   fps: number
   isResolving: boolean
@@ -166,7 +191,10 @@ interface UsePreviewRendererControllerParams {
   fastScrubInputProps: CompositionInputProps
   fastScrubScaledTracks: CompositionInputProps['tracks']
   fastScrubScaledKeyframes: CompositionInputProps['keyframes']
-  fastScrubRendererStructureKey: string
+  /** What the renderers are built for: a change builds new ones. */
+  fastScrubRendererRebuildKey: string
+  /** The timeline's structure: a change reaches the renderers as a new input. */
+  fastScrubRendererInputKey: string
   isGizmoInteractingRef: { current: boolean }
   bypassPreviewSeekRef: { current: boolean }
   showFastScrubOverlayRef: { current: boolean }
@@ -178,13 +206,13 @@ interface UsePreviewRendererControllerParams {
   scrubPreloadPromiseRef: { current: Promise<void> | null }
   scrubOffscreenCanvasRef: { current: OffscreenCanvas | null }
   scrubOffscreenCtxRef: { current: OffscreenCanvasRenderingContext2D | null }
-  scrubRendererStructureKeyRef: { current: string | null }
+  scrubRendererInputKeyRef: { current: string | null }
   scrubRenderInFlightRef: { current: boolean }
   scrubRenderGenerationRef: { current: number }
   scrubRequestedFrameRef: { current: number | null }
   bgTransitionRendererRef: { current: PreviewCompositionRenderer | null }
   bgTransitionInitPromiseRef: { current: Promise<PreviewCompositionRenderer | null> | null }
-  bgTransitionRendererStructureKeyRef: { current: string | null }
+  bgTransitionRendererInputKeyRef: { current: string | null }
   bgTransitionRenderInFlightRef: { current: boolean }
   scrubPrewarmQueueRef: { current: number[] }
   scrubPrewarmQueuedSetRef: { current: Set<number> }
@@ -223,6 +251,8 @@ interface UsePreviewRendererControllerParams {
   getLiveItemSnapshot: (itemId: string) => TimelineItem | undefined
   getLiveKeyframes: (itemId: string) => ItemKeyframes | undefined
   clearTransitionPlaybackSession: () => void
+  /** Whether playback is inside the transition the session prepared frames for. */
+  isPlayingInsideTransitionSession: () => boolean
   resetResolveRetryState: () => void
   setCaptureFrame: (fn: ((options?: CaptureOptions) => Promise<string | null>) | null) => void
   setCaptureFrameImageData: (
@@ -249,7 +279,8 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     fastScrubInputProps,
     fastScrubScaledTracks,
     fastScrubScaledKeyframes,
-    fastScrubRendererStructureKey,
+    fastScrubRendererRebuildKey,
+    fastScrubRendererInputKey,
     isGizmoInteractingRef,
     bypassPreviewSeekRef,
     showFastScrubOverlayRef,
@@ -261,13 +292,13 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     scrubPreloadPromiseRef,
     scrubOffscreenCanvasRef,
     scrubOffscreenCtxRef,
-    scrubRendererStructureKeyRef,
+    scrubRendererInputKeyRef,
     scrubRenderInFlightRef,
     scrubRenderGenerationRef,
     scrubRequestedFrameRef,
     bgTransitionRendererRef,
     bgTransitionInitPromiseRef,
-    bgTransitionRendererStructureKeyRef,
+    bgTransitionRendererInputKeyRef,
     bgTransitionRenderInFlightRef,
     scrubPrewarmQueueRef,
     scrubPrewarmQueuedSetRef,
@@ -300,6 +331,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     getLiveItemSnapshot,
     getLiveKeyframes,
     clearTransitionPlaybackSession,
+    isPlayingInsideTransitionSession,
     resetResolveRetryState,
     setCaptureFrame,
     setCaptureFrameImageData,
@@ -341,15 +373,22 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
   const liveScopeCaptureCtxRef: { current: OffscreenCanvasRenderingContext2D | null } = {
     current: null,
   }
-  const liveScopeCaptureStructureKeyRef: { current: string | null } = { current: null }
+  const liveScopeCaptureInputKeyRef: { current: string | null } = { current: null }
   /**
    * Renders a frame from an effect. Deferred to a microtask, after the render pump's effect has
    * re-assigned resumeScrubLoopRef: an edit re-runs that too, and its teardown, which runs first,
-   * leaves a no-op there that would silently drop the render.
+   * leaves a no-op there that would silently drop the render. The effects one edit runs ask once
+   * between them, for the last frame asked: a second request reaching the pump after it took the
+   * first renders the frame again.
    */
+  let resumeTargetFrame: number | null = null
   const resumeScrubLoopAfterEffects = (targetFrame: number) => {
+    const queued = resumeTargetFrame !== null
+    resumeTargetFrame = targetFrame
+    if (queued) return
     queueMicrotask(() => {
-      scrubRequestedFrameRef.current = targetFrame
+      scrubRequestedFrameRef.current = resumeTargetFrame
+      resumeTargetFrame = null
       void resumeScrubLoopRef.current()
     })
   }
@@ -397,29 +436,29 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     const renderedFrame = scrubOffscreenRenderedFrameRef.current
     const offscreen = scrubOffscreenCanvasRef.current
     if (renderedFrame === null || !offscreen) return
+    // A pause leaves the frame after the one on screen there, ready for resume.
+    if (renderedFrame !== usePreviewBridgeStore.getState().displayedFrame) {
+      resumeCurrentFrameIfRendered()
+      return
+    }
     drawSourceToPreviewDisplayCanvas(ctx, canvas, offscreen)
     setDisplayedFrame(renderedFrame)
   })
 
-  const disposeFastScrubRenderer = () => {
-    // Any renderer disposal invalidates async pump work that may still be
-    // awaiting the previous renderer. The replacement pump must never tag or
-    // present pixels through that stale generation's shared refs.
+  /**
+   * Drops everything rendered from the renderers' last input or size, which
+   * they no longer show: renders still in flight, the offscreen frame, the
+   * prepared transition frames and the frames queued to warm.
+   */
+  const discardRenderedFrames = () => {
+    // Async pump work that may still be awaiting a render from before must
+    // never tag or present its pixels through the shared refs.
     scrubRenderGenerationRef.current += 1
-    scrubInitGenerationRef.current += 1
-    bgTransitionInitGenerationRef.current += 1
-    liveScopeCaptureInitGenerationRef.current += 1
-    resetPlaybackStartReadiness()
-    scrubInitPromiseRef.current = null
-    scrubPreloadPromiseRef.current = null
     scrubRequestedFrameRef.current = null
     scrubPrewarmQueueRef.current = []
     scrubPrewarmQueuedSetRef.current.clear()
     scrubPrewarmedFramesRef.current = []
     scrubPrewarmedFrameSetRef.current.clear()
-    scrubPrewarmedSourcesRef.current.clear()
-    scrubPrewarmedSourceOrderRef.current = []
-    scrubPrewarmedSourceTouchFrameRef.current.clear()
     scrubOffscreenRenderedFrameRef.current = null
     playbackTransitionPreparePromiseRef.current = null
     playbackTransitionPreparingFrameRef.current = null
@@ -429,7 +468,23 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       transitionPrepareTimeoutRef.current = null
     }
     clearTransitionPlaybackSession()
+    // Its prepared frames went with the session: prepare them again.
+    lastPausedPrearmTargetRef.current = null
+    // A caller from now on mustn't join a capture of the old frame.
     captureCanvasSourceInFlightRef.current = null
+  }
+
+  const disposeFastScrubRenderer = () => {
+    discardRenderedFrames()
+    scrubInitGenerationRef.current += 1
+    bgTransitionInitGenerationRef.current += 1
+    liveScopeCaptureInitGenerationRef.current += 1
+    resetPlaybackStartReadiness()
+    scrubInitPromiseRef.current = null
+    scrubPreloadPromiseRef.current = null
+    scrubPrewarmedSourcesRef.current.clear()
+    scrubPrewarmedSourceOrderRef.current = []
+    scrubPrewarmedSourceTouchFrameRef.current.clear()
     previewPerfRef.current.fastScrubPrewarmedSources = 0
     bypassPreviewSeekRef.current = false
 
@@ -442,7 +497,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       scrubRendererRef.current = null
       setActivePreviewScrubbingCache(null)
     }
-    scrubRendererStructureKeyRef.current = null
+    scrubRendererInputKeyRef.current = null
 
     scrubOffscreenCanvasRef.current = null
     scrubOffscreenCtxRef.current = null
@@ -455,7 +510,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       }
       bgTransitionRendererRef.current = null
     }
-    bgTransitionRendererStructureKeyRef.current = null
+    bgTransitionRendererInputKeyRef.current = null
     bgTransitionInitPromiseRef.current = null
     bgTransitionRenderInFlightRef.current = false
 
@@ -470,7 +525,38 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     liveScopeCaptureInitPromiseRef.current = null
     liveScopeCaptureCanvasRef.current = null
     liveScopeCaptureCtxRef.current = null
-    liveScopeCaptureStructureKeyRef.current = null
+    liveScopeCaptureInputKeyRef.current = null
+  }
+
+  const syncRenderer = (
+    renderer: PreviewCompositionRenderer,
+    inputKeyRef: { current: string | null },
+    renderText: boolean,
+  ) =>
+    untrack(() =>
+      syncPreviewRenderer(renderer, inputKeyRef, {
+        inputKey: fastScrubRendererInputKey,
+        input: fastScrubInputProps,
+        renderText,
+        useProxy,
+        size: renderSize,
+      }),
+    )
+
+  /**
+   * Brings every renderer to the timeline and size the preview shows now.
+   * False when one can't take the timeline and they have to be built again.
+   */
+  const syncRenderers = () => {
+    const renderText = !domTextScrubOverlayEnabled
+    const scrubRenderer = scrubRendererRef.current
+    const bgRenderer = bgTransitionRendererRef.current
+    const liveScopeRenderer = liveScopeCaptureRendererRef.current
+    return (
+      (!scrubRenderer || syncRenderer(scrubRenderer, scrubRendererInputKeyRef, renderText)) &&
+      (!bgRenderer || syncRenderer(bgRenderer, bgTransitionRendererInputKeyRef, renderText)) &&
+      (!liveScopeRenderer || syncRenderer(liveScopeRenderer, liveScopeCaptureInputKeyRef, true))
+    )
   }
 
   const ensureLiveScopeCaptureRenderer = async () => {
@@ -479,7 +565,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     if (isResolving) return null
     if (
       liveScopeCaptureRendererRef.current &&
-      liveScopeCaptureStructureKeyRef.current !== fastScrubRendererStructureKey
+      !syncRenderer(liveScopeCaptureRendererRef.current, liveScopeCaptureInputKeyRef, true)
     ) {
       liveScopeCaptureInitGenerationRef.current += 1
       try {
@@ -490,7 +576,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       liveScopeCaptureRendererRef.current = null
       liveScopeCaptureCanvasRef.current = null
       liveScopeCaptureCtxRef.current = null
-      liveScopeCaptureStructureKeyRef.current = null
+      liveScopeCaptureInputKeyRef.current = null
     }
     if (liveScopeCaptureRendererRef.current) return liveScopeCaptureRendererRef.current
     if (liveScopeCaptureInitPromiseRef.current) return liveScopeCaptureInitPromiseRef.current
@@ -504,6 +590,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         if (!offscreenCtx) return null
         const { createCompositionRenderer } = await importCompositionRenderer()
         if (liveScopeCaptureInitGenerationRef.current !== initGeneration) return null
+        const inputKey = fastScrubRendererInputKey
         const renderer = await createCompositionRenderer(
           fastScrubInputProps,
           offscreen,
@@ -523,10 +610,16 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
           renderer.dispose()
           return null
         }
+        liveScopeCaptureInputKeyRef.current = inputKey
+        // The timeline may have changed while it was built.
+        if (!syncRenderer(renderer, liveScopeCaptureInputKeyRef, true)) {
+          renderer.dispose()
+          liveScopeCaptureInputKeyRef.current = null
+          return null
+        }
         liveScopeCaptureCanvasRef.current = offscreen
         liveScopeCaptureCtxRef.current = offscreenCtx
         liveScopeCaptureRendererRef.current = renderer
-        liveScopeCaptureStructureKeyRef.current = fastScrubRendererStructureKey
         if ('warmGpuPipeline' in renderer) {
           void renderer.warmGpuPipeline()
         }
@@ -537,7 +630,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
           liveScopeCaptureRendererRef.current = null
           liveScopeCaptureCanvasRef.current = null
           liveScopeCaptureCtxRef.current = null
-          liveScopeCaptureStructureKeyRef.current = null
+          liveScopeCaptureInputKeyRef.current = null
         }
         return null
       } finally {
@@ -556,7 +649,11 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       return null
     if (
       bgTransitionRendererRef.current &&
-      bgTransitionRendererStructureKeyRef.current !== fastScrubRendererStructureKey
+      !syncRenderer(
+        bgTransitionRendererRef.current,
+        bgTransitionRendererInputKeyRef,
+        !domTextScrubOverlayEnabled,
+      )
     ) {
       disposeFastScrubRenderer()
     }
@@ -572,6 +669,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         if (!ctx) return null
         const { createCompositionRenderer } = await importCompositionRenderer()
         if (bgTransitionInitGenerationRef.current !== initGeneration) return null
+        const inputKey = fastScrubRendererInputKey
         const renderer = await createCompositionRenderer(fastScrubInputProps, canvas, ctx, {
           mode: 'preview',
           useProxyMedia: useProxy,
@@ -587,11 +685,17 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
           renderer.dispose()
           return null
         }
+        bgTransitionRendererInputKeyRef.current = inputKey
+        // The timeline may have changed while it was built.
+        if (!syncRenderer(renderer, bgTransitionRendererInputKeyRef, !domTextScrubOverlayEnabled)) {
+          renderer.dispose()
+          bgTransitionRendererInputKeyRef.current = null
+          return null
+        }
         if ('warmGpuPipeline' in renderer) {
           void renderer.warmGpuPipeline()
         }
         bgTransitionRendererRef.current = renderer
-        bgTransitionRendererStructureKeyRef.current = fastScrubRendererStructureKey
         return renderer
       } catch {
         return null
@@ -614,7 +718,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     if (isResolving) return null
     if (
       scrubRendererRef.current &&
-      scrubRendererStructureKeyRef.current !== fastScrubRendererStructureKey
+      !syncRenderer(scrubRendererRef.current, scrubRendererInputKeyRef, !domTextScrubOverlayEnabled)
     ) {
       disposeFastScrubRenderer()
     }
@@ -643,6 +747,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         const { createCompositionRenderer } = await importCompositionRenderer()
         // The editor may have closed while the chunk loaded. Its derived inputs are inert then.
         if (scrubInitGenerationRef.current !== initGeneration) return null
+        const inputKey = fastScrubRendererInputKey
         const renderer = await createCompositionRenderer(
           fastScrubInputProps,
           offscreen,
@@ -663,11 +768,17 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
           renderer.dispose()
           return null
         }
+        scrubRendererInputKeyRef.current = inputKey
+        // The timeline may have changed while it was built.
+        if (!syncRenderer(renderer, scrubRendererInputKeyRef, !domTextScrubOverlayEnabled)) {
+          renderer.dispose()
+          scrubRendererInputKeyRef.current = null
+          return null
+        }
         scrubOffscreenCanvasRef.current = offscreen
         scrubOffscreenCtxRef.current = offscreenCtx
         scrubOffscreenRenderedFrameRef.current = null
         scrubRendererRef.current = renderer
-        scrubRendererStructureKeyRef.current = fastScrubRendererStructureKey
         markPlaybackStartReadiness({ rendererReadyMs: performance.now() })
         setActivePreviewScrubbingCache(
           'getScrubbingCache' in renderer ? renderer.getScrubbingCache() : null,
@@ -855,13 +966,33 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     setPredecodedFrameMaxDimension(Math.max(renderSize.width, renderSize.height))
   })
 
+  const resumeCurrentFrameIfRendered = () => {
+    const playbackState = usePlaybackStore.getState()
+    const targetFrame = playbackState.previewFrame ?? playbackState.currentFrame
+    if (
+      forceFastScrubOverlayRef.current ||
+      playbackState.previewFrame !== null ||
+      showFastScrubOverlayRef.current ||
+      showPlaybackTransitionOverlayRef.current
+    ) {
+      resumeScrubLoopAfterEffects(targetFrame)
+    }
+  }
+
+  let lastRebuildKey: string | null = null
+  let lastRoutingResetKey = false
   $effect(() => {
-    void [
-      fastScrubRendererStructureKey,
-      overlayRoutingResetKey,
-      renderSize.height,
-      renderSize.width,
-    ]
+    void [fastScrubRendererRebuildKey, overlayRoutingResetKey]
+
+    const routingSwitchedOn =
+      fastScrubRendererRebuildKey === lastRebuildKey &&
+      overlayRoutingResetKey &&
+      !lastRoutingResetKey
+    lastRebuildKey = fastScrubRendererRebuildKey
+    lastRoutingResetKey = overlayRoutingResetKey
+    // Playing into a transition switches the overlay on. The renderer that
+    // prepared the transition's frames is the one to render past them.
+    if (routingSwitchedOn && isPlayingInsideTransitionSession()) return
 
     const hadRenderer =
       scrubRendererRef.current !== null || bgTransitionRendererRef.current !== null
@@ -873,17 +1004,31 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     if (!hadRenderer) {
       return
     }
+    resumeCurrentFrameIfRendered()
+  })
 
-    const playbackState = usePlaybackStore.getState()
-    const targetFrame = playbackState.previewFrame ?? playbackState.currentFrame
-    if (
-      forceFastScrubOverlayRef.current ||
-      playbackState.previewFrame !== null ||
-      showFastScrubOverlayRef.current ||
-      showPlaybackTransitionOverlayRef.current
-    ) {
-      resumeScrubLoopAfterEffects(targetFrame)
-    }
+  // A structural edit or a resize keeps the renderers, with their decoders,
+  // GPU pipelines and caches, and renders the current frame again from the
+  // new input once. A renderer that can't take the input is built again.
+  $effect(() => {
+    void [fastScrubRendererInputKey, renderSize.width, renderSize.height]
+
+    untrack(() => {
+      if (
+        scrubRendererRef.current === null &&
+        bgTransitionRendererRef.current === null &&
+        liveScopeCaptureRendererRef.current === null
+      ) {
+        return
+      }
+      invalidateCommittedPreviewSnapshot()
+      if (syncRenderers()) {
+        discardRenderedFrames()
+      } else {
+        disposeFastScrubRenderer()
+      }
+      resumeCurrentFrameIfRendered()
+    })
   })
 
   $effect(() => {
@@ -911,9 +1056,9 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     const scrubRenderer = scrubRendererRef.current
     const bgRenderer = bgTransitionRendererRef.current
     const scrubRendererMatchesStructure =
-      scrubRendererStructureKeyRef.current === fastScrubRendererStructureKey
+      scrubRendererInputKeyRef.current === fastScrubRendererInputKey
     const bgRendererMatchesStructure =
-      bgTransitionRendererStructureKeyRef.current === fastScrubRendererStructureKey
+      bgTransitionRendererInputKeyRef.current === fastScrubRendererInputKey
 
     if (!scrubRendererMatchesStructure && !bgRendererMatchesStructure) {
       return
@@ -999,7 +1144,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
 
     const scrubRenderer = scrubRendererRef.current
     const scrubRendererMatchesStructure =
-      scrubRendererStructureKeyRef.current === fastScrubRendererStructureKey
+      scrubRendererInputKeyRef.current === fastScrubRendererInputKey
     if (!scrubRenderer || !scrubRendererMatchesStructure) {
       return
     }
@@ -1024,7 +1169,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
   })
 
   $effect(() => {
-    void [fastScrubRendererStructureKey, forceFastScrubOverlay]
+    void [fastScrubRendererInputKey, forceFastScrubOverlay]
 
     const computeChangedCompositionIds = (
       nextById: Record<string, SubComposition>,
@@ -1044,9 +1189,9 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       const scrubRenderer = scrubRendererRef.current
       const bgRenderer = bgTransitionRendererRef.current
       const scrubRendererMatchesStructure =
-        scrubRendererStructureKeyRef.current === fastScrubRendererStructureKey
+        scrubRendererInputKeyRef.current === fastScrubRendererInputKey
       const bgRendererMatchesStructure =
-        bgTransitionRendererStructureKeyRef.current === fastScrubRendererStructureKey
+        bgTransitionRendererInputKeyRef.current === fastScrubRendererInputKey
 
       const playbackState = usePlaybackStore.getState()
       const targetFrame = playbackState.previewFrame ?? playbackState.currentFrame
@@ -1124,11 +1269,11 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     })
 
     // On composition navigation (enter/exit/navigate), the tracks topology
-    // swaps wholesale. The dispose useEffect recreates the renderer on the
-    // structure-key change, but its render pump can race with Zustand's
-    // batched items/tracks updates. Queue an explicit invalidation in a
-    // microtask so the pump sees the fully restored timeline before it
-    // re-renders the current frame.
+    // swaps wholesale. The renderers take it as a new input when the input key
+    // changes, but the render pump can race with Zustand's batched
+    // items/tracks updates. Queue an explicit invalidation in a microtask so
+    // the pump sees the fully restored timeline before it re-renders the
+    // current frame.
     const unsubNav = useCompositionNavigationStore.subscribe((state, prev) => {
       if (
         state.activeCompositionId === prev.activeCompositionId &&
@@ -1143,16 +1288,10 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         const playbackState = usePlaybackStore.getState()
         const targetFrame = playbackState.previewFrame ?? playbackState.currentFrame
 
-        if (
-          scrubRenderer &&
-          scrubRendererStructureKeyRef.current === fastScrubRendererStructureKey
-        ) {
+        if (scrubRenderer && scrubRendererInputKeyRef.current === fastScrubRendererInputKey) {
           scrubRenderer.invalidateFrameCache({ frames: [targetFrame] })
         }
-        if (
-          bgRenderer &&
-          bgTransitionRendererStructureKeyRef.current === fastScrubRendererStructureKey
-        ) {
+        if (bgRenderer && bgTransitionRendererInputKeyRef.current === fastScrubRendererInputKey) {
           bgRenderer.invalidateFrameCache({ frames: [targetFrame] })
         }
         if (scrubOffscreenRenderedFrameRef.current === targetFrame) {

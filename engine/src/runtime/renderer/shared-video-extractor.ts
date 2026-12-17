@@ -81,6 +81,10 @@ interface SourceState {
   itemTimestamps: Map<string, number>
   /** Closes it once no item has used it for the grace period. */
   pruneTimer: ReturnType<typeof setTimeout> | null
+  /** Opens it again after its open failed (`retryFailedOpen`). */
+  openRetryTimer: ReturnType<typeof setTimeout> | null
+  /** How long the next retry waits; 0 before any. */
+  openRetryDelayMs: number
   laneAssignments: number[]
   sourceInitPromise: Promise<boolean> | null
   sourceInitAttempted: boolean
@@ -111,6 +115,9 @@ const IDLE_LANE_CLOSE_MS = 10_000
  * instead of opening the file again and decoding from the keyframe.
  */
 const PREVIEW_RELEASE_GRACE_MS = 2000
+/** The preview's first retry of a failed open; each one after waits twice as long, up to the cap. */
+const PREVIEW_OPEN_RETRY_MS = 1000
+const MAX_OPEN_RETRY_MS = 60_000
 
 export interface SharedVideoExtractorPoolStats {
   registeredBindings: number
@@ -126,6 +133,8 @@ export interface SharedVideoExtractorPoolStats {
 interface SharedVideoExtractorPoolOptions {
   /** How long a source no item uses stays open; it closes at once by default. */
   idleSourceGraceMs?: number
+  /** How long after a failed open to try again, doubling each time; never by default. */
+  openRetryMs?: number
   maxLanesPerSource?: number
   maxActiveSources?: number
   logFrameFailuresAsDebug?: boolean
@@ -180,6 +189,7 @@ export function acquireSharedPreviewVideoExtractorPool(): SharedPreviewVideoExtr
       maxActiveSources: PREVIEW_MAX_ACTIVE_SOURCES,
       logFrameFailuresAsDebug: true,
       idleSourceGraceMs: PREVIEW_RELEASE_GRACE_MS,
+      openRetryMs: PREVIEW_OPEN_RETRY_MS,
       frameMaxDimension: getPredecodedFrameMaxDimension,
       onStatsChange: SHOULD_PUBLISH_PREVIEW_EXTRACTOR_STATS
         ? publishSharedPreviewPoolStats
@@ -322,6 +332,7 @@ export class SharedVideoExtractorPool {
   private readonly maxLanesPerSource: number
   private readonly maxActiveSources: number
   private readonly idleSourceGraceMs: number
+  private readonly openRetryMs: number
   private readonly logFrameFailuresAsDebug: boolean
   private readonly purpose: NetworkPurpose
   private readonly frameMaxDimension?: (src: string) => number | null
@@ -339,11 +350,13 @@ export class SharedVideoExtractorPool {
   /** Whether a source was read since the frame began. */
   private frameRead = false
   private frameRenderers = 1
+  private readonly recoveryListeners = new Set<(src: string) => void>()
 
   constructor(options: SharedVideoExtractorPoolOptions = {}) {
     this.maxLanesPerSource = Math.max(1, options?.maxLanesPerSource ?? DEFAULT_MAX_LANES_PER_SOURCE)
     this.maxActiveSources = Math.max(1, options.maxActiveSources ?? DEFAULT_MAX_ACTIVE_SOURCES)
     this.idleSourceGraceMs = options.idleSourceGraceMs ?? 0
+    this.openRetryMs = options.openRetryMs ?? 0
     this.logFrameFailuresAsDebug = options?.logFrameFailuresAsDebug === true
     this.purpose = options.purpose ?? 'preview'
     this.frameMaxDimension = options.frameMaxDimension
@@ -412,11 +425,14 @@ export class SharedVideoExtractorPool {
       state.sourceInitAttempted = true
       state.sourceReady = ready
       if (ready) {
+        state.openRetryDelayMs = 0
         this.evictExcessActiveSources(src)
         this.peakInitializedSources = Math.max(
           this.peakInitializedSources,
           [...this.sourceStates.values()].filter((candidate) => candidate.sourceReady).length,
         )
+      } else {
+        this.retryFailedOpen(state)
       }
       this.notifyStatsChanged()
       return ready
@@ -425,6 +441,17 @@ export class SharedVideoExtractorPool {
     })
 
     return state.sourceInitPromise
+  }
+
+  /**
+   * Calls `listener` with each source a retry opened after its open failed:
+   * no item's init asked for it, so their renderers learn of it here.
+   */
+  onSourceRecovered(listener: (src: string) => void): () => void {
+    this.recoveryListeners.add(listener)
+    return () => {
+      this.recoveryListeners.delete(listener)
+    }
   }
 
   releaseItem(itemId: string, src?: string): void {
@@ -613,6 +640,7 @@ export class SharedVideoExtractorPool {
       if (state.pruneTimer) clearTimeout(state.pruneTimer)
       this.disposeSourceLanes(state)
     }
+    this.recoveryListeners.clear()
     this.sourceStates.clear()
     this.itemSources.clear()
     this.itemWrappers.clear()
@@ -637,6 +665,8 @@ export class SharedVideoExtractorPool {
         itemLaneById: new Map<string, number>(),
         itemTimestamps: new Map<string, number>(),
         pruneTimer: null,
+        openRetryTimer: null,
+        openRetryDelayMs: 0,
         laneAssignments: [],
         sourceInitPromise: null,
         sourceInitAttempted: false,
@@ -922,7 +952,32 @@ export class SharedVideoExtractorPool {
     return state.lastFrame > 0 && state.lastFrame > this.currentFrame - 2 * this.frameRenderers
   }
 
+  /**
+   * Opens a source again a while after its open failed, as a failure may pass:
+   * a network read, a file not yet readable. Until then its inits answer false
+   * at once, and each failure doubles the wait, so a source that never opens
+   * costs an attempt now and then. It stops once no item uses the source.
+   */
+  private retryFailedOpen(state: SourceState): void {
+    if (this.openRetryMs <= 0 || state.openRetryTimer) return
+    const delay = state.openRetryDelayMs || this.openRetryMs
+    state.openRetryDelayMs = Math.min(delay * 2, MAX_OPEN_RETRY_MS)
+    state.openRetryTimer = setTimeout(() => {
+      state.openRetryTimer = null
+      if (this.sourceStates.get(state.src) !== state || !this.hasWrapperForSource(state.src)) return
+      this.disposeSourceLanes(state)
+      void this.initSource(state.src).then((ready) => {
+        if (!ready) return
+        for (const listener of this.recoveryListeners) listener(state.src)
+      })
+    }, delay)
+  }
+
   private disposeSourceLanes(state: SourceState): void {
+    if (state.openRetryTimer) {
+      clearTimeout(state.openRetryTimer)
+      state.openRetryTimer = null
+    }
     for (const lane of state.lanes) {
       if (lane.idleTimer !== null) clearTimeout(lane.idleTimer)
       lane.extractor.dispose()

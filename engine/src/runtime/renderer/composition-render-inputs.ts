@@ -17,7 +17,12 @@ import type {
   TimelineTrack,
   VideoItem,
 } from '@/types/timeline'
+import type { Transition } from '@/types/transition'
 import { resolveReverseConformedVideoItem } from '@/shared/utils/reverse-conform-item'
+import { resolveCompositionRenderPlan } from '@/runtime/renderer/deps/composition-runtime-contract'
+import type { AdjustmentLayerWithTrackOrder } from './canvas-effects'
+import { buildMaskFrameIndex, type MaskCanvasSettings } from './canvas-masks'
+import { buildKeyframesMap } from './canvas-keyframes'
 import { isAnimatedImage, isGifFormat } from './render-engine-predicates'
 
 type ItemRenderMode = 'export' | 'preview'
@@ -145,3 +150,50 @@ export function buildTransitionTrackOrderById(
   }
   return transitionTrackOrderById
 }
+
+/**
+ * Everything a renderer takes from its input: `tracks`, already render-ready
+ * (`resolveCompositionRenderTracks`), and what's indexed from them. It's built
+ * whole for each input the renderer takes (`updateInput`), so nothing here can
+ * outlive the input it came from. `frameMedia` narrows the media a frame grab
+ * opens to the items its frame shows.
+ */
+export function indexCompositionRenderInput(
+  composition: CompositionInputProps,
+  tracks: TimelineTrack[],
+  frameMedia: ReadonlySet<string> | null,
+  maskSettings: MaskCanvasSettings,
+) {
+  const transitions: Transition[] = composition.transitions ?? []
+  const renderPlan = resolveCompositionRenderPlan({ tracks, transitions })
+  const { trackRenderState } = renderPlan
+  const mediaTracks = frameMedia
+    ? tracks.map((track) => ({
+        ...track,
+        items: track.items.filter((item) => frameMedia.has(item.id)),
+      }))
+    : tracks
+  return {
+    tracks,
+    transitions,
+    backgroundColor: composition.backgroundColor ?? '#000000',
+    keyframesMap: buildKeyframesMap(composition.keyframes ?? []),
+    renderPlan,
+    visibleTrackIds: trackRenderState.visibleTrackIds,
+    sortedTracks: trackRenderState.visibleTracksByOrderDesc,
+    tracksTopToBottom: trackRenderState.visibleTracksByOrderAsc,
+    expressionItemsById: new Map(
+      tracks.flatMap((track) => track.items.map((item) => [item.id, item] as const)),
+    ),
+    topLevelVideoItems: collectTopLevelVideoItems(mediaTracks),
+    ...collectTopLevelMediaItems(mediaTracks),
+    adjustmentLayers: renderPlan.visibleAdjustmentLayers as AdjustmentLayerWithTrackOrder[],
+    transitionTrackOrderById: buildTransitionTrackOrderById(
+      renderPlan.transitionWindows,
+      trackRenderState.trackOrderMap,
+    ),
+    maskFrameIndex: buildMaskFrameIndex(tracks, maskSettings),
+  }
+}
+
+export type CompositionRenderInput = ReturnType<typeof indexCompositionRenderInput>

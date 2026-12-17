@@ -116,6 +116,8 @@ const rendererMockState = vi.hoisted(() => {
     prewarmFrame: ReturnType<typeof vi.fn>
     prewarmFrames: ReturnType<typeof vi.fn>
     invalidateFrameCache: ReturnType<typeof vi.fn>
+    updateInput: ReturnType<typeof vi.fn>
+    resize: ReturnType<typeof vi.fn>
     setDomVideoElementProvider: ReturnType<typeof vi.fn>
     wasLastRenderAborted: ReturnType<typeof vi.fn>
     getScrubbingCache: () => null
@@ -140,6 +142,8 @@ const rendererMockState = vi.hoisted(() => {
         }
       }),
       invalidateFrameCache: vi.fn(),
+      updateInput: vi.fn(() => true),
+      resize: vi.fn(),
       setDomVideoElementProvider: vi.fn(),
       wasLastRenderAborted: vi.fn(() => false),
       getScrubbingCache: () => null,
@@ -234,6 +238,8 @@ function createRendererDouble(
     prewarmFrame: ReturnType<typeof vi.fn>
     prewarmFrames: ReturnType<typeof vi.fn>
     invalidateFrameCache: ReturnType<typeof vi.fn>
+    updateInput: ReturnType<typeof vi.fn>
+    resize: ReturnType<typeof vi.fn>
     setDomVideoElementProvider: ReturnType<typeof vi.fn>
     wasLastRenderAborted: ReturnType<typeof vi.fn>
     getScrubbingCache: () => null
@@ -257,6 +263,8 @@ function createRendererDouble(
         }
       }),
     invalidateFrameCache: overrides.invalidateFrameCache ?? vi.fn(),
+    updateInput: overrides.updateInput ?? vi.fn(() => true),
+    resize: overrides.resize ?? vi.fn(),
     setDomVideoElementProvider: overrides.setDomVideoElementProvider ?? vi.fn(),
     wasLastRenderAborted: overrides.wasLastRenderAborted ?? vi.fn(() => false),
     getScrubbingCache: overrides.getScrubbingCache ?? (() => null),
@@ -1309,7 +1317,7 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
     })
   })
 
-  it('rebuilds and immediately rerenders the fast-scrub overlay when a shape toggles into mask mode', async () => {
+  it('updates and immediately rerenders the fast-scrub overlay when a shape toggles into mask mode', async () => {
     useItemsStore.getState().setTracks([
       {
         id: 'track-mask',
@@ -1379,18 +1387,14 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
       expect(getDisplayedFrame()).toBe(0)
     })
 
-    let resolveRebuiltRender: (() => void) | null = null
-    createCompositionRendererMock.mockImplementationOnce(async () => {
-      const renderFrame = vi.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveRebuiltRender = resolve
-          }),
-      )
-      const renderer = createRendererDouble({ renderFrame })
-      rendererMockState.instances.push(renderer)
-      return renderer
-    })
+    let resolveUpdatedRender: (() => void) | null = null
+    initialRenderer.renderFrame.mockClear()
+    initialRenderer.renderFrame.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveUpdatedRender = resolve
+        }),
+    )
 
     await act(() => {
       useItemsStore.getState().setItems([
@@ -1423,19 +1427,27 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
     })
 
     await waitFor(() => {
-      expect(rendererMockState.instances.length).toBeGreaterThan(initialRendererCount)
+      expect(initialRenderer.renderFrame).toHaveBeenCalledWith(0)
     })
-
-    const rebuiltRenderer = rendererMockState.instances[rendererMockState.instances.length - 1]!
-    await waitFor(() => {
-      expect(rebuiltRenderer.renderFrame).toHaveBeenCalledWith(0)
-    })
+    expect(rendererMockState.instances).toHaveLength(initialRendererCount)
+    expect(initialRenderer.dispose).not.toHaveBeenCalled()
+    expect(initialRenderer.updateInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tracks: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'track-mask',
+            items: [expect.objectContaining({ id: 'shape-1', isMask: true })],
+          }),
+        ]),
+      }),
+      expect.anything(),
+    )
 
     expect(scrubCanvas.style.visibility).toBe('visible')
     expect(getDisplayedFrame()).toBe(0)
 
     await act(() => {
-      resolveRebuiltRender?.()
+      resolveUpdatedRender?.()
     })
 
     await waitFor(() => {
@@ -1525,6 +1537,212 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
     expect(rendererMockState.instances).toHaveLength(1)
     expect(getDisplayedFrame()).toBe(24)
     expect(renderer.renderFrame).not.toHaveBeenCalledWith(25)
+  })
+
+  describe('a structural edit while paused on an overlay frame', () => {
+    const gpuEffect = [
+      {
+        id: 'structural-effect',
+        enabled: true,
+        effect: { type: 'gpu-effect', gpuEffectType: 'gpu-sepia', params: { amount: 0.5 } },
+      },
+    ]
+    const editTrack = (id: string, order: number, flags: Record<string, unknown> = {}) => ({
+      id,
+      name: id,
+      height: 60,
+      locked: false,
+      visible: true,
+      muted: false,
+      solo: false,
+      order,
+      items: [],
+      ...flags,
+    })
+    const fxItem = {
+      id: 'fx',
+      type: 'video',
+      trackId: 'track-fx',
+      from: 0,
+      durationInFrames: 120,
+      src: 'blob:fx',
+      effects: gpuEffect,
+    } as unknown as TimelineItem
+    const plainItem = {
+      id: 'plain',
+      type: 'video',
+      trackId: 'track-plain',
+      mediaId: 'media-plain',
+      from: 0,
+      durationInFrames: 120,
+    } as unknown as TimelineItem
+    const textItem = {
+      id: 'title',
+      type: 'text',
+      trackId: 'track-title',
+      from: 0,
+      durationInFrames: 120,
+      text: 'Title',
+      color: '#ffffff',
+    } as unknown as TimelineItem
+    const setTracks = (tracks: ReturnType<typeof editTrack>[]) =>
+      useItemsStore.getState().setTracks(tracks)
+    const setItems = (items: TimelineItem[]) => useItemsStore.getState().setItems(items)
+    // Track and item changes reach the preview at different times, so each
+    // edit below changes only one of them.
+    const baseTracks = (flags: Record<string, Record<string, unknown>> = {}) => [
+      editTrack('track-title', -1),
+      editTrack('track-fx', 0, flags['track-fx']),
+      editTrack('track-plain', 1, flags['track-plain']),
+    ]
+    const trackWith = (id: string, itemIds: string[], flags: Record<string, unknown> = {}) =>
+      expect.objectContaining({
+        id,
+        ...flags,
+        items: itemIds.map((itemId) => expect.objectContaining({ id: itemId })),
+      })
+
+    const edits: Array<{
+      name: string
+      edit: (rerender: (props: Record<string, unknown>) => Promise<void>) => unknown
+      input: Record<string, unknown>
+      renderText?: boolean
+    }> = [
+      {
+        name: 'a split',
+        edit: () =>
+          setItems([
+            { ...fxItem, durationInFrames: 12 },
+            { ...fxItem, id: 'fx-right', from: 12, durationInFrames: 108 },
+            plainItem,
+          ] as TimelineItem[]),
+        input: { tracks: expect.arrayContaining([trackWith('track-fx', ['fx', 'fx-right'])]) },
+      },
+      {
+        name: 'a delete',
+        edit: () => setItems([fxItem]),
+        input: { tracks: expect.arrayContaining([trackWith('track-plain', [])]) },
+      },
+      {
+        name: 'an added clip',
+        edit: () => setItems([fxItem, plainItem, { ...plainItem, id: 'added', from: 0 }]),
+        input: { tracks: expect.arrayContaining([trackWith('track-plain', ['plain', 'added'])]) },
+      },
+      {
+        name: 'a track mute',
+        edit: () => setTracks(baseTracks({ 'track-plain': { muted: true } })),
+        input: {
+          tracks: expect.arrayContaining([trackWith('track-plain', ['plain'], { muted: true })]),
+        },
+      },
+      {
+        name: 'a track solo',
+        edit: () => setTracks(baseTracks({ 'track-fx': { solo: true } })),
+        input: { tracks: expect.arrayContaining([trackWith('track-fx', ['fx'], { solo: true })]) },
+      },
+      {
+        name: 'a hidden track',
+        edit: () => setTracks(baseTracks({ 'track-plain': { visible: false } })),
+        input: {
+          tracks: expect.arrayContaining([trackWith('track-plain', ['plain'], { visible: false })]),
+        },
+      },
+      {
+        name: 'a move to another track',
+        edit: () => setItems([fxItem, { ...plainItem, trackId: 'track-title' }]),
+        input: { tracks: expect.arrayContaining([trackWith('track-title', ['plain'])]) },
+      },
+      {
+        name: 'a proxy that became ready',
+        edit: () => {
+          resolveProxyUrlMock.mockReturnValue('blob:plain-proxy')
+          useMediaLibraryStore.setState({ proxyStatus: new Map([['media-plain', 'ready']]) })
+        },
+        input: {
+          tracks: expect.arrayContaining([
+            expect.objectContaining({
+              id: 'track-plain',
+              items: [expect.objectContaining({ id: 'plain', src: 'blob:plain-proxy' })],
+            }),
+          ]),
+        },
+      },
+      {
+        name: 'a background colour',
+        edit: (rerender) =>
+          rerender({
+            project: { ...DEFAULT_PROJECT, backgroundColor: '#224466' },
+            containerSize: { width: 1280, height: 720 },
+          }),
+        input: { backgroundColor: '#224466' },
+      },
+      {
+        name: 'text the DOM overlay takes over',
+        edit: () => setItems([textItem, fxItem, plainItem]),
+        input: { tracks: expect.arrayContaining([trackWith('track-title', ['title'])]) },
+        renderText: false,
+      },
+    ]
+
+    it.each(edits)(
+      'keeps the renderer and renders the frame once from the input after $name',
+      async ({ edit, input, renderText = true }) => {
+        setMockBlobUrl('media-plain', 'blob:plain-source')
+        const media = {
+          id: 'media-plain',
+          projectId: 'project-1',
+          storageType: 'handle',
+          fileName: 'plain.mp4',
+          fileSize: 1024,
+          mimeType: 'video/mp4',
+          width: 1920,
+          height: 1080,
+          duration: 4,
+          fps: 30,
+          codec: 'h264',
+          bitrate: 1,
+          tags: [],
+          createdAt: 0,
+          updatedAt: 0,
+        } as ReturnType<typeof useMediaLibraryStore.getState>['mediaItems'][number]
+        useMediaLibraryStore.setState({ mediaItems: [media], mediaById: { [media.id]: media } })
+        setTracks(baseTracks())
+        setItems([fxItem, plainItem])
+        await act(() => {
+          usePlaybackStore.getState().setCurrentFrame(24)
+        })
+        const { renderer, scrubCanvas, rerender } = await renderReadySingleRendererPreview(24, {
+          expectedDisplayedFrame: 24,
+        })
+        await waitFor(() => {
+          expect(renderer.renderFrame).toHaveBeenCalledWith(25)
+        })
+        renderer.renderFrame.mockClear()
+
+        await act(() => edit(rerender as (props: Record<string, unknown>) => Promise<void>))
+
+        await waitFor(() => {
+          expect(renderer.updateInput).toHaveBeenCalledWith(expect.objectContaining(input), {
+            renderText,
+            useProxyMedia: true,
+          })
+          expect(renderer.renderFrame).toHaveBeenCalledWith(24)
+          expect(getDisplayedFrame()).toBe(24)
+          expect(scrubCanvas.style.visibility).toBe('visible')
+        })
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        // A render before then may come from the edit's first step reaching
+        // the timeline's items before its structure; it isn't the renderer's.
+        const updatedAt = renderer.updateInput.mock.invocationCallOrder[0]!
+        const { calls, invocationCallOrder } = renderer.renderFrame.mock
+        expect(
+          calls.filter(([frame], call) => frame === 24 && invocationCallOrder[call]! > updatedAt),
+        ).toHaveLength(1)
+        expect(renderer.updateInput).toHaveBeenCalledOnce()
+        expect(renderer.dispose).not.toHaveBeenCalled()
+        expect(rendererMockState.instances).toHaveLength(1)
+      },
+    )
   })
 
   it('does not publish a stale renderer after proxy mode changes during initialization', async () => {
@@ -2049,6 +2267,262 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
       expect(splitAfterRenderer.renderFrame).toHaveBeenCalledWith(24)
       expect(container.querySelector('[data-grade-comparison-after-layer="true"]')).not.toBeNull()
     })
+  })
+
+  it('updates the split after renderer for a structural edit and renders its frame again', async () => {
+    setSingleVideoItemAtFrame({
+      id: 'item-graded',
+      effects: [
+        {
+          id: 'effect-grade',
+          enabled: true,
+          effect: {
+            type: 'gpu-effect',
+            gpuEffectType: 'gpu-color-wheels',
+            params: { exposure: 0.5 },
+          },
+        },
+      ],
+    })
+    const { container } = renderDefaultPreview()
+    await waitFor(() => {
+      expect(rendererMockState.instances[0]?.renderFrame).toHaveBeenCalledWith(24)
+      expect(getDisplayedFrame()).toBe(24)
+    })
+    await act(() => {
+      useGizmoStore.getState().setColorGradeComparisonMode('split')
+    })
+    const splitAfterRenderer = await waitFor(() => {
+      expect(createCompositionRendererMock).toHaveBeenCalledTimes(2)
+      expect(container.querySelector('[data-grade-comparison-after-layer="true"]')).not.toBeNull()
+      return rendererMockState.instances[1]!
+    })
+    splitAfterRenderer.renderFrame.mockClear()
+
+    await act(() => {
+      useItemsStore.getState().setTracks([
+        {
+          id: 'track-video',
+          name: 'Video',
+          height: 60,
+          locked: false,
+          visible: true,
+          muted: true,
+          solo: false,
+          order: 0,
+          items: [],
+        },
+      ])
+    })
+
+    await waitFor(() => {
+      expect(splitAfterRenderer.updateInput).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tracks: [expect.objectContaining({ id: 'track-video', muted: true })],
+        }),
+        { renderText: true, useProxyMedia: true },
+      )
+      expect(splitAfterRenderer.renderFrame).toHaveBeenCalledWith(24)
+    })
+    expect(splitAfterRenderer.dispose).not.toHaveBeenCalled()
+    expect(createCompositionRendererMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('renders the split after frame again for a resize made while it rendered', async () => {
+    setSingleVideoItemAtFrame({
+      id: 'item-graded',
+      effects: [
+        {
+          id: 'effect-grade',
+          enabled: true,
+          effect: {
+            type: 'gpu-effect',
+            gpuEffectType: 'gpu-color-wheels',
+            params: { exposure: 0.5 },
+          },
+        },
+      ],
+    })
+    const { container, rerender } = renderDefaultPreview()
+    await waitFor(() => {
+      expect(getDisplayedFrame()).toBe(24)
+    })
+    await act(() => {
+      useGizmoStore.getState().setColorGradeComparisonMode('split')
+    })
+    const splitAfterRenderer = await waitFor(() => {
+      expect(container.querySelector('[data-grade-comparison-after-layer="true"]')).not.toBeNull()
+      return rendererMockState.instances[1]!
+    })
+    let finishDelayedRender: (() => void) | null = null
+    splitAfterRenderer.renderFrame.mockClear()
+    splitAfterRenderer.renderFrame.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDelayedRender = resolve
+        }),
+    )
+
+    await act(() => {
+      useItemsStore.getState().setTracks([
+        {
+          id: 'track-video',
+          name: 'Video',
+          height: 60,
+          locked: false,
+          visible: true,
+          muted: true,
+          solo: false,
+          order: 0,
+          items: [],
+        },
+      ])
+    })
+    await waitFor(() => {
+      expect(splitAfterRenderer.renderFrame).toHaveBeenCalledOnce()
+    })
+    await rerender({ project: DEFAULT_PROJECT, containerSize: { width: 640, height: 360 } })
+    await waitFor(() => {
+      expect(splitAfterRenderer.resize).toHaveBeenCalledWith(640, 360)
+    })
+
+    await act(() => {
+      finishDelayedRender?.()
+    })
+    await waitFor(() => {
+      expect(splitAfterRenderer.renderFrame).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('repaints the split after frame when a resize changes only its edge padding', async () => {
+    setSingleVideoItemAtFrame({
+      id: 'item-graded',
+      effects: [
+        {
+          id: 'effect-grade',
+          enabled: true,
+          effect: {
+            type: 'gpu-effect',
+            gpuEffectType: 'gpu-color-wheels',
+            params: { exposure: 0.5 },
+          },
+        },
+      ],
+    })
+    const { container, rerender } = render(VideoPreview, {
+      props: { project: DEFAULT_PROJECT, containerSize: { width: 640, height: 360 } },
+    })
+    await waitFor(() => {
+      expect(getDisplayedFrame()).toBe(24)
+    })
+    await act(() => {
+      useGizmoStore.getState().setColorGradeComparisonMode('split')
+    })
+    const afterCanvas = await waitFor(() => {
+      const canvas = container.querySelector('[data-grade-comparison-after-layer="true"]')
+      expect(canvas).not.toBeNull()
+      return canvas as HTMLCanvasElement
+    })
+    const splitAfterRenderer = rendererMockState.instances[1]!
+    const drawsOnAfterCanvas = () =>
+      (canvasGetContextSpy!.mock.results as Array<{ value: unknown }>).reduce((total, result) => {
+        const context = result.value as CanvasRenderingContext2D | null
+        if (context?.canvas !== afterCanvas) return total
+        return total + vi.mocked(context.drawImage).mock.calls.length
+      }, 0)
+    const widthBeforeResize = afterCanvas.width
+    const drawsBeforeResize = drawsOnAfterCanvas()
+    splitAfterRenderer.renderFrame.mockClear()
+
+    // Both sizes render at 640×360; only the edge padding around it grows.
+    await rerender({ project: DEFAULT_PROJECT, containerSize: { width: 624, height: 351 } })
+
+    await waitFor(() => {
+      expect(afterCanvas.width).toBe(widthBeforeResize + 2)
+      expect(drawsOnAfterCanvas()).toBeGreaterThan(drawsBeforeResize)
+    })
+    expect(splitAfterRenderer.renderFrame).not.toHaveBeenCalled()
+    expect(afterCanvas.dataset.gradeComparisonAfterLayer).toBe('true')
+  })
+
+  it('renders the split after frame again from a renderer rebuilt for proxy mode', async () => {
+    setSingleVideoItemAtFrame({
+      id: 'item-graded',
+      effects: [
+        {
+          id: 'effect-grade',
+          enabled: true,
+          effect: {
+            type: 'gpu-effect',
+            gpuEffectType: 'gpu-color-wheels',
+            params: { exposure: 0.5 },
+          },
+        },
+      ],
+    })
+    const { container } = renderDefaultPreview()
+    await waitFor(() => {
+      expect(getDisplayedFrame()).toBe(24)
+    })
+    await act(() => {
+      useGizmoStore.getState().setColorGradeComparisonMode('split')
+    })
+    const splitAfterRenderer = await waitFor(() => {
+      expect(container.querySelector('[data-grade-comparison-after-layer="true"]')).not.toBeNull()
+      return rendererMockState.instances[1]!
+    })
+
+    await act(() => {
+      usePlaybackStore.getState().toggleUseProxy()
+    })
+
+    expect(splitAfterRenderer.dispose).toHaveBeenCalled()
+    await waitFor(() => {
+      expect(getDisplayedFrame()).toBe(24)
+      expect(container.querySelector('[data-grade-comparison-after-layer="true"]')).not.toBeNull()
+    })
+  })
+
+  it('does not show a split after frame whose render was abandoned', async () => {
+    setSingleVideoItemAtFrame({
+      id: 'item-graded',
+      effects: [
+        {
+          id: 'effect-grade',
+          enabled: true,
+          effect: {
+            type: 'gpu-effect',
+            gpuEffectType: 'gpu-color-wheels',
+            params: { exposure: 0.5 },
+          },
+        },
+      ],
+    })
+    const { container } = renderDefaultPreview()
+    await waitFor(() => {
+      expect(getDisplayedFrame()).toBe(24)
+    })
+    await act(() => {
+      useGizmoStore.getState().setColorGradeComparisonMode('split')
+    })
+    const splitAfterRenderer = await waitFor(() => {
+      expect(container.querySelector('[data-grade-comparison-after-layer="true"]')).not.toBeNull()
+      return rendererMockState.instances[1]!
+    })
+    // As a preview renderer does for a frame that is no longer the active
+    // preview target, leaving its canvas on the frame it drew before.
+    splitAfterRenderer.wasLastRenderAborted.mockReturnValue(true)
+
+    await act(() => {
+      usePlaybackStore.getState().setCurrentFrame(30)
+    })
+    await waitFor(() => {
+      expect(getDisplayedFrame()).toBe(30)
+      expect(splitAfterRenderer.renderFrame).toHaveBeenCalledWith(30)
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+    expect(container.querySelector('[data-grade-comparison-after-layer="true"]')).toBeNull()
   })
 
   it('keeps split playback synchronized to the rendered comparison frame', async () => {
@@ -3305,7 +3779,7 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
     let resolveOldFrame48: (() => void) | null = null
     renderer.renderFrame.mockClear()
     renderer.renderFrame.mockImplementation(async (frame: number) => {
-      if (frame === 48) {
+      if (frame === 48 && !resolveOldFrame48) {
         await new Promise<void>((resolve) => {
           resolveOldFrame48 = resolve
         })
@@ -3325,7 +3799,10 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
       containerSize: { width: 1280, height: 720 },
     })
     await waitFor(() => {
-      expect(renderer.dispose).toHaveBeenCalled()
+      expect(renderer.updateInput).toHaveBeenCalledWith(
+        expect.objectContaining({ backgroundColor: '#010101' }),
+        expect.anything(),
+      )
     })
 
     await act(async () => {
@@ -3334,15 +3811,13 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
       await Promise.resolve()
     })
 
-    const replacementRenderer = await waitFor(() => {
-      expect(rendererMockState.instances.length).toBe(2)
-      return rendererMockState.instances[1]!
-    })
     await waitFor(() => {
-      expect(replacementRenderer.renderFrame).toHaveBeenCalledWith(48)
+      expect(renderer.renderFrame.mock.calls.filter(([frame]) => frame === 48)).toHaveLength(2)
       expect(getDisplayedFrame()).toBe(48)
       expect(scrubCanvas.style.visibility).toBe('visible')
     })
+    expect(rendererMockState.instances).toHaveLength(1)
+    expect(renderer.dispose).not.toHaveBeenCalled()
   })
 
   it('drops an in-flight compound skim frame after the pointer leaves the ruler', async () => {
@@ -4832,6 +5307,84 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
     expect(rendersOf(40)).toBeGreaterThan(preparedRenders)
   })
 
+  it('repaints a resized paused overlay with its frame, not the lookahead after it', async () => {
+    await setSingleVideoItemAtFrame({
+      id: 'item-lookahead-resize',
+      effects: [
+        {
+          id: 'effect-lookahead-resize',
+          enabled: true,
+          effect: { type: 'gpu-effect', gpuEffectType: 'gpu-sepia', params: { amount: 0.4 } },
+        },
+      ],
+    })
+    const { rerender, renderer } = await renderReadySingleRendererPreview(24, {
+      expectedDisplayedFrame: 24,
+    })
+    await act(() => {
+      usePlaybackStore.getState().play()
+      usePlaybackStore.getState().setCurrentFrame(25)
+    })
+    await waitFor(() => {
+      expect(getDisplayedFrame()).toBe(25)
+    })
+    // Pausing renders the next frame on the shared canvas, ready for resume.
+    await act(() => {
+      usePlaybackStore.getState().pause()
+    })
+    await waitFor(() => {
+      expect(renderer.renderFrame).toHaveBeenLastCalledWith(26)
+    })
+    renderer.renderFrame.mockClear()
+
+    await rerender({ project: DEFAULT_PROJECT, containerSize: { width: 1270, height: 714 } })
+
+    await waitFor(() => {
+      expect(renderer.renderFrame).toHaveBeenCalledWith(25)
+    })
+    expect(getDisplayedFrame()).toBe(25)
+  })
+
+  it('plays into a transition from the frames its preparation buffered', async () => {
+    const { scrubCanvas } = await renderReadyTransitionPreview()
+
+    await act(() => {
+      usePlaybackStore.getState().play()
+      usePlaybackStore.getState().setCurrentFrame(35)
+    })
+    // The preparation renders the start frame and the runway after it.
+    const renderer = await waitForLatestRendererFrame(47, scrubCanvas, { expectVisible: false })
+    const renderersBeforeEntry = createCompositionRendererMock.mock.calls.length
+    const rendersOf = (target: number) =>
+      renderer.renderFrame.mock.calls.filter(([frame]) => frame === target).length
+    const preparedRenders = Array.from({ length: 8 }, (_, index) => rendersOf(40 + index))
+
+    const shownFrames: number[] = []
+    const unsubscribe = usePreviewBridgeStore.subscribe(({ displayedFrame }) => {
+      if (displayedFrame !== null && displayedFrame !== shownFrames.at(-1)) {
+        shownFrames.push(displayedFrame)
+      }
+    })
+
+    // Entering the transition switches the rendered overlay on.
+    for (let frame = 36; frame <= 47; frame++) {
+      await act(() => {
+        usePlaybackStore.getState().setCurrentFrame(frame)
+      })
+      if (frame >= 40) {
+        await waitFor(() => {
+          expect(shownFrames).toContain(frame)
+        })
+      }
+    }
+    unsubscribe()
+
+    expect(Array.from({ length: 8 }, (_, index) => rendersOf(40 + index))).toEqual(preparedRenders)
+    expect(renderer.dispose).not.toHaveBeenCalled()
+    expect(createCompositionRendererMock).toHaveBeenCalledTimes(renderersBeforeEntry)
+    expect(scrubCanvas.style.visibility).toBe('visible')
+  })
+
   it('does not capture the shared canvas from a transition preparation it gave up', async () => {
     const { scrubCanvas } = await renderReadyTransitionPreview()
     await act(() => {
@@ -4891,16 +5444,16 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
       useTransitionsStore.getState().setTransitions([createCrossfadeTransition()])
     })
 
-    const updatedRenderer = await waitFor(() => {
-      expect(rendererMockState.instances.length).toBeGreaterThan(1)
-      return rendererMockState.instances[rendererMockState.instances.length - 1]!
-    })
-
     await waitFor(() => {
-      expect(updatedRenderer.renderFrame).toHaveBeenCalledWith(40)
-      expect(updatedRenderer.prewarmFrame).toHaveBeenCalledWith(41)
-      expect(updatedRenderer.prewarmFrame).toHaveBeenCalledWith(42)
+      expect(firstRenderer.updateInput).toHaveBeenCalledWith(
+        expect.objectContaining({ transitions: [expect.objectContaining({ id: 'transition-1' })] }),
+        expect.anything(),
+      )
+      expect(firstRenderer.renderFrame).toHaveBeenCalledWith(40)
+      expect(firstRenderer.prewarmFrame).toHaveBeenCalledWith(41)
+      expect(firstRenderer.prewarmFrame).toHaveBeenCalledWith(42)
     })
+    expect(rendererMockState.instances).toHaveLength(1)
   })
 
   it('keeps the transition overlay active for a short cooldown after the overlap ends', async () => {
@@ -5212,28 +5765,36 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
     ).toBe(true)
   })
 
-  it('sizes the overlay renderer to the panel and rebuilds it once a resize settles', async () => {
+  it('sizes the overlay renderer to the panel and resizes it once a resize settles', async () => {
     setSingleCompoundItemWithGpuEffectAtFrame(24)
     const { rerender } = render(VideoPreview, {
       props: { project: DEFAULT_PROJECT, containerSize: { width: 1280, height: 720 } },
     })
-    const rendererCanvasWidth = (call: number) =>
-      (createCompositionRendererMock.mock.calls[call] as unknown as [unknown, HTMLCanvasElement])[1]
-        .width
-    await waitFor(() => {
+    const renderer = await waitFor(() => {
       expect(createCompositionRendererMock).toHaveBeenCalledTimes(1)
+      return rendererMockState.instances[0]!
     })
-    expect(rendererCanvasWidth(0)).toBe(1280)
+    const [, rendererCanvas] = createCompositionRendererMock.mock.calls[0] as unknown as [
+      unknown,
+      HTMLCanvasElement,
+    ]
+    expect(rendererCanvas.width).toBe(1280)
+    await waitFor(() => {
+      expect(renderer.renderFrame).toHaveBeenCalledWith(24)
+    })
 
     await rerender({ project: DEFAULT_PROJECT, containerSize: { width: 1300, height: 731 } })
     await rerender({ project: DEFAULT_PROJECT, containerSize: { width: 640, height: 360 } })
     await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(createCompositionRendererMock).toHaveBeenCalledTimes(1)
+    expect(renderer.resize).not.toHaveBeenCalledWith(640, 360)
+    renderer.renderFrame.mockClear()
 
     await waitFor(() => {
-      expect(createCompositionRendererMock).toHaveBeenCalledTimes(2)
+      expect(renderer.resize).toHaveBeenCalledWith(640, 360)
+      expect(renderer.renderFrame).toHaveBeenCalledWith(24)
     })
-    expect(rendererCanvasWidth(1)).toBe(640)
+    expect(createCompositionRendererMock).toHaveBeenCalledTimes(1)
+    expect(renderer.dispose).not.toHaveBeenCalled()
   })
 
   it('renders a full-resolution capture at the project size on a renderer of its own', async () => {
@@ -5321,12 +5882,11 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
       usePlaybackStore.getState().setPreviewQuality(0.5)
     })
 
-    const [, rendererCanvas] = await waitFor(() => {
-      expect(createCompositionRendererMock).toHaveBeenCalledTimes(2)
-      return createCompositionRendererMock.mock.calls[1] as unknown as [unknown, HTMLCanvasElement]
+    const renderer = rendererMockState.instances[0]!
+    await waitFor(() => {
+      expect(renderer.resize).toHaveBeenCalledWith(640, 360)
     })
-    expect(rendererCanvas.width).toBe(640)
-    expect(rendererCanvas.height).toBe(360)
+    expect(createCompositionRendererMock).toHaveBeenCalledTimes(1)
   })
 
   it('renders a 4K composition into a smaller realtime preview backing', async () => {

@@ -29,7 +29,7 @@
   import { usePreviewPerfPublisher } from '../../hooks/use-preview-perf-publisher.svelte'
   import { usePreviewPlaybackController } from '../../hooks/use-preview-playback-controller.svelte'
   import { usePreviewRenderPump } from '../../hooks/use-preview-render-pump-controller.svelte'
-  import { usePreviewRendererController } from '../../hooks/use-preview-renderer-controller.svelte'
+  import { syncPreviewRenderer, usePreviewRendererController } from '../../hooks/use-preview-renderer-controller.svelte'
   import { usePreviewRenderSize } from '../../hooks/use-preview-render-size.svelte'
   import { usePreviewRuntimeRefs } from '../../hooks/use-preview-runtime-refs.svelte'
   import { usePreviewSourceWarm } from '../../hooks/use-preview-source-warm.svelte'
@@ -94,7 +94,7 @@
   const splitAfterInitPromiseRef: { current: Promise<CompositionRendererInstance | null> | null } = { current: null }
   const splitAfterInitGenerationRef = { current: 0 }
   const splitAfterCanvasRef: { current: OffscreenCanvas | null } = { current: null }
-  const splitAfterRendererStructureKeyRef: { current: string | null } = { current: null }
+  const splitAfterRendererInputKeyRef: { current: string | null } = { current: null }
   const splitAfterRenderInFlightRef = { current: false }
   const splitAfterPendingFrameRef: { current: number | null } = { current: null }
   const {
@@ -335,15 +335,13 @@
     shouldPreserveHighFidelityBackwardPreview,
   } = $derived(previewTransitionModel)
 
-  const fastScrubRendererStructureKey = $derived.by(() =>
+  // The overlay's renderers are built for a frame rate, project size and
+  // proxy mode. The timeline's structure reaches them as a new input.
+  const fastScrubRendererRebuildKey = $derived(
+      [fps, project.width, project.height, useProxy ? 'proxy' : 'source'].join('::'))
+  const fastScrubRendererInputKey = $derived.by(() =>
       [
-        fps,
-        project.width,
-        project.height,
-        renderSize.width,
-        renderSize.height,
         project.backgroundColor ?? '',
-        useProxy ? 'proxy' : 'source',
         fastScrubTracksTopologyFingerprint,
         domTextScrubOverlayPlan.enabled ? 'dom-text-overlay' : 'composited-text',
         playbackTransitionFingerprint,
@@ -356,10 +354,9 @@
   const disposeSplitAfterRenderer = () => {
     splitAfterInitGenerationRef.current += 1
     splitAfterInitPromiseRef.current = null
-    splitAfterRendererStructureKeyRef.current = null
+    splitAfterRendererInputKeyRef.current = null
     splitAfterCanvasRef.current = null
     splitAfterPendingFrameRef.current = null
-    splitAfterRenderInFlightRef.current = false
     setSplitAfterRenderedFrame(null)
 
     const renderer = splitAfterRendererRef.current
@@ -376,18 +373,33 @@
     const canvas = gpuEffectsCanvasRef.current
     if (!canvas) return
     const backingSize = getPreviewDisplayCanvasBackingSize(playerSize, renderSize)
-    if (canvas.width !== backingSize.width) canvas.width = backingSize.width
-    if (canvas.height !== backingSize.height) canvas.height = backingSize.height
+    if (canvas.width === backingSize.width && canvas.height === backingSize.height) return
+    canvas.width = backingSize.width
+    canvas.height = backingSize.height
+    // Resizing cleared the after frame. A new render size renders it again,
+    // but a change of edge padding alone doesn't, so draw it back.
+    const offscreen = splitAfterCanvasRef.current
+    if (!offscreen || splitAfterRenderInFlightRef.current) return
+    if (untrack(() => splitAfterRenderedFrame) === null) return
+    const ctx = canvas.getContext('2d')
+    if (ctx) drawSourceToPreviewDisplayCanvas(ctx, canvas, offscreen)
   })
+
+  const syncSplitAfterRenderer = (renderer: CompositionRendererInstance) =>
+    untrack(() =>
+      syncPreviewRenderer(renderer, splitAfterRendererInputKeyRef, {
+        inputKey: fastScrubRendererInputKey,
+        input: fastScrubInputProps,
+        renderText: !domTextScrubOverlayPlan.enabled,
+        useProxy,
+        size: renderSize,
+      }))
 
   const ensureSplitAfterRenderer = async (): Promise<CompositionRendererInstance | null> => {
       if (!FAST_SCRUB_RENDERER_ENABLED) return null
       if (typeof OffscreenCanvas === 'undefined') return null
       if (isResolving) return null
-      if (
-        splitAfterRendererRef.current &&
-        splitAfterRendererStructureKeyRef.current !== fastScrubRendererStructureKey
-      ) {
+      if (splitAfterRendererRef.current && !syncSplitAfterRenderer(splitAfterRendererRef.current)) {
         disposeSplitAfterRenderer()
       }
       if (splitAfterRendererRef.current) return splitAfterRendererRef.current
@@ -402,6 +414,7 @@
           if (!ctx) return null
 
           const { createCompositionRenderer } = await importCompositionRenderer()
+          const inputKey = fastScrubRendererInputKey
           const renderer = await createCompositionRenderer(fastScrubInputProps, canvas, ctx, {
             mode: 'preview',
             useProxyMedia: useProxy,
@@ -417,10 +430,16 @@
             renderer.dispose()
             return null
           }
+          splitAfterRendererInputKeyRef.current = inputKey
+          // The timeline may have changed while it was built.
+          if (!syncSplitAfterRenderer(renderer)) {
+            renderer.dispose()
+            splitAfterRendererInputKeyRef.current = null
+            return null
+          }
 
           splitAfterCanvasRef.current = canvas
           splitAfterRendererRef.current = renderer
-          splitAfterRendererStructureKeyRef.current = fastScrubRendererStructureKey
           if ('warmGpuPipeline' in renderer) {
             void renderer.warmGpuPipeline()
           }
@@ -429,7 +448,7 @@
           if (splitAfterInitGenerationRef.current === initGeneration) {
             splitAfterCanvasRef.current = null
             splitAfterRendererRef.current = null
-            splitAfterRendererStructureKeyRef.current = null
+            splitAfterRendererInputKeyRef.current = null
           }
           return null
         } finally {
@@ -444,9 +463,23 @@
     }
 
   $effect(() => {
-    void [fastScrubRendererStructureKey]
+    void [fastScrubRendererRebuildKey]
 
     disposeSplitAfterRenderer()
+  })
+
+  // Bumped when the after renderer takes a new input or size, so the split
+  // view renders its frame again.
+  let splitAfterInputRevision = $state(0)
+  $effect(() => {
+    void [fastScrubRendererInputKey, renderSize.width, renderSize.height]
+
+    untrack(() => {
+      const renderer = splitAfterRendererRef.current
+      if (!renderer) return
+      if (!syncSplitAfterRenderer(renderer)) disposeSplitAfterRenderer()
+      splitAfterInputRevision += 1
+    })
   })
 
   // Enter the composited path in the same render that activates the editor.
@@ -500,6 +533,7 @@
   const {
     clearTransitionPlaybackSession,
     pinTransitionPlaybackSession,
+    isPlayingInsideTransitionSession,
     getPinnedTransitionElementForItem,
     getPausedTransitionPrewarmStartFrame,
     getPlayingAnyTransitionPrewarmStartFrame,
@@ -619,7 +653,8 @@
       fastScrubInputProps,
       fastScrubScaledTracks,
       fastScrubScaledKeyframes,
-      fastScrubRendererStructureKey,
+      fastScrubRendererRebuildKey,
+      fastScrubRendererInputKey,
       showFastScrubOverlayRef,
       showPlaybackTransitionOverlayRef,
       previewPerfRef,
@@ -631,6 +666,7 @@
       getLiveItemSnapshot,
       getLiveKeyframes,
       clearTransitionPlaybackSession,
+      isPlayingInsideTransitionSession,
       resetResolveRetryState,
       setCaptureFrame,
       setCaptureFrameImageData,
@@ -690,6 +726,7 @@
     getPinnedTransitionElementForItem,
     pinTransitionPlaybackSession,
     clearTransitionPlaybackSession,
+    isPlayingInsideTransitionSession,
     cacheTransitionSessionFrame,
     preparePlaybackTransitionFrame,
     disposeFastScrubRenderer,
@@ -748,69 +785,79 @@
       ? comparisonDisplayedFrame.current
       : baseComparisonTargetFrame)
 
+  // One loop renders the after frame the split view asks for, whichever effect
+  // asked: a request made while it renders is taken next, and a frame that a
+  // newer request or a new renderer replaced, or that the renderer abandoned,
+  // isn't shown.
+  let splitAfterRequest = 0
+  const renderPendingSplitAfter = async () => {
+    if (splitAfterRenderInFlightRef.current) return
+    splitAfterRenderInFlightRef.current = true
+
+    try {
+      while (splitAfterPendingFrameRef.current !== null) {
+        const targetFrame = splitAfterPendingFrameRef.current
+        splitAfterPendingFrameRef.current = null
+        const request = splitAfterRequest
+
+        const renderer = await ensureSplitAfterRenderer()
+        const offscreen = splitAfterCanvasRef.current
+        const displayCanvas = gpuEffectsCanvasRef.current
+        if (!renderer || !offscreen || !displayCanvas) return
+
+        try {
+          renderer.invalidateFrameCache({ frames: [targetFrame] })
+        } catch {
+          // Some renderer doubles do not support selective invalidation.
+        }
+        await renderer.renderFrame(targetFrame)
+        if (
+          request !== splitAfterRequest ||
+          splitAfterRendererRef.current !== renderer ||
+          renderer.wasLastRenderAborted?.()
+        ) {
+          continue
+        }
+
+        const displayCtx = displayCanvas.getContext('2d')
+        if (!displayCtx) return
+        drawSourceToPreviewDisplayCanvas(displayCtx, displayCanvas, offscreen)
+        setSplitAfterRenderedFrame(targetFrame)
+      }
+    } finally {
+      splitAfterRenderInFlightRef.current = false
+      // A request made while it gave up early.
+      if (splitAfterPendingFrameRef.current !== null) void renderPendingSplitAfter()
+    }
+  }
+  const requestSplitAfterFrame = (frame: number | null) => {
+    splitAfterRequest += 1
+    splitAfterPendingFrameRef.current = frame
+    if (frame !== null) void renderPendingSplitAfter()
+  }
+
   // Leaving split comparison clears the rendered after-frame. Kept as its own
   // effect keyed only on the mode so the per-frame `comparisonTargetFrame`
   // churn doesn't re-run the heavier split render effect on every frame.
   $effect(() => {
     if (stageColorGradeComparisonMode === 'split') return
-    splitAfterPendingFrameRef.current = null
+    requestSplitAfterFrame(null)
     setSplitAfterRenderedFrame((frame) => (frame === null ? frame : null))
   })
 
   $effect(() => {
-    void [livePreviewEdits.current]
+    // A rebuild disposed the after renderer and its frame: render it again.
+    void [livePreviewEdits.current, splitAfterInputRevision, fastScrubRendererRebuildKey]
 
     if (stageColorGradeComparisonMode !== 'split') return
 
-    let cancelled = false
-    splitAfterPendingFrameRef.current = comparisonTargetFrame
     // Intentionally NOT resetting `splitAfterRenderedFrame` here: the readiness
     // check (`splitAfterRenderedFrame === comparisonTargetFrame`) already gates
     // the overlay, so a stale frame stays hidden until the async render catches
     // up. The previous synchronous reset fed a render cascade
     // (displayedFrame → comparisonTargetFrame → setState → displayedFrame …)
     // that tripped React's "maximum update depth".
-
-    const renderPendingSplitAfter = async () => {
-      if (splitAfterRenderInFlightRef.current) return
-      splitAfterRenderInFlightRef.current = true
-
-      try {
-        while (!cancelled && splitAfterPendingFrameRef.current !== null) {
-          const targetFrame = splitAfterPendingFrameRef.current
-          splitAfterPendingFrameRef.current = null
-
-          const renderer = await ensureSplitAfterRenderer()
-          const offscreen = splitAfterCanvasRef.current
-          const displayCanvas = gpuEffectsCanvasRef.current
-          if (cancelled || !renderer || !offscreen || !displayCanvas) return
-
-          try {
-            renderer.invalidateFrameCache({ frames: [targetFrame] })
-          } catch {
-            // Some renderer doubles do not support selective invalidation.
-          }
-          await renderer.renderFrame(targetFrame)
-          if (cancelled || splitAfterPendingFrameRef.current !== null) continue
-
-          const displayCtx = displayCanvas.getContext('2d')
-          if (!displayCtx) return
-          drawSourceToPreviewDisplayCanvas(displayCtx, displayCanvas, offscreen)
-          setSplitAfterRenderedFrame(targetFrame)
-        }
-      } finally {
-        splitAfterRenderInFlightRef.current = false
-        if (!cancelled && splitAfterPendingFrameRef.current !== null) {
-          void renderPendingSplitAfter()
-        }
-      }
-    }
-
-    void renderPendingSplitAfter()
-
-    return () => {
-      cancelled = true
-    }
+    requestSplitAfterFrame(comparisonTargetFrame)
   })
 
   $effect(() => () => disposeSplitAfterRenderer())

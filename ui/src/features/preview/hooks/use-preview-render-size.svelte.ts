@@ -11,11 +11,11 @@ import {
 
 type Size = { width: number; height: number }
 
-// A resize rebuilds the overlay's renderers, so it waits for the panel drag or
-// quality change to settle.
+// A resize drops every frame the overlay's renderers cached and renders the
+// current one again, so it waits for the panel drag or quality change to settle.
 const RENDER_SIZE_SETTLE_MS = 300
 // Playback lowers the adaptive cap and a pause restores it; holding the
-// restore keeps play/pause/play from rebuilding the renderer each time.
+// restore keeps play/pause/play from resizing the renderer each time.
 const ADAPTIVE_QUALITY_RECOVER_MS = 2000
 
 interface UsePreviewRenderSizeParams {
@@ -23,7 +23,7 @@ interface UsePreviewRenderSizeParams {
   playerSize: Size
   userQuality: PreviewQuality
   adaptiveQualityCap: PreviewQuality
-  /** Whether a renderer is built, which a size change would rebuild. */
+  /** Whether a renderer is built, which a size change would resize. */
   hasRenderer: () => boolean
 }
 

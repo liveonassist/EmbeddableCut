@@ -13,8 +13,8 @@ const log = createLogger('CanvasPool')
 export class CanvasPool {
   private available: OffscreenCanvas[] = []
   private inUse: Set<OffscreenCanvas> = new Set()
-  readonly width: number
-  readonly height: number
+  width: number
+  height: number
   private maxSize: number
   private peakInUse = 0
   private temporaryAllocations = 0
@@ -95,6 +95,12 @@ export class CanvasPool {
     // Clear the canvas for reuse
     ctx.clearRect(0, 0, this.width, this.height)
     return { canvas, ctx }
+  }
+
+  /** Canvases already pooled take the new size when they're next acquired. */
+  resize(width: number, height: number): void {
+    this.width = width
+    this.height = height
   }
 
   /**

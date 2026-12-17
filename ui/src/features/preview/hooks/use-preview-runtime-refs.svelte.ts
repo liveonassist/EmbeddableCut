@@ -38,14 +38,14 @@ export function usePreviewRuntimeRefs() {
   const scrubOffscreenCtxRef: { current: OffscreenCanvasRenderingContext2D | null } = {
     current: null,
   }
-  const scrubRendererStructureKeyRef: { current: string | null } = { current: null }
+  const scrubRendererInputKeyRef: { current: string | null } = { current: null }
   const scrubRenderInFlightRef = { current: false }
   const scrubRenderGenerationRef = { current: 0 }
   const scrubRequestedFrameRef: { current: number | null } = { current: null }
   const bgTransitionRendererRef: { current: PreviewCompositionRenderer | null } = { current: null }
   const bgTransitionInitPromiseRef: { current: Promise<PreviewCompositionRenderer | null> | null } =
     { current: null }
-  const bgTransitionRendererStructureKeyRef: { current: string | null } = { current: null }
+  const bgTransitionRendererInputKeyRef: { current: string | null } = { current: null }
   const bgTransitionRenderInFlightRef = { current: false }
   const scrubPrewarmQueueRef: { current: number[] } = { current: [] }
   const scrubPrewarmQueuedSetRef: { current: Set<number> } = { current: new Set() }
@@ -151,13 +151,13 @@ export function usePreviewRuntimeRefs() {
     scrubPreloadPromiseRef,
     scrubOffscreenCanvasRef,
     scrubOffscreenCtxRef,
-    scrubRendererStructureKeyRef,
+    scrubRendererInputKeyRef,
     scrubRenderInFlightRef,
     scrubRenderGenerationRef,
     scrubRequestedFrameRef,
     bgTransitionRendererRef,
     bgTransitionInitPromiseRef,
-    bgTransitionRendererStructureKeyRef,
+    bgTransitionRendererInputKeyRef,
     bgTransitionRenderInFlightRef,
     scrubPrewarmQueueRef,
     scrubPrewarmQueuedSetRef,

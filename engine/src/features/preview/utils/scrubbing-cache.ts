@@ -302,6 +302,11 @@ class VideoFrameCache {
     return this.cache.has(itemId)
   }
 
+  delete(itemId: string): void {
+    for (const entry of this.cache.get(itemId) ?? []) entry.frame.close()
+    this.cache.delete(itemId)
+  }
+
   get size(): number {
     let total = 0
     for (const entries of this.cache.values()) {
@@ -689,8 +694,9 @@ export class ScrubbingCache {
    * Cache a fully composited frame into Tier 1 + Tier 3.
    * Call after renderFrame() completes.
    *
-   * Tier 1 (GPU) is always populated via copyExternalImageToTexture
-   * (near-free: <0.5ms CPU, GPU handles the copy asynchronously).
+   * Tier 1 (GPU) copies a frame composed on the GPU from that composite.
+   * Any other frame uploads the canvas, which isn't free: it held the main
+   * thread about 4 ms for a panel-sized overlay and 9 ms at 1080p.
    * Tier 3 (RAM) uses createImageBitmap (~2-5ms) and can be skipped
    * during sequential forward playback where mediabunny decode is cheaper.
    *
@@ -780,9 +786,10 @@ export class ScrubbingCache {
     this.publishVramStats()
   }
 
-  /** Clear Tier 2 (per-video last-frame). Call when timeline items change. */
-  invalidateVideoFrames(): void {
-    this.tier2.clear()
+  /** Clear Tier 2 (per-video last-frame), or one item's frames. Call when timeline items change. */
+  invalidateVideoFrames(itemId?: string): void {
+    if (itemId === undefined) this.tier2.clear()
+    else this.tier2.delete(itemId)
   }
 
   // -----------------------------------------------------------------------

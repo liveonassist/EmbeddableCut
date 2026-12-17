@@ -595,7 +595,9 @@ async function startMediabunnyInit(state: VideoRenderStage): Promise<VideoStageR
   // For variable-speed clips during playback, don't block on mediabunny init.
   // The init triggers a keyframe seek that blocks the main thread for 400ms+.
   // Instead, skip this frame (DOM video already drew it or it's invisible).
-  const mediabunnyReadyPromise = rctx.ensureVideoItemReady(item.id)
+  // With the item, a video nothing registered resolves its source here, as a
+  // compound clip's does when it's added or given new media after preload.
+  const mediabunnyReadyPromise = rctx.ensureVideoItemReady(item.id, item)
   state.mediabunnyReadyPromise = mediabunnyReadyPromise
   if (mediabunnyInitAction === 'warm-background-and-skip') {
     void mediabunnyReadyPromise
@@ -860,10 +862,10 @@ async function tryStrictWorkerBitmap(state: VideoRenderStage): Promise<VideoStag
 
 async function tryWarmBackgroundRetry(state: VideoRenderStage): Promise<VideoStageResult> {
   const { ctx, item, transform, frame, rctx, sourceFrameOffset } = state
+  // An item the init registered has no extractor in this stage; the retry finds it.
   if (
     state.mediabunnyInitAction !== 'warm-background-and-continue' ||
-    !state.mediabunnyReadyPromise ||
-    !state.extractor
+    !state.mediabunnyReadyPromise
   ) {
     return undefined
   }
@@ -1166,8 +1168,12 @@ function recordMediabunnySuccess(
     domDrift: state.domVideoDecision.drift,
   })
   state.mediabunnyFailureCountByItem.set(item.id, 0)
-  if (scrubbingCache && capturedFrame) {
+  if (!scrubbingCache || !capturedFrame) return
+  // A decode the item's source changed under captured the old source's frame.
+  if (state.videoExtractors.get(item.id) === state.extractor) {
     scrubbingCache.putVideoFrame(item.id, capturedFrame, capturedSourceTime ?? clampedTime)
+  } else {
+    capturedFrame.close()
   }
 }
 

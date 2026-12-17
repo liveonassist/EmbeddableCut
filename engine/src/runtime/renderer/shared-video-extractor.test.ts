@@ -360,4 +360,61 @@ describe('SharedVideoExtractorPool', () => {
       vi.useRealTimers()
     }
   })
+
+  it('opens a failed source again a while later, waiting longer after each failure', async () => {
+    vi.useFakeTimers()
+    try {
+      const opens = vi.mocked(openVideoSource)
+      opens.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+      const attempts = () => opens.mock.calls.filter(([src]) => src === 'blob:failing').length
+      const pool = new SharedVideoExtractorPool({ openRetryMs: 1000 })
+      const recovered = vi.fn()
+      pool.onSourceRecovered(recovered)
+      const item = pool.getOrCreateItemExtractor('item', 'blob:failing')
+
+      expect(await item.init()).toBe(false)
+      // Asked again before the retry, it answers without opening.
+      expect(await item.init()).toBe(false)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(attempts()).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(attempts()).toBe(2)
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(attempts()).toBe(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(attempts()).toBe(3)
+      expect(recovered).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(attempts()).toBe(4)
+      expect(recovered).toHaveBeenCalledExactlyOnceWith('blob:failing')
+      expect(await item.init()).toBe(true)
+      pool.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops opening a failed source again once it is released, or the pool disposed', async () => {
+    vi.useFakeTimers()
+    try {
+      const opens = vi.mocked(openVideoSource)
+      opens.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+      const attempts = (src: string) => opens.mock.calls.filter((call) => call[0] === src).length
+      const pool = new SharedVideoExtractorPool({ openRetryMs: 1000, idleSourceGraceMs: 5000 })
+      await pool.getOrCreateItemExtractor('released', 'blob:released').init()
+      await pool.getOrCreateItemExtractor('kept', 'blob:kept').init()
+
+      pool.releaseItem('released')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(attempts('blob:released')).toBe(1)
+      expect(attempts('blob:kept')).toBe(2)
+
+      pool.dispose()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(attempts('blob:kept')).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -262,6 +262,7 @@ interface UsePreviewRenderPumpParams {
     pausedTargetFrame?: number,
   ) => TransitionWindow | null
   clearTransitionPlaybackSession: () => void
+  isPlayingInsideTransitionSession: () => boolean
   cacheTransitionSessionFrame: (
     frame: number,
     renderer: FastScrubRenderer,
@@ -352,6 +353,7 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
     getPinnedTransitionElementForItem,
     pinTransitionPlaybackSession,
     clearTransitionPlaybackSession,
+    isPlayingInsideTransitionSession,
     cacheTransitionSessionFrame,
     preparePlaybackTransitionFrame,
     disposeFastScrubRenderer,
@@ -383,6 +385,9 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
   )
 
   let reconcileTransitionWindows: (() => void) | null = null
+  // Whether the overlay was on when the pump last restarted, until the
+  // restarted run has decided what to keep.
+  let restartedFromOverlayRouting: boolean | null = null
 
   $effect(() => {
     let effectDisposed = false
@@ -1417,6 +1422,8 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
           const buffered = transitionSessionBufferedFramesRef.current.get(currentFrame)
           if (buffered) {
             presentation.drawSourceToDisplay(buffered, currentFrame)
+            // Entering the transition, this can be the overlay's first frame.
+            if (!showFastScrubOverlayRef.current) showFastScrubOverlayForFrame()
             scrubOffscreenRenderedFrameRef.current = currentFrame
             lastRafPresentedFrame = currentFrame
             // Pre-start the render loop for the next uncached frame so the
@@ -2585,9 +2592,19 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
 
     // Restart on overlay routing, not on track edits: the initial state reads
     // the transition windows, which every edit rebuilds, and a re-run drops the
-    // transition session with the frames it prepared.
-    void forceFastScrubOverlay
+    // transition session with the frames it prepared, unless playback just
+    // entered that transition.
+    const routedThroughOverlay = forceFastScrubOverlay
     untrack(() => {
+      if (restartedFromOverlayRouting !== null) {
+        // Playing into a transition switches the overlay on: the restarted
+        // pump presents the frames the session buffered for it.
+        const overlaySwitchedOn = !restartedFromOverlayRouting && routedThroughOverlay
+        restartedFromOverlayRouting = null
+        if (!overlaySwitchedOn || !isPlayingInsideTransitionSession()) {
+          clearTransitionPlaybackSession()
+        }
+      }
       const initialPlaybackState = usePlaybackStore.getState()
       const initialRenderedPlayback = usesRenderedPlaybackOverlay(initialPlaybackState)
       if (initialRenderedPlayback) {
@@ -2727,8 +2744,11 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
           }
         }
         const initialFrame = playbackState.previewFrame ?? playbackState.currentFrame
-        scrubRequestedFrameRef.current = initialFrame
-        void pumpRenderLoop()
+        // A frame the kept session buffered is already on screen.
+        if (!transitionSessionBufferedFramesRef.current.has(initialFrame)) {
+          scrubRequestedFrameRef.current = initialFrame
+          void pumpRenderLoop()
+        }
         if (!playbackState.isPlaying && playbackState.previewFrame === null) {
           activeScrubPreseek.primeDecoderAtFrame(initialFrame)
           schedulePausedPlaybackLookahead(initialFrame, 'initial_load', true)
@@ -2798,7 +2818,9 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
       scrubMountedRef.current = false
       resetScrubLoopState()
       clearScheduledTransitionPrepare()
-      clearTransitionPlaybackSession()
+      // The next run decides whether the session survives the restart.
+      if (unmountingRef.current) clearTransitionPlaybackSession()
+      else restartedFromOverlayRouting = routedThroughOverlay
       if (unmountingRef.current) {
         hideAllOverlays()
       }

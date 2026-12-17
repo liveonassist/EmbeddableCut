@@ -892,6 +892,17 @@ export function usePreviewTransitionSessionController(
     return window
   }
 
+  const isPlayingInsideTransitionSession = () => {
+    const sessionWindow = transitionSessionWindowRef.current
+    const playback = usePlaybackStore.getState()
+    return (
+      sessionWindow !== null &&
+      playback.isPlaying &&
+      playback.currentFrame >= sessionWindow.startFrame &&
+      playback.currentFrame < sessionWindow.endFrame
+    )
+  }
+
   const getPinnedTransitionElementForItem = (itemId: string) => {
     const sessionWindow = transitionSessionWindowRef.current
     const sessionClip = getTransitionSessionClip(sessionWindow, itemId)
@@ -1138,6 +1149,7 @@ export function usePreviewTransitionSessionController(
   return {
     clearTransitionPlaybackSession,
     pinTransitionPlaybackSession,
+    isPlayingInsideTransitionSession,
     getPinnedTransitionElementForItem,
     getPausedTransitionPrewarmStartFrame,
     getPlayingAnyTransitionPrewarmStartFrame,

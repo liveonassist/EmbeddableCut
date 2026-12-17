@@ -41,17 +41,12 @@ import {
 import { VideoSourcePool } from '@/runtime/player/video/VideoSourcePool'
 
 // Import subsystems
-import { buildKeyframesMap } from './canvas-keyframes'
 import { getLogicalCanvasSize } from './canvas-render-scale'
 import { type AdjustmentLayerWithTrackOrder } from './canvas-effects'
 import { GpuPipelineManager } from './gpu-pipeline-manager'
 import type { RenderedTaskResult } from './frame-mask-helpers'
 import { FrameRenderPass, type FrameRenderDeps } from './frame-render-pass'
-import {
-  buildMaskFrameIndex,
-  getActiveMasksForFrame,
-  type MaskCanvasSettings,
-} from './canvas-masks'
+import { getActiveMasksForFrame, type MaskCanvasSettings } from './canvas-masks'
 import {
   type CachedGifFrames,
   gifFrameCache,
@@ -74,7 +69,6 @@ import { appendVirtualTranscriptCaptionTrack } from '@/runtime/renderer/deps/cap
 import {
   createFrameCompositionSceneCache,
   type PreviewPathVerticesOverride,
-  resolveCompositionRenderPlan,
   resolveLiveTransitionRenderPlan,
   collectFrameVideoCandidates,
   collectTransitionClipItems,
@@ -105,10 +99,9 @@ import {
   subCompositionRenderDataHasGpuEffects,
 } from './render-engine-predicates'
 import {
-  buildTransitionTrackOrderById,
-  collectTopLevelMediaItems,
-  collectTopLevelVideoItems,
+  indexCompositionRenderInput,
   resolveCompositionRenderTracks,
+  type CompositionRenderInput,
 } from './composition-render-inputs'
 import {
   CANVAS_POOL_OBSERVER_BY_RENDER_MODE,
@@ -307,6 +300,33 @@ export function selectNestedMediaSource({
   sourceUrl: string | null
 }): string | null {
   return (useProxyMedia ? proxyUrl : null) ?? sourceUrl
+}
+
+/**
+ * A compound clip's item as `preload` collected it, with its source or the
+ * media id to resolve one from. `owner` is its media's owner then: an edit
+ * that lets go of the media drops it, and preload then uses none of it.
+ */
+interface SubCompMedia {
+  subItem: TimelineItem
+  src: string
+  owner: object
+}
+interface PendingSubCompMedia {
+  subItem: TimelineItem
+  mediaId: string
+  owner: object
+}
+
+/**
+ * Whether an item shows other media than the one that held its id before: a
+ * replacement keeps the id, and its `src` stays empty until its URL resolves.
+ */
+function readsOtherMedia(
+  before: Pick<ImageItem, 'src' | 'mediaId'>,
+  after: Pick<ImageItem, 'src' | 'mediaId'>,
+): boolean {
+  return before.src !== after.src || before.mediaId !== after.mediaId
 }
 
 function selectFirstMediaSource(candidates: Array<string | null | undefined>): string | null {
@@ -710,6 +730,36 @@ function lottieOverrideSignature(item: {
 // createCompositionRenderer
 // ---------------------------------------------------------------------------
 
+export interface CompositionRendererOptions {
+  mode?: CompositionRendererMode
+  singleFrame?: number
+  signal?: AbortSignal
+  getPreviewTransformOverride?: (itemId: string) => Partial<ResolvedTransform> | undefined
+  getPreviewEffectsOverride?: (itemId: string) => ItemEffect[] | undefined
+  getPreviewCornerPinOverride?: (itemId: string) => TimelineItem['cornerPin'] | undefined
+  getPreviewPathVerticesOverride?: PreviewPathVerticesOverride
+  getLiveItemSnapshot?: (itemId: string) => TimelineItem | undefined
+  getLiveKeyframes?: (itemId: string) => ItemKeyframes | undefined
+  domVideoElementProvider?: (itemId: string) => HTMLVideoElement | null
+  useProxyMedia?: boolean
+  renderText?: boolean
+  /**
+   * Compose a preview frame on the GPU whenever every layer reaches it
+   * without an upload the 2D path doesn't make, not only when its layers
+   * all have GPU effects, with media going to the GPU directly as export's
+   * GPU frames take it. Off by default: in Chrome on NVIDIA under Linux it
+   * measured no faster, as drawing those layers on a 2D canvas costs
+   * nearly nothing there.
+   */
+  composeFramesOnGpu?: boolean
+}
+
+/** The options `updateInput` takes again, as the renderer was created with them. */
+export type CompositionRendererInputOptions = Pick<
+  CompositionRendererOptions,
+  'renderText' | 'useProxyMedia'
+>
+
 /**
  * Creates a composition renderer that can render frames to a canvas
  * with full support for effects, masks, transitions, and keyframe animations.
@@ -718,31 +768,9 @@ export async function createCompositionRenderer(
   composition: CompositionInputProps,
   canvas: OffscreenCanvas,
   ctx: OffscreenCanvasRenderingContext2D,
-  options: {
-    mode?: CompositionRendererMode
-    singleFrame?: number
-    signal?: AbortSignal
-    getPreviewTransformOverride?: (itemId: string) => Partial<ResolvedTransform> | undefined
-    getPreviewEffectsOverride?: (itemId: string) => ItemEffect[] | undefined
-    getPreviewCornerPinOverride?: (itemId: string) => TimelineItem['cornerPin'] | undefined
-    getPreviewPathVerticesOverride?: PreviewPathVerticesOverride
-    getLiveItemSnapshot?: (itemId: string) => TimelineItem | undefined
-    getLiveKeyframes?: (itemId: string) => ItemKeyframes | undefined
-    domVideoElementProvider?: (itemId: string) => HTMLVideoElement | null
-    useProxyMedia?: boolean
-    renderText?: boolean
-    /**
-     * Compose a preview frame on the GPU whenever every layer reaches it
-     * without an upload the 2D path doesn't make, not only when its layers
-     * all have GPU effects, with media going to the GPU directly as export's
-     * GPU frames take it. Off by default: in Chrome on NVIDIA under Linux it
-     * measured no faster, as drawing those layers on a 2D canvas costs
-     * nearly nothing there.
-     */
-    composeFramesOnGpu?: boolean
-  } = {},
+  options: CompositionRendererOptions = {},
 ) {
-  const { fps, transitions = [], backgroundColor = '#000000', keyframes = [] } = composition
+  const { fps } = composition
   const rendererMode = options.mode ?? 'export'
   const executionPolicy = resolveCompositionRendererExecutionPolicy(rendererMode)
   const renderMode = executionPolicy.itemRenderMode
@@ -750,16 +778,21 @@ export async function createCompositionRenderer(
   const useProxyMedia = options.useProxyMedia === true
   const frameMedia =
     options.singleFrame === undefined ? null : singleFrameMediaIds(composition, options.singleFrame)
-  const tracks = resolveCompositionRenderTracks({
-    tracks: frameMedia
+  const resolveTracks = (inputTracks: TimelineTrack[], renderText: boolean | undefined) =>
+    resolveCompositionRenderTracks({
+      tracks: inputTracks,
+      fps,
+      renderText,
+      isComparisonMode,
+      renderMode,
+      useProxy: options.useProxyMedia,
+    })
+  const initialTracks = resolveTracks(
+    frameMedia
       ? await resolveMediaUrls(composition.tracks, { itemIds: frameMedia, useProxy: useProxyMedia })
       : composition.tracks,
-    fps,
-    renderText: options.renderText,
-    isComparisonMode,
-    renderMode,
-    useProxy: options.useProxyMedia,
-  })
+    options.renderText,
+  )
   const getPreviewTransformOverride = options.getPreviewTransformOverride
   const composeFramesOnGpu = options.composeFramesOnGpu === true
   const getPreviewEffectsOverride = options.getPreviewEffectsOverride
@@ -783,15 +816,17 @@ export async function createCompositionRenderer(
   }
   const frameSceneCache = createFrameCompositionSceneCache()
   let frameSceneRevision = 0
+  // The revision the frame in flight started on: a frame whose input changed
+  // under it isn't cached.
+  let frameStartRevision = 0
+  // Bumped by a new input or size. A frame either changed under was drawn
+  // partly from the old one, so it reports itself abandoned
+  // (`wasLastRenderAborted`), where an invalidation for a live edit doesn't.
+  let inputRevision = 0
 
-  const renderPlan = resolveCompositionRenderPlan({ tracks, transitions })
-  const { trackRenderState } = renderPlan
-  const {
-    visibleTrackIds,
-    visibleTracksByOrderDesc: sortedTracks,
-    visibleTracksByOrderAsc: tracksTopToBottom,
-    trackOrderMap,
-  } = trackRenderState
+  // What the renderer took from its input. `updateInput` replaces it whole, and
+  // nothing else holds a part of it, so no part can outlive its input.
+  let input = indexCompositionRenderInput(composition, initialTracks, frameMedia, canvasSettings)
 
   // === PERFORMANCE OPTIMIZATION: Canvas Pool ===
   // Pre-allocate reusable canvases instead of creating new ones per frame
@@ -822,7 +857,7 @@ export async function createCompositionRenderer(
   // Tier 1 copies a frame composed on the GPU over the background the canvas
   // was painted with, read as it's cached, instead of uploading the canvas.
   const opaqueBackground = (): readonly [number, number, number] | null => {
-    const rgba = parseGpuColor(backgroundColor)
+    const rgba = parseGpuColor(input.backgroundColor)
     return rgba?.[3] === 1 ? [rgba[0], rgba[1], rgba[2]] : null
   }
   const cacheRenderedFrame = (frame: number, composite?: GPUTexture | null) => {
@@ -834,7 +869,8 @@ export async function createCompositionRenderer(
     if (
       !scrubbingCache ||
       !frameRenderDeps.scrubbingFrameCacheActive ||
-      frameRenderDeps.activePreviewFallbackUsed
+      frameRenderDeps.activePreviewFallbackUsed ||
+      frameStartRevision !== frameSceneRevision
     ) {
       return
     }
@@ -869,10 +905,8 @@ export async function createCompositionRenderer(
   // pipeline owns the device that every other pipeline derives from.
   const gpu = new GpuPipelineManager()
 
-  // Build lookup maps
-  const keyframesMap = buildKeyframesMap(keyframes)
   const getCurrentKeyframes = (itemId: string): ItemKeyframes | undefined =>
-    getLiveKeyframes?.(itemId) ?? keyframesMap.get(itemId)
+    getLiveKeyframes?.(itemId) ?? input.keyframesMap.get(itemId)
   // EmbeddableCut: a frame resolves each item once, where its scans and tasks
   // asked six to ten times, and a live snapshot equal to the last one is
   // handed out as that same object, so caches keyed by item (the text raster
@@ -886,13 +920,22 @@ export async function createCompositionRenderer(
     lastLiveItemById.set(liveItem.id, liveItem)
     return liveItem
   }
+  // The input the frame in flight began on. Once another replaces it, the frame
+  // loads no media: an item it draws is the old input's, and loading it after
+  // the edit let the item's media go would take the id from the new media.
+  let frameInputRevision = inputRevision
+  const isFrameInputReplaced = () => frameInputRevision !== inputRevision
   const runWithFrameItems = async <T>(render: () => Promise<T>): Promise<T> => {
     const items = new Map<TimelineItem, TimelineItem>()
     frameItems = items
+    frameStartRevision = frameSceneRevision
+    const startInputRevision = inputRevision
+    frameInputRevision = startInputRevision
     try {
       return await render()
     } finally {
       if (frameItems === items) frameItems = null
+      if (inputRevision !== startInputRevision) frameRenderDeps.lastRenderAborted = true
     }
   }
   const getCurrentItem = <TItem extends TimelineItem>(item: TItem): TItem => {
@@ -916,22 +959,19 @@ export async function createCompositionRenderer(
     syncVideoItemRegistration(resolvedVideoItem)
     return resolvedVideoItem as TItem
   }
-  const expressionItemsById = new Map(
-    tracks.flatMap((track) => track.items.map((item) => [item.id, item] as const)),
-  )
   canvasSettings.getExpressionItem = (itemId) =>
-    getLiveItemSnapshot?.(itemId) ?? expressionItemsById.get(itemId)
+    getLiveItemSnapshot?.(itemId) ?? input.expressionItemsById.get(itemId)
   canvasSettings.getExpressionKeyframes = getCurrentKeyframes
   let liveTransitionRenderPlanRevision = -1
-  let liveTransitionRenderPlan = renderPlan
+  let liveTransitionRenderPlan = input.renderPlan
   const getCurrentRenderPlan = () => {
     if (!getLiveItemSnapshot || liveTransitionRenderPlanRevision === frameSceneRevision) {
       return liveTransitionRenderPlan
     }
 
     liveTransitionRenderPlan = resolveLiveTransitionRenderPlan({
-      renderPlan,
-      transitions,
+      renderPlan: input.renderPlan,
+      transitions: input.transitions,
       getCurrentItem,
     })
     liveTransitionRenderPlanRevision = frameSceneRevision
@@ -1043,13 +1083,7 @@ export async function createCompositionRenderer(
     }
   }
 
-  const mediaTracks = frameMedia
-    ? tracks.map((track) => ({
-        ...track,
-        items: track.items.filter((item) => frameMedia.has(item.id)),
-      }))
-    : tracks
-  for (const videoItem of collectTopLevelVideoItems(mediaTracks)) {
+  for (const videoItem of input.topLevelVideoItems) {
     registerTopLevelVideoItem(videoItem)
   }
 
@@ -1059,6 +1093,17 @@ export async function createCompositionRenderer(
   // comparison panels can warm only the exact target dependencies.
   const imageElements = new Map<string, WorkerLoadedImage>()
   const imageLoadByKey = new Map<string, Promise<void>>()
+  // Every load or registration an item starts holds its media's owner. An edit
+  // that lets go of the item's media, replacing or removing it, drops the
+  // owner, and work whose owner went installs nothing. The owner is there from
+  // the first load on, so a removal finds media that hasn't loaded yet.
+  const mediaOwners = new Map<string, object>()
+  const mediaOwner = (itemId: string): object => {
+    let owner = mediaOwners.get(itemId)
+    if (!owner) mediaOwners.set(itemId, (owner = {}))
+    return owner
+  }
+  const ownsMedia = (itemId: string, owner: object) => mediaOwners.get(itemId) === owner
   const exportStills = new Map<string, WorkerLoadedImage>()
   const exportStillSources = new Map<string, string>()
   const animatedImageLoadByKey = new Map<string, Promise<void>>()
@@ -1080,21 +1125,22 @@ export async function createCompositionRenderer(
 
   const ensureLottieItemReady = async (baseItem: LottieItem, signal?: AbortSignal) => {
     if (lottieProvider.get(baseItem.id)) return
+    const owner = mediaOwner(baseItem.id)
     const item = liveLottieItem(baseItem)
     const src = await resolveRendererMediaSource(item, false, signal)
-    if (!src || !isRenderableLottieSrc(src)) return
+    if (!src || !isRenderableLottieSrc(src) || !ownsMedia(item.id, owner)) return
     const signature = lottieOverrideSignature(item)
     const key = `${item.id}\u0000${src}\u0000${signature}`
     const existing = lottieLoadByKey.get(key)
     if (existing) return existing
 
-    const promise = (async () => {
+    const promise: Promise<void> = (async () => {
       throwIfAborted(signal)
       const w = item.sourceWidth && item.sourceWidth > 0 ? item.sourceWidth : 512
       const h = item.sourceHeight && item.sourceHeight > 0 ? item.sourceHeight : 512
       const spec = await resolveLottieRenderSpec(src, item)
       throwIfAborted(signal)
-      if (isDisposed) return
+      if (isDisposed || !ownsMedia(item.id, owner)) return
       await lottieProvider.preload(
         item.id,
         src,
@@ -1107,7 +1153,7 @@ export async function createCompositionRenderer(
       )
       throwIfAborted(signal)
     })().finally(() => {
-      lottieLoadByKey.delete(key)
+      if (lottieLoadByKey.get(key) === promise) lottieLoadByKey.delete(key)
     })
     lottieLoadByKey.set(key, promise)
     return promise
@@ -1122,14 +1168,17 @@ export async function createCompositionRenderer(
     const key = `${item.id}\u0000${src}`
     const existing = animatedImageLoadByKey.get(key)
     if (existing) return existing
-    const promise = (async () => {
+    const owner = mediaOwner(item.id)
+    const promise: Promise<void> = (async () => {
       throwIfAborted(signal)
       const mediaId = item.mediaId ?? item.id
       const frames = isGifFormat(item)
         ? await gifFrameCache.getGifFrames(mediaId, src)
         : await gifFrameCache.getWebpFrames(mediaId, src)
       throwIfAborted(signal)
-      if (!isDisposed) gifFramesMap.set(item.id, frames)
+      if (!isDisposed && ownsMedia(item.id, owner)) {
+        gifFramesMap.set(item.id, frames)
+      }
     })()
       .catch((error) => {
         if (!signal?.aborted) {
@@ -1137,7 +1186,7 @@ export async function createCompositionRenderer(
         }
       })
       .finally(() => {
-        animatedImageLoadByKey.delete(key)
+        if (animatedImageLoadByKey.get(key) === promise) animatedImageLoadByKey.delete(key)
       })
     animatedImageLoadByKey.set(key, promise)
     return promise
@@ -1145,18 +1194,21 @@ export async function createCompositionRenderer(
 
   const ensureImageItemReady = async (baseItem: ImageItem, signal?: AbortSignal) => {
     throwIfAborted(signal)
+    const owner = mediaOwner(baseItem.id)
     const still = exportStillSources.has(baseItem.id)
     const src =
       exportStillSources.get(baseItem.id) ||
       (await waitForImageLoad(signal, () => resolveRendererMediaSource(baseItem, false, signal)))
-    if (!src) return
+    if (!src || !ownsMedia(baseItem.id, owner)) return
     const item = baseItem.src === src ? baseItem : ({ ...baseItem, src } as ImageItem)
     const cache = still ? exportStills : imageElements
     const cacheKey = still ? src : item.id
     const key = still ? src : `${item.id}\u0000${src}`
+    // An export still is shared by source, and an export never takes a new input.
+    const isCurrent = () => !isDisposed && (still || ownsMedia(item.id, owner))
     let loadPromise = imageLoadByKey.get(key)
     if (!cache.has(cacheKey) && !loadPromise) {
-      loadPromise = (async () => {
+      const load: Promise<void> = (async () => {
         throwIfAborted(signal)
         if (hasDom && typeof Image !== 'undefined') {
           await new Promise<void>((resolve, reject) => {
@@ -1174,7 +1226,7 @@ export async function createCompositionRenderer(
             }
             img.onload = () => {
               cleanup()
-              if (!isDisposed) {
+              if (isCurrent()) {
                 cache.set(cacheKey, {
                   source: img,
                   width: img.naturalWidth,
@@ -1200,7 +1252,7 @@ export async function createCompositionRenderer(
           await waitForImageLoad(signal, async () => {
             const bitmap = await createImageBitmap(blob)
             // Bitmap decoding has no signal; close a result that arrives after cancellation.
-            if (signal?.aborted || isDisposed) {
+            if (signal?.aborted || !isCurrent()) {
               bitmap.close()
               return
             }
@@ -1217,9 +1269,10 @@ export async function createCompositionRenderer(
           if (signal?.aborted) throw error
         })
         .finally(() => {
-          imageLoadByKey.delete(key)
+          if (imageLoadByKey.get(key) === load) imageLoadByKey.delete(key)
         })
-      imageLoadByKey.set(key, loadPromise)
+      loadPromise = load
+      imageLoadByKey.set(key, load)
     }
     if (still) {
       await loadPromise
@@ -1256,21 +1309,23 @@ export async function createCompositionRenderer(
   }
 
   const lottieOverridesAreStale = (): boolean =>
-    lottieItems.some(
+    input.lottieItems.some(
       (baseItem) =>
         lottieProvider.getSignature(baseItem.id) !==
         lottieOverrideSignature(liveLottieItem(baseItem)),
     )
   const ensureLottieOverridesFresh = async (): Promise<void> => {
     await Promise.all(
-      lottieItems.map(async (baseItem) => {
+      input.lottieItems.map(async (baseItem) => {
         const item = liveLottieItem(baseItem)
         if (!isRenderableLottieSrc(item.src)) return
         const signature = lottieOverrideSignature(item)
         if (lottieProvider.getSignature(baseItem.id) === signature) return
         const w = item.sourceWidth && item.sourceWidth > 0 ? item.sourceWidth : 512
         const h = item.sourceHeight && item.sourceHeight > 0 ? item.sourceHeight : 512
+        const owner = mediaOwner(baseItem.id)
         const spec = await resolveLottieRenderSpec(item.src, item)
+        if (!ownsMedia(baseItem.id, owner)) return
         await lottieProvider.rebuild(
           baseItem.id,
           item.src,
@@ -1285,22 +1340,13 @@ export async function createCompositionRenderer(
     )
   }
 
-  const { lottieItems, imageItems, gifItems, webpItems } = collectTopLevelMediaItems(mediaTracks)
   // Export image loads start in `preload` so they have its cancellation signal.
   // Comparison panels warm only the exact target dependencies there.
-  const imageLoadPromises =
-    rendererMode === 'preview' ? imageItems.map((imageItem) => preloadImage(imageItem)) : []
-
-  // Collect adjustment layers
-  const adjustmentLayers = renderPlan.visibleAdjustmentLayers as AdjustmentLayerWithTrackOrder[]
-
-  const transitionTrackOrderById = buildTransitionTrackOrderById(
-    renderPlan.transitionWindows,
-    trackOrderMap,
-  )
+  const startImageLoads = () =>
+    rendererMode === 'preview' ? input.imageItems.map((imageItem) => preloadImage(imageItem)) : []
+  let imageLoadPromises = startImageLoads()
 
   const maskSettings: MaskCanvasSettings = canvasSettings
-  const maskFrameIndex = buildMaskFrameIndex(tracks, maskSettings)
 
   // Track which videos successfully use mediabunny (for render decisions)
   const useMediabunny = new Set<string>()
@@ -1311,12 +1357,29 @@ export async function createCompositionRenderer(
   const MEDIABUNNY_DISABLE_THRESHOLD = 4
   const PREWARM_FAILURE_DISABLE_THRESHOLD = 3
   const inFlightInitByItem = new Map<string, Promise<boolean>>()
+  // A source whose open failed can open on the pool's retry, after its items
+  // gave up asking for it: they decode from it again.
+  const stopSourceRecovery = sharedVideoExtractors.onSourceRecovered((src) => {
+    for (const itemId of videoItemIdsBySource.get(src) ?? []) {
+      useMediabunny.add(itemId)
+      mediabunnyDisabledItems.delete(itemId)
+      mediabunnyFailureCountByItem.delete(itemId)
+      mediabunnyInitFailureCountByItem.delete(itemId)
+    }
+  })
 
   function syncVideoItemRegistration(videoItem: VideoItem): void {
-    if (!videoItem.src || (frameMedia && !frameMedia.has(videoItem.id))) return
+    if (frameMedia && !frameMedia.has(videoItem.id)) return
+    // Other media's URL may still be resolving: the old binding mustn't stand in.
+    const bound = videoItemsById.get(videoItem.id)
+    if (bound && bound.mediaId !== videoItem.mediaId) releaseVideoItem(videoItem.id)
+    if (!videoItem.src) return
 
     const prevSrc = videoSourceByItemId.get(videoItem.id)
     if (prevSrc !== videoItem.src) {
+      // Frames decoded from the old source would pass for the new one's. A live
+      // item can move it ahead of the input, so they go here, not in `updateInput`.
+      if (prevSrc) scrubbingCache?.invalidateVideoFrames(videoItem.id)
       useMediabunny.delete(videoItem.id)
       mediabunnyDisabledItems.delete(videoItem.id)
       mediabunnyFailureCountByItem.delete(videoItem.id)
@@ -1424,11 +1487,17 @@ export async function createCompositionRenderer(
     reverseVideoFrameCache,
     imageElements,
     gifFramesMap,
-    ensureImageItemReady: (item) => ensureImageItemReady(item, options.signal),
+    ensureImageItemReady: (item) =>
+      isFrameInputReplaced() ? Promise.resolve() : ensureImageItemReady(item, options.signal),
     lottieProvider,
-    ensureLottieItemReady: (item) => ensureLottieItemReady(item),
-    keyframesMap,
-    adjustmentLayers,
+    ensureLottieItemReady: (item) =>
+      isFrameInputReplaced() ? Promise.resolve() : ensureLottieItemReady(item),
+    get keyframesMap() {
+      return input.keyframesMap
+    },
+    get adjustmentLayers() {
+      return input.adjustmentLayers
+    },
     getPreviewEffectsOverride,
     getPreviewPathVerticesOverride,
     subCompRenderData,
@@ -1463,26 +1532,144 @@ export async function createCompositionRenderer(
     frameRenderDeps.activePreviewFallbackUsed = true
   }
 
+  const forgetMediaLoads = (itemId: string): void => {
+    mediaOwners.delete(itemId)
+    const prefix = `${itemId}\u0000`
+    for (const loads of [imageLoadByKey, animatedImageLoadByKey, lottieLoadByKey]) {
+      for (const key of loads.keys()) if (key.startsWith(prefix)) loads.delete(key)
+    }
+  }
+
+  const releaseVideoItem = (itemId: string): void => {
+    forgetMediaLoads(itemId)
+    scrubbingCache?.invalidateVideoFrames(itemId)
+    const src = videoSourceByItemId.get(itemId)
+    if (src) {
+      sharedVideoExtractors.releaseItem(itemId, src)
+      const ids = videoItemIdsBySource.get(src)
+      ids?.delete(itemId)
+      if (ids?.size === 0) videoItemIdsBySource.delete(src)
+    }
+    videoSourceByItemId.delete(itemId)
+    videoExtractors.delete(itemId)
+    videoItemsById.delete(itemId)
+    useMediabunny.delete(itemId)
+    mediabunnyDisabledItems.delete(itemId)
+    mediabunnyFailureCountByItem.delete(itemId)
+    mediabunnyInitFailureCountByItem.delete(itemId)
+    inFlightInitByItem.delete(itemId)
+    const clipId = fallbackVideoClipIdByItem.get(itemId)
+    if (clipId) {
+      fallbackVideoPool?.releaseClip(clipId)
+      fallbackVideoClipIdByItem.delete(itemId)
+    }
+    videoElements.delete(itemId)
+  }
+
+  const releaseImageItem = (itemId: string): void => {
+    forgetMediaLoads(itemId)
+    const image = imageElements.get(itemId)
+    imageElements.delete(itemId)
+    gifFramesMap.delete(itemId)
+    // An export still is shared by source: `releaseUnusedStills` closes it.
+    if (exportStillSources.delete(itemId)) return
+    if (image && 'close' in image.source && typeof image.source.close === 'function') {
+      image.source.close()
+    }
+  }
+
   // Track the SubComposition identity we last built each entry from so we only
   // rebuild when the Zustand store produced a new reference (effects added,
   // items changed, etc.). Using reference equality keeps the per-frame cost
   // near-zero when nothing edited the sub-comp.
   const subCompRenderDataSource = new Map<string, SubComposition>()
 
-  // EmbeddableCut: the store replaces compositionById on any composition change
-  // and this renderer's tracks are fixed, so an unchanged lookup has nothing new
-  // to reach. Preview refreshes every frame; walking every item each time isn't free.
+  // EmbeddableCut: the store replaces compositionById on any composition change,
+  // and `updateInput` clears this for new tracks, so an unchanged lookup has
+  // nothing new to reach. Preview refreshes every frame; walking every item each
+  // time isn't free.
   let refreshedCompositionById: Record<string, SubComposition> | null = null
   const refreshSubCompRenderData = (compositionById: Record<string, SubComposition>) => {
     if (compositionById === refreshedCompositionById) return
     refreshedCompositionById = compositionById
-    const reachableIds = collectReachableCompositionIdsFromTracks(tracks, compositionById)
+    const reachableIds = collectReachableCompositionIdsFromTracks(input.tracks, compositionById)
     for (const compositionId of reachableIds) {
       const subComp = compositionById[compositionId]
       if (!subComp) continue
-      if (subCompRenderDataSource.get(compositionId) === subComp) continue
+      const previous = subCompRenderDataSource.get(compositionId)
+      if (previous === subComp) continue
+      if (previous) releaseReplacedSubCompMedia(previous, subComp)
       subCompRenderData.set(compositionId, buildSubCompRenderDataEntry(subComp))
       subCompRenderDataSource.set(compositionId, subComp)
+    }
+    releaseUnreachable(reachableIds, compositionById)
+  }
+
+  /**
+   * Lets go of the image, animated frames, video binding or Lottie of a
+   * compound's item that reads another source under the same id, as
+   * `syncTopLevelMedia` does at the top level: they're held by item id, so the
+   * old source would stay. Its next draw loads or registers the new one.
+   */
+  const releaseReplacedSubCompMedia = (previous: SubComposition, next: SubComposition) => {
+    const previousById = new Map(previous.items.map((item) => [item.id, item]))
+    for (const item of next.items) {
+      const before = previousById.get(item.id)
+      if (
+        before?.type !== item.type ||
+        (item.type !== 'image' && item.type !== 'lottie' && item.type !== 'video')
+      ) {
+        continue
+      }
+      if (!readsOtherMedia(before as ImageItem | LottieItem | VideoItem, item)) continue
+      if (item.type === 'image') {
+        releaseImageItem(item.id)
+      } else if (item.type === 'video') {
+        releaseVideoItem(item.id)
+      } else {
+        forgetMediaLoads(item.id)
+        lottieProvider.release(item.id)
+      }
+    }
+  }
+
+  /**
+   * Lets go of what the renderer holds for items and compositions its tracks
+   * no longer reach, top-level or nested: an edit removed them, or a compound
+   * clip that held them. Media every reaching instance shares stays, as it's
+   * held by item id and a source is shared through its items.
+   */
+  const releaseUnreachable = (
+    reachableCompositionIds: readonly string[],
+    compositionById: Record<string, SubComposition>,
+  ): void => {
+    const compositionIds = new Set(reachableCompositionIds)
+    const itemIds = new Set(input.expressionItemsById.keys())
+    for (const compositionId of compositionIds) {
+      for (const item of compositionById[compositionId]?.items ?? []) itemIds.add(item.id)
+    }
+    for (const itemId of [...videoSourceByItemId.keys()]) {
+      if (!itemIds.has(itemId)) releaseVideoItem(itemId)
+    }
+    for (const itemId of new Set([...imageElements.keys(), ...gifFramesMap.keys()])) {
+      if (!itemIds.has(itemId)) releaseImageItem(itemId)
+    }
+    for (const itemId of [...lottieProvider.keys()]) {
+      if (itemIds.has(itemId)) continue
+      forgetMediaLoads(itemId)
+      lottieProvider.release(itemId)
+    }
+    // Media still loading, in none of the maps above.
+    for (const itemId of [...mediaOwners.keys()]) {
+      if (!itemIds.has(itemId)) forgetMediaLoads(itemId)
+    }
+    for (const compositionId of [...subCompRenderData.keys()]) {
+      if (compositionIds.has(compositionId)) continue
+      subCompRenderData.delete(compositionId)
+      subCompRenderDataSource.delete(compositionId)
+    }
+    for (const itemId of [...(itemRenderContext.instanceSubCompRenderDataCache?.keys() ?? [])]) {
+      if (!itemIds.has(itemId)) itemRenderContext.instanceSubCompRenderDataCache?.delete(itemId)
     }
   }
 
@@ -1519,8 +1706,8 @@ export async function createCompositionRenderer(
 
   const collectPrewarmVideoCandidatesForFrame = (frame: number): VideoItem[] =>
     collectFrameVideoCandidates({
-      tracksByOrderAsc: tracksTopToBottom,
-      visibleTrackIds,
+      tracksByOrderAsc: input.tracksTopToBottom,
+      visibleTrackIds: input.visibleTrackIds,
       minFrame: frame - 1,
       maxFrame: frame + 1,
       maxItems: PREWARM_DECODE_MAX_ITEMS,
@@ -1556,8 +1743,9 @@ export async function createCompositionRenderer(
       if (isDisposed) return
       // Intentional side effect: decode readiness is tracked per shared source,
       // while itemResult only reports back for the explicitly requested ids.
-      const allItemsForSource = videoItemIdsBySource.get(src) ?? new Set(ids)
-      for (const itemId of allItemsForSource) {
+      // An item an edit moved to another source while this one opened isn't
+      // ready: drawn before its own source opens, it would clamp to time zero.
+      for (const itemId of videoItemIdsBySource.get(src) ?? []) {
         if (success) {
           useMediabunny.add(itemId)
         } else {
@@ -1586,8 +1774,8 @@ export async function createCompositionRenderer(
     const maxFrame = targetFrame + windowFrames
     const ids: string[] = []
 
-    for (const track of tracks) {
-      if (!visibleTrackIds.has(track.id)) continue
+    for (const track of input.tracks) {
+      if (!input.visibleTrackIds.has(track.id)) continue
       for (const item of track.items ?? []) {
         if (item.type !== 'video') continue
         const start = item.from
@@ -1610,8 +1798,10 @@ export async function createCompositionRenderer(
   ): Promise<boolean> => {
     if (videoExtractors.has(itemId)) return true
     if (!item) return false
+    const owner = mediaOwner(itemId)
     const src = await resolveRendererMediaSource(item, useProxyMedia, signal)
-    if (isDisposed || !src) return false
+    if (isDisposed || !src || !ownsMedia(itemId, owner)) return false
+    if (videoExtractors.has(itemId)) return true
     registerVideoItem(itemId, src)
     videoItemsById.set(itemId, item)
     if (hasDom && !previewStrictDecode) bindFallbackVideoElement(itemId, src)
@@ -1653,7 +1843,8 @@ export async function createCompositionRenderer(
     inFlightInitByItem.set(itemId, promise)
     return promise
   }
-  itemRenderContext.ensureVideoItemReady = ensureVideoItemReady
+  itemRenderContext.ensureVideoItemReady = (itemId, item) =>
+    isFrameInputReplaced() ? Promise.resolve(false) : ensureVideoItemReady(itemId, item)
 
   /**
    * Wires the pre-decoded bitmap cache from the decoder prewarm worker. Resolves
@@ -1712,9 +1903,9 @@ export async function createCompositionRenderer(
    * (enabled GPU effects on the item or inside compound sub-compositions).
    */
   const detectFrameGpuEffects = (frame: number, cutoffOrder: number | null): boolean => {
-    for (const track of sortedTracks) {
+    for (const track of input.sortedTracks) {
       if (cutoffOrder !== null && (track.order ?? 0) > cutoffOrder) continue
-      if (!visibleTrackIds.has(track.id)) continue
+      if (!input.visibleTrackIds.has(track.id)) continue
       for (const baseItem of track.items ?? []) {
         const item = getCurrentItem(baseItem)
         if (frame < item.from || frame >= item.from + item.durationInFrames) continue
@@ -1782,10 +1973,10 @@ export async function createCompositionRenderer(
    * OffscreenCanvas at native animation resolution; frames are drawn on demand.
    */
   const preloadLottieRenderers = async (): Promise<void> => {
-    if (!isComparisonMode && hasDom && lottieItems.length > 0) {
-      getLog().debug('Preloading Lottie animations', { lottieCount: lottieItems.length })
+    if (!isComparisonMode && hasDom && input.lottieItems.length > 0) {
+      getLog().debug('Preloading Lottie animations', { lottieCount: input.lottieItems.length })
       await Promise.all(
-        lottieItems.map(async (lottieItem) => {
+        input.lottieItems.map(async (lottieItem) => {
           try {
             const w =
               lottieItem.sourceWidth && lottieItem.sourceWidth > 0 ? lottieItem.sourceWidth : 512
@@ -1793,8 +1984,9 @@ export async function createCompositionRenderer(
               lottieItem.sourceHeight && lottieItem.sourceHeight > 0 ? lottieItem.sourceHeight : 512
             // Resolve animation/theme + text/color edits before warming so
             // exports reflect them.
+            const owner = mediaOwner(lottieItem.id)
             const spec = await resolveLottieRenderSpec(lottieItem.src, lottieItem)
-            if (isDisposed) return
+            if (isDisposed || !ownsMedia(lottieItem.id, owner)) return
             await lottieProvider.preload(
               lottieItem.id,
               lottieItem.src,
@@ -1819,13 +2011,15 @@ export async function createCompositionRenderer(
 
   /** Loads animated WebP frames via the cache service (main thread only). */
   const preloadAnimatedWebpFrames = async (): Promise<void> => {
-    if (hasDom && webpItems.some((item) => !gifFramesMap.has(item.id))) {
-      getLog().debug('Preloading animated WebP frames', { webpCount: webpItems.length })
+    if (hasDom && input.webpItems.some((item) => !gifFramesMap.has(item.id))) {
+      getLog().debug('Preloading animated WebP frames', { webpCount: input.webpItems.length })
 
-      const webpLoadPromises = webpItems.map(async (webpItem) => {
+      const webpLoadPromises = input.webpItems.map(async (webpItem) => {
         try {
           const mediaId = webpItem.mediaId ?? webpItem.id
+          const owner = mediaOwner(webpItem.id)
           const cachedFrames = await gifFrameCache.getWebpFrames(mediaId, webpItem.src)
+          if (!ownsMedia(webpItem.id, owner)) return
           gifFramesMap.set(webpItem.id, cachedFrames)
           getLog().debug('Animated WebP frames loaded', {
             itemId: webpItem.id.substring(0, 8),
@@ -1848,10 +2042,11 @@ export async function createCompositionRenderer(
    */
   const collectSubCompItemMedia = (
     subItem: TimelineItem,
-    subCompMediaItems: Array<{ subItem: TimelineItem; src: string }>,
-    pendingResolutions: Array<{ subItem: TimelineItem; mediaId: string }>,
+    subCompMediaItems: SubCompMedia[],
+    pendingResolutions: PendingSubCompMedia[],
   ): void => {
     if (subItem.type !== 'video' && subItem.type !== 'image' && subItem.type !== 'lottie') return
+    const owner = mediaOwner(subItem.id)
     if (subItem.mediaId) {
       const src = selectNestedMediaSource({
         useProxyMedia,
@@ -1859,13 +2054,13 @@ export async function createCompositionRenderer(
         sourceUrl: blobUrlManager.get(subItem.mediaId),
       })
       if (src) {
-        subCompMediaItems.push({ subItem, src })
+        subCompMediaItems.push({ subItem, src, owner })
       } else {
-        pendingResolutions.push({ subItem, mediaId: subItem.mediaId })
+        pendingResolutions.push({ subItem, mediaId: subItem.mediaId, owner })
       }
     } else {
       const src = (subItem as VideoItem | ImageItem | LottieItem).src ?? ''
-      if (src) subCompMediaItems.push({ subItem, src })
+      if (src) subCompMediaItems.push({ subItem, src, owner })
     }
   }
 
@@ -1876,14 +2071,18 @@ export async function createCompositionRenderer(
    * collection is narrowed to priority media in place.
    */
   const collectSubCompMedia = (
-    compositionById: Record<string, SubComposition>,
-    subCompMediaItems: Array<{ subItem: TimelineItem; src: string }>,
-    pendingResolutions: Array<{ subItem: TimelineItem; mediaId: string }>,
+    subCompMediaItems: SubCompMedia[],
+    pendingResolutions: PendingSubCompMedia[],
     prioritySubCompMediaItemIds: ReadonlySet<string>,
     signal?: AbortSignal,
   ): void => {
+    // The store as it is now: preload waited for the stages before this one,
+    // and render data built from the store it began with would outlast an
+    // edit made meanwhile, as the refresh skips a store it has seen.
+    const compositionById = useCompositionsStore.getState().compositionById
+    refreshSubCompRenderData(compositionById)
     const reachableCompositionIds = collectReachableCompositionIdsFromTracks(
-      tracks,
+      input.tracks,
       compositionById,
     )
     for (const compositionId of reachableCompositionIds) {
@@ -1898,11 +2097,6 @@ export async function createCompositionRenderer(
             .compositions.map((c) => c.id.substring(0, 8)),
         })
         continue
-      }
-
-      if (subCompRenderDataSource.get(compositionId) !== subComp) {
-        subCompRenderData.set(compositionId, buildSubCompRenderDataEntry(subComp))
-        subCompRenderDataSource.set(compositionId, subComp)
       }
 
       for (const subItem of subComp.items) {
@@ -1924,14 +2118,17 @@ export async function createCompositionRenderer(
 
   /**
    * Registers sub-comp video items with the extractor registry (binding DOM
-   * fallback elements where available). Returns the registered item ids.
+   * fallback elements where available), skipping any whose media an edit let
+   * go of since. Returns the registered item ids.
    */
-  const registerSubCompVideos = (
-    subCompMediaItems: ReadonlyArray<{ subItem: TimelineItem; src: string }>,
-  ): string[] => {
+  const registerSubCompVideos = (subCompMediaItems: readonly SubCompMedia[]): string[] => {
     const subVideoItemIds: string[] = []
-    for (const { subItem, src } of subCompMediaItems) {
-      if (subItem.type === 'video' && !videoExtractors.has(subItem.id)) {
+    for (const { subItem, src, owner } of subCompMediaItems) {
+      if (
+        subItem.type === 'video' &&
+        !videoExtractors.has(subItem.id) &&
+        ownsMedia(subItem.id, owner)
+      ) {
         registerVideoItem(subItem.id, src)
         subVideoItemIds.push(subItem.id)
         if (hasDom && !previewStrictDecode) {
@@ -2013,14 +2210,15 @@ export async function createCompositionRenderer(
 
   /** Resolves deferred sub-comp media URLs, dropping entries that fail to resolve. */
   const resolvePendingSubCompMedia = async (
-    entries: ReadonlyArray<{ subItem: TimelineItem; mediaId: string }>,
+    entries: readonly PendingSubCompMedia[],
     signal?: AbortSignal,
-  ): Promise<Array<{ subItem: TimelineItem; src: string }>> => {
+  ): Promise<SubCompMedia[]> => {
     throwIfAborted(signal)
     const resolved = await Promise.all(
-      entries.map(async ({ subItem, mediaId }) => ({
+      entries.map(async ({ subItem, mediaId, owner }) => ({
         subItem,
         src: await resolveMediaUrl(mediaId),
+        owner,
       })),
     )
     throwIfAborted(signal)
@@ -2033,17 +2231,20 @@ export async function createCompositionRenderer(
    * with preview). Returns the collected items for progress logging.
    */
   const preloadSubCompImagesAndLotties = async (
-    subCompMediaItems: ReadonlyArray<{ subItem: TimelineItem; src: string }>,
+    subCompMediaItems: readonly SubCompMedia[],
     signal?: AbortSignal,
   ): Promise<{ subImageItems: ImageItem[]; subLottieItems: LottieItem[] }> => {
-    const subImageItems = subCompMediaItems.flatMap(({ subItem, src }) =>
-      subItem.type === 'image' ? [{ ...subItem, src } as ImageItem] : [],
-    )
-    const subLottieItems = subCompMediaItems.flatMap(({ subItem, src }) =>
-      subItem.type === 'lottie' ? [{ ...subItem, src } as LottieItem] : [],
-    )
+    // Skip media an edit let go of since collection. A load takes the item's
+    // owner as it starts, so one started right after this check holds the
+    // owner collection took.
+    const owned = (type: 'image' | 'lottie') =>
+      subCompMediaItems.flatMap(({ subItem, src, owner }) =>
+        subItem.type === type && ownsMedia(subItem.id, owner) ? [{ ...subItem, src }] : [],
+      )
+    const subImageItems = owned('image') as ImageItem[]
     await Promise.all(subImageItems.map((item) => preloadImage(item, signal)))
 
+    const subLottieItems = owned('lottie') as LottieItem[]
     if (hasDom && subLottieItems.length > 0) {
       await Promise.all(subLottieItems.map((item) => ensureLottieItemReady(item, signal)))
     }
@@ -2093,7 +2294,7 @@ export async function createCompositionRenderer(
   } => {
     // Prepare masks for this frame
     const activeMasks = getActiveMasksForFrame(
-      maskFrameIndex,
+      input.maskFrameIndex,
       frame,
       maskSettings,
       getCurrentKeyframes,
@@ -2137,7 +2338,7 @@ export async function createCompositionRenderer(
     if (import.meta.env.DEV && frame % 30 === 0) {
       getLog().debug('Rendering frame', {
         frame,
-        tracksCount: sortedTracks.length,
+        tracksCount: input.sortedTracks.length,
         activeMasks: activeMasks.length,
         activeTransitions: activeTransitions.length,
       })
@@ -2200,7 +2401,7 @@ export async function createCompositionRenderer(
   // EmbeddableCut: only once the frame is sure to be drawn, so a frame given up
   // leaves the canvas showing the last one.
   const paintBackground = (): void => {
-    ctx.fillStyle = backgroundColor
+    ctx.fillStyle = input.backgroundColor
     ctx.fillRect(0, 0, canvas.width, canvas.height)
   }
 
@@ -2264,12 +2465,24 @@ export async function createCompositionRenderer(
     canvasSettings,
     maskSettings,
     itemRenderContext,
-    adjustmentLayers,
-    lottieItems,
-    transitionTrackOrderById,
-    sortedTracks,
-    tracksTopToBottom,
-    visibleTrackIds,
+    get adjustmentLayers() {
+      return input.adjustmentLayers
+    },
+    get lottieItems() {
+      return input.lottieItems
+    },
+    get transitionTrackOrderById() {
+      return input.transitionTrackOrderById
+    },
+    get sortedTracks() {
+      return input.sortedTracks
+    },
+    get tracksTopToBottom() {
+      return input.tracksTopToBottom
+    },
+    get visibleTrackIds() {
+      return input.visibleTrackIds
+    },
     setupGpuCompositor,
     previewGpuLayerDevice,
     composeFramesOnGpu,
@@ -2322,6 +2535,35 @@ export async function createCompositionRenderer(
     itemRenderContext.gpuMaskCombinePipeline = null
   }
 
+  /**
+   * Registers the top-level media of a new input that's new or reads another
+   * source; `releaseUnreachable` lets go of what went.
+   */
+  const syncTopLevelMedia = (previous: CompositionRenderInput): void => {
+    for (const videoItem of input.topLevelVideoItems) {
+      const registeredSrc = videoSourceByItemId.get(videoItem.id)
+      if (registeredSrc === undefined) {
+        registerTopLevelVideoItem(videoItem)
+        continue
+      }
+      syncVideoItemRegistration(videoItem)
+    }
+
+    const imageById = new Map(input.imageItems.map((item) => [item.id, item]))
+    for (const item of previous.imageItems) {
+      const next = imageById.get(item.id)
+      if (next && readsOtherMedia(item, next)) releaseImageItem(item.id)
+    }
+    const lottieById = new Map(input.lottieItems.map((item) => [item.id, item]))
+    for (const item of previous.lottieItems) {
+      const next = lottieById.get(item.id)
+      if (!next || !readsOtherMedia(item, next)) continue
+      forgetMediaLoads(item.id)
+      lottieProvider.release(item.id)
+    }
+    imageLoadPromises = startImageLoads()
+  }
+
   return {
     async preload(
       options: {
@@ -2342,7 +2584,7 @@ export async function createCompositionRenderer(
       // top-level media lists) would slip past into the sub-comp preload and export blank.
       const hasCompositionItems =
         collectReachableCompositionIdsFromTracks(
-          tracks,
+          input.tracks,
           useCompositionsStore.getState().compositionById,
         ).length > 0
       if (!hasDom && hasCompositionItems) {
@@ -2357,9 +2599,9 @@ export async function createCompositionRenderer(
       const priorityWindowFrames = Math.max(4, Math.round(options.priorityWindowFrames ?? fps * 4))
       const compositionById = useCompositionsStore.getState().compositionById
       const priorityMediaItemIds = collectPriorityMediaItemIdsForFrames({
-        tracks,
+        tracks: input.tracks,
         frames: priorityFrames,
-        transitionWindows: renderPlan.transitionWindows,
+        transitionWindows: input.renderPlan.transitionWindows,
         fps,
         compositionById,
       })
@@ -2388,12 +2630,12 @@ export async function createCompositionRenderer(
             const topLevelImageLoads = isComparisonMode
               ? selectRendererPreloadItems(
                   rendererMode,
-                  imageItems,
+                  input.imageItems,
                   priorityImageItemIds,
                   (item) => item.id,
                 ).map((item) => ensureImageItemReady(item, signal))
               : rendererMode === 'export'
-                ? imageItems.map((item) => preloadImage(item, signal))
+                ? input.imageItems.map((item) => preloadImage(item, signal))
                 : imageLoadPromises
             await Promise.all(topLevelImageLoads)
             throwIfAborted(signal)
@@ -2402,11 +2644,11 @@ export async function createCompositionRenderer(
         {
           name: 'worker-guards',
           run: async () => {
-            if (!hasDom && (gifItems.length > 0 || webpItems.length > 0)) {
+            if (!hasDom && (input.gifItems.length > 0 || input.webpItems.length > 0)) {
               throw new Error('WORKER_REQUIRES_MAIN_THREAD:animated-image')
             }
 
-            if (!hasDom && lottieItems.length > 0) {
+            if (!hasDom && input.lottieItems.length > 0) {
               throw new Error('WORKER_REQUIRES_MAIN_THREAD:lottie')
             }
           },
@@ -2417,11 +2659,11 @@ export async function createCompositionRenderer(
             const topLevelLottieItems = isComparisonMode
               ? selectRendererPreloadItems(
                   rendererMode,
-                  lottieItems,
+                  input.lottieItems,
                   priorityLottieItemIds,
                   (item) => item.id,
                 )
-              : lottieItems
+              : input.lottieItems
             if (isComparisonMode && hasDom && topLevelLottieItems.length > 0) {
               await Promise.all(
                 topLevelLottieItems.map((item) =>
@@ -2530,9 +2772,9 @@ export async function createCompositionRenderer(
       // Shared across the sub-comp stages below; the fixed stage order keeps
       // the original sequencing (collect → resolve → register → load).
       const subCompState = {
-        items: [] as Array<{ subItem: TimelineItem; src: string }>,
-        pending: [] as Array<{ subItem: TimelineItem; mediaId: string }>,
-        deferredPending: [] as Array<{ subItem: TimelineItem; mediaId: string }>,
+        items: [] as SubCompMedia[],
+        pending: [] as PendingSubCompMedia[],
+        deferredPending: [] as PendingSubCompMedia[],
         resolveDeferredBeforeRegistration: false,
       }
       const prioritySubCompVideoItemIds = new Set(priorityMediaItemIds.video)
@@ -2548,7 +2790,6 @@ export async function createCompositionRenderer(
           name: 'sub-comp-collect',
           run: async () => {
             collectSubCompMedia(
-              compositionById,
               subCompState.items,
               subCompState.pending,
               prioritySubCompMediaItemIds,
@@ -2603,15 +2844,7 @@ export async function createCompositionRenderer(
                 ? []
                 : await resolvePendingSubCompMedia(subCompState.deferredPending, signal)
             subCompState.items.push(...deferredResolvedMedia)
-            for (const { subItem, src } of deferredResolvedMedia) {
-              if (subItem.type === 'video' && !videoExtractors.has(subItem.id)) {
-                registerVideoItem(subItem.id, src)
-                subVideoItemIds.push(subItem.id)
-                if (hasDom && !previewStrictDecode) {
-                  bindFallbackVideoElement(subItem.id, src)
-                }
-              }
-            }
+            subVideoItemIds.push(...registerSubCompVideos(deferredResolvedMedia))
 
             const subVideoPreloadPlan = resolveVideoPreloadPlan(
               rendererMode,
@@ -2713,6 +2946,10 @@ export async function createCompositionRenderer(
       return composite
     },
 
+    /**
+     * Whether the last frame's canvas isn't that frame: its render was
+     * abandoned, or the renderer took a new input or size while it rendered.
+     */
     wasLastRenderAborted() {
       return frameRenderDeps.lastRenderAborted
     },
@@ -2922,6 +3159,75 @@ export async function createCompositionRenderer(
       scrubbingCache?.invalidate(request)
     },
 
+    /**
+     * Renders `next` from now on in place of the input the renderer was
+     * created with, as `createCompositionRenderer` would with these options.
+     * It keeps what the new input can't have made stale: the GPU device and
+     * pipelines, the decoders of the sources it still shows, the loaded media,
+     * text rasters, and GPU layers whose content is the same. It rebuilds what
+     * was indexed from the input, and drops every rendered frame and any frame
+     * decoded from a source that changed or went. Returns false, changing
+     * nothing, where only a new renderer can take the input: another frame
+     * rate, project size or proxy mode, a single-frame renderer, or a
+     * disposed one.
+     */
+    updateInput(
+      next: CompositionInputProps,
+      nextOptions: CompositionRendererInputOptions = {},
+    ): boolean {
+      if (
+        isDisposed ||
+        frameMedia ||
+        next.fps !== fps ||
+        next.width !== canvasSettings.logicalWidth ||
+        next.height !== canvasSettings.logicalHeight ||
+        (nextOptions.useProxyMedia === true) !== useProxyMedia
+      ) {
+        return false
+      }
+      const previous = input
+      input = indexCompositionRenderInput(
+        next,
+        resolveTracks(next.tracks, nextOptions.renderText),
+        frameMedia,
+        canvasSettings,
+      )
+      liveTransitionRenderPlan = input.renderPlan
+      liveTransitionRenderPlanRevision = -1
+      for (const itemId of lastLiveItemById.keys()) {
+        if (!input.expressionItemsById.has(itemId)) lastLiveItemById.delete(itemId)
+      }
+      syncTopLevelMedia(previous)
+      // The tracks may reach compositions the last input didn't.
+      refreshedCompositionById = null
+      refreshSubCompRenderData(useCompositionsStore.getState().compositionById)
+      reverseVideoFrameCache?.dispose()
+      frameSceneRevision += 1
+      inputRevision += 1
+      frameSceneCache.invalidate()
+      scrubbingCache?.invalidate()
+      return true
+    },
+
+    /**
+     * Renders at `width` x `height` from the next frame on, keeping all but
+     * the frames rendered at the old size. The canvas is cleared.
+     */
+    resize(width: number, height: number): void {
+      if (canvas.width === width && canvas.height === height) return
+      canvas.width = width
+      canvas.height = height
+      canvasSettings.width = width
+      canvasSettings.height = height
+      canvasPool.resize(width, height)
+      // Its layers are textures of the old size.
+      frameRenderPass.dispose()
+      frameSceneRevision += 1
+      inputRevision += 1
+      frameSceneCache.invalidate()
+      scrubbingCache?.invalidate()
+    },
+
     /** Get the scrubbing cache instance for stats/GPU wiring. */
     getScrubbingCache(): ScrubbingCache | null {
       return scrubbingCache
@@ -2960,6 +3266,7 @@ export async function createCompositionRenderer(
     dispose() {
       isDisposed = true
       inFlightInitByItem.clear()
+      stopSourceRecovery()
 
       // Clean up mediabunny video extractors
       for (const [itemId, src] of videoSourceByItemId) {

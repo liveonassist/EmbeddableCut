@@ -58,17 +58,6 @@
       ]
     },
     {
-      "path": "engine/src/runtime/renderer/shared-video-extractor.ts",
-      "reason": "SharedVideoExtractorPool is consumed through the client renderer's pool abstraction; dispose releases every extractor lane during renderer teardown.",
-      "members": [
-        {
-          "parentName": "SharedVideoExtractorPool",
-          "memberName": "dispose",
-          "kind": "class_method"
-        }
-      ]
-    },
-    {
       "path": "engine/src/runtime/renderer/gpu-media-uploads.ts",
       "reason": "EmbeddableCut: reached through ItemRenderContext.gpuMediaUploads, an optional field the analysis doesn't follow.",
       "members": [

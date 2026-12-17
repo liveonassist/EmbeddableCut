@@ -1,11 +1,46 @@
 // @vitest-environment node
 
-import { describe, expect, it } from 'vite-plus/test'
-import { mapTimelineFrameToLottieFrame, isRenderableLottieSrc } from './lottie-frame-provider'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import {
+  LottieExportProvider,
+  mapTimelineFrameToLottieFrame,
+  isRenderableLottieSrc,
+} from './lottie-frame-provider'
 import {
   registerObjectUrl,
   unregisterObjectUrl,
 } from '@/infrastructure/browser/object-url-registry'
+
+// Each dotlottie instance loads when a test says so.
+const dotLottie = vi.hoisted(() => ({
+  instances: [] as Array<{ src?: string; load: () => void; destroyed: boolean }>,
+}))
+vi.mock('@lottiefiles/dotlottie-web', () => ({
+  DotLottie: class {
+    static setWasmUrl() {}
+    isLoaded = false
+    private readonly state: { src?: string; load: () => void; destroyed: boolean }
+    private onLoad: (() => void) | null = null
+    constructor(config: { src?: string }) {
+      this.state = {
+        src: config.src,
+        destroyed: false,
+        load: () => {
+          this.isLoaded = true
+          this.onLoad?.()
+        },
+      }
+      dotLottie.instances.push(this.state)
+    }
+    addEventListener(type: string, listener: () => void) {
+      if (type === 'load') this.onLoad = listener
+    }
+    setFrame() {}
+    destroy() {
+      this.state.destroyed = true
+    }
+  },
+}))
 
 // Base input: project fps === animation fps and totalFrames 100, so 1 project
 // frame maps to 1 lottie frame at speed 1 (elapsed === localFrame).
@@ -104,5 +139,83 @@ describe('isRenderableLottieSrc', () => {
 
     unregisterObjectUrl(liveUrl)
     expect(isRenderableLottieSrc(liveUrl)).toBe(false)
+  })
+})
+
+describe('LottieExportProvider', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor(
+          readonly width: number,
+          readonly height: number,
+        ) {}
+      },
+    )
+  })
+
+  afterEach(() => {
+    dotLottie.instances.length = 0
+    vi.unstubAllGlobals()
+  })
+
+  const settles = (promise: Promise<void>) =>
+    Promise.race([
+      promise.then(() => 'settled'),
+      new Promise((resolve) => setTimeout(() => resolve('pending'), 50)),
+    ])
+  const loaded = async (count: number) => {
+    await vi.waitFor(() => expect(dotLottie.instances).toHaveLength(count))
+    return dotLottie.instances[count - 1]!
+  }
+
+  it('settles a preload whose renderer was released before it loaded', async () => {
+    const provider = new LottieExportProvider()
+    const preload = provider.preload('anim', 'https://x/a.json', 64, 64)
+    await loaded(1)
+
+    provider.release('anim')
+    expect(await settles(preload)).toBe('settled')
+    expect(provider.get('anim')).toBeUndefined()
+  })
+
+  it('installs nothing from a rebuild of a key released while it loaded', async () => {
+    const provider = new LottieExportProvider()
+    const preload = provider.preload('anim', 'https://x/a.json', 64, 64, undefined, 'plain')
+    ;(await loaded(1)).load()
+    await preload
+    const rebuild = provider.rebuild('anim', 'https://x/a.json', 64, 64, '{}', 'recoloured')
+    const rebuilt = await loaded(2)
+
+    provider.release('anim')
+    rebuilt.load()
+    await rebuild
+    expect(provider.get('anim')).toBeUndefined()
+    expect(rebuilt.destroyed).toBe(true)
+  })
+
+  it('lists a key whose first renderer is still loading, so releasing what it lists voids it', async () => {
+    const provider = new LottieExportProvider()
+    const rebuild = provider.rebuild('anim', 'https://x/a.json', 64, 64, undefined, 'plain')
+    const building = await loaded(1)
+
+    for (const key of [...provider.keys()]) provider.release(key)
+    building.load()
+    await rebuild
+    expect(provider.get('anim')).toBeUndefined()
+    expect(building.destroyed).toBe(true)
+  })
+
+  it('installs nothing from a rebuild still loading when it is destroyed', async () => {
+    const provider = new LottieExportProvider()
+    const rebuild = provider.rebuild('anim', 'https://x/a.json', 64, 64, undefined, 'plain')
+    const building = await loaded(1)
+
+    provider.destroy()
+    building.load()
+    await rebuild
+    expect(provider.get('anim')).toBeUndefined()
+    expect(building.destroyed).toBe(true)
   })
 })
