@@ -321,7 +321,9 @@ export class VideoFrameExtractor {
     return {
       success: true,
       capturedFrame: await this.captureCurrentOrientedFrame(),
-      capturedSourceTime: this.currentSample ? this.currentSample.timestamp - this.timeOrigin : null,
+      capturedSourceTime: this.currentSample
+        ? this.currentSample.timestamp - this.timeOrigin
+        : null,
     }
   }
 
@@ -487,10 +489,7 @@ export class VideoFrameExtractor {
     const streamStart =
       adaptiveStart !== null
         ? adaptiveStart + this.timeOrigin
-        : Math.max(
-            this.timeOrigin,
-            startTimestamp - VideoFrameExtractor.STREAM_BACKTRACK_SECONDS,
-          )
+        : Math.max(this.timeOrigin, startTimestamp - VideoFrameExtractor.STREAM_BACKTRACK_SECONDS)
     if (reason === 'recover') {
       log.debug('Restarting mediabunny sample stream', {
         itemId: this.itemId,

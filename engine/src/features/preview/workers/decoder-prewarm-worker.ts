@@ -153,8 +153,7 @@ async function getExtractor(
       // Only an MP4's index is free: walking a remote HLS stream's (or MPEG-TS
       // file's) key packets would download all of it.
       const indexed =
-        !/^https?:/.test(src) ||
-        (await input.getFormat()) instanceof mediabunny.IsobmffInputFormat
+        !/^https?:/.test(src) || (await input.getFormat()) instanceof mediabunny.IsobmffInputFormat
       if (indexed && !keyframeIndexBySrc.has(src)) {
         try {
           const eps = new mediabunny.EncodedPacketSink(videoTrack)
@@ -315,11 +314,10 @@ function resetSampleIterator(state: ExtractorState, startTimestamp: number): voi
   // decoding a range. Starting at the requested presentation timestamp keeps
   // that necessary GOP decode inside the sink without yielding a keyframe-to-
   // target runway that this worker would only close and discard.
-  state.sampleIterator = state.sink.samples(Math.max(0, startTimestamp), Infinity) as AsyncGenerator<
-    WorkerSample,
-    void,
-    unknown
-  >
+  state.sampleIterator = state.sink.samples(
+    Math.max(0, startTimestamp),
+    Infinity,
+  ) as AsyncGenerator<WorkerSample, void, unknown>
   state.iteratorDone = false
   state.lastRequestedTimestamp = null
 }
@@ -676,10 +674,7 @@ self.onmessage = async (event: MessageEvent) => {
     if (src) {
       activePreviewGenerationBySrc.set(
         src,
-        Math.max(
-          activePreviewGenerationBySrc.get(src) ?? 0,
-          Number(msg.generation) || 0,
-        ),
+        Math.max(activePreviewGenerationBySrc.get(src) ?? 0, Number(msg.generation) || 0),
       )
     }
     return
@@ -739,10 +734,7 @@ self.onmessage = async (event: MessageEvent) => {
   if (isActivePreviewRequest) {
     activePreviewGenerationBySrc.set(
       msg.src,
-      Math.max(
-        activePreviewGenerationBySrc.get(msg.src) ?? 0,
-        Number(msg.generation) || 0,
-      ),
+      Math.max(activePreviewGenerationBySrc.get(msg.src) ?? 0, Number(msg.generation) || 0),
     )
   }
 
