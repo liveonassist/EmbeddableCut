@@ -24,3 +24,8 @@ export {
   snapSourceTime,
 } from '@/runtime/composition-runtime/utils/video-timing'
 export { resolveTrackRenderState } from '@/runtime/composition-runtime/utils/scene-assembly'
+export {
+  isVideoSyncTargetDiscontinuity,
+  planVideoFrameCallbackCorrection,
+  shouldUpdateVideoPlaybackRate,
+} from '@/runtime/composition-runtime/utils/video-sync-plan'

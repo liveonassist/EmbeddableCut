@@ -154,7 +154,7 @@
       let frameHeight: number | undefined
 
       if (previewBridge.captureCanvasSource) {
-        const canvasSource = await previewBridge.captureCanvasSource()
+        const canvasSource = await previewBridge.captureCanvasSource({ fullResolution: true })
         if (canvasSource) {
           frameBlob = await canvasToBlob(canvasSource, 'image/png')
           frameWidth = canvasSource.width

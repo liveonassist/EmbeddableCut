@@ -86,9 +86,10 @@ export function usePreviewRuntimeRefs() {
   const transitionExitElementsRef: { current: Map<string, HTMLVideoElement | null> } = {
     current: new Map(),
   }
-  const transitionSessionStallCountRef: { current: Map<string, { ct: number; count: number }> } = {
-    current: new Map(),
-  }
+  // The source time each pinned transition element was last synced to, and when.
+  const transitionSessionSyncTargetsRef: {
+    current: Map<string, { targetTime: number; atMs: number }>
+  } = { current: new Map() }
   const transitionSessionBufferedFramesRef: { current: Map<number, OffscreenCanvas> } = {
     current: new Map(),
   }
@@ -116,6 +117,9 @@ export function usePreviewRuntimeRefs() {
     current: null,
   }
   const captureScaleCanvasRef: { current: HTMLCanvasElement | null } = { current: null }
+  // Bumped with every displayed-frame update, which follows every draw to the
+  // display canvas, so a capture can tell the display hasn't changed.
+  const displayPresentSerialRef = { current: 0 }
 
   const transitionSessionControllerRefs = $derived.by(() => ({
     ensureFastScrubRendererRef,
@@ -130,7 +134,7 @@ export function usePreviewRuntimeRefs() {
     transitionSessionWindowRef,
     transitionSessionPinnedElementsRef,
     transitionExitElementsRef,
-    transitionSessionStallCountRef,
+    transitionSessionSyncTargetsRef,
     transitionSessionBufferedFramesRef,
     transitionPrewarmPromiseRef,
     transitionSessionTraceRef,
@@ -173,6 +177,7 @@ export function usePreviewRuntimeRefs() {
     captureInFlightRef,
     captureImageDataInFlightRef,
     captureScaleCanvasRef,
+    displayPresentSerialRef,
     resumeScrubLoopRef,
     scrubMountedRef,
     lastPausedPrearmTargetRef,
@@ -212,7 +217,7 @@ export function usePreviewRuntimeRefs() {
     transitionPrepareTimeoutRef,
     transitionSessionWindowRef,
     transitionSessionPinnedElementsRef,
-    transitionSessionStallCountRef,
+    transitionSessionSyncTargetsRef,
     transitionSessionBufferedFramesRef,
     transitionPrewarmPromiseRef,
     transitionSessionTraceRef,
@@ -240,6 +245,7 @@ export function usePreviewRuntimeRefs() {
     transitionSessionBufferedFramesRef,
     lastPausedPrearmTargetRef,
     lastPlayingPrearmTargetRef,
+    displayPresentSerialRef,
     get transitionSessionControllerRefs() {
       return transitionSessionControllerRefs
     },

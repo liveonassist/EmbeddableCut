@@ -64,6 +64,7 @@ type TransitionRenderer = {
   renderFrame: (frame: number) => Promise<void>
   prewarmFrame: (frame: number) => Promise<void>
   setDomVideoElementProvider?: (provider: (itemId: string) => HTMLVideoElement | null) => void
+  wasLastRenderAborted?: () => boolean
 }
 
 interface UsePreviewTransitionSessionControllerParams {
@@ -97,7 +98,7 @@ interface UsePreviewTransitionSessionControllerParams {
   transitionSessionWindowRef: { current: ResolvedTransitionWindow<TimelineItem> | null }
   transitionSessionPinnedElementsRef: { current: Map<string, HTMLVideoElement | null> }
   transitionExitElementsRef: { current: Map<string, HTMLVideoElement | null> }
-  transitionSessionStallCountRef: { current: Map<string, { ct: number; count: number }> }
+  transitionSessionSyncTargetsRef: { current: Map<string, { targetTime: number; atMs: number }> }
   transitionSessionBufferedFramesRef: { current: Map<number, OffscreenCanvas> }
   transitionPrewarmPromiseRef: { current: Promise<void> | null }
   transitionSessionTraceRef: { current: TransitionPreviewSessionTrace | null }
@@ -739,6 +740,7 @@ function ensureTransitionElementPlaying({
     playback,
   })
 
+  const wasHeld = element.dataset.transitionHold === '1'
   element.dataset.transitionHold = '1'
   synchronizePlayingTransitionRamp(element, transitionState)
   if (shouldPrepositionIncoming && transitionState) {
@@ -747,11 +749,12 @@ function ensureTransitionElementPlaying({
   }
 
   delete element.dataset.transitionPrearm
-  transitionSafePlay(
-    element,
+  const nominalRate =
     transitionState?.playbackRate ??
-      getBrowserMediaPlaybackRate(clip?.speed ?? 1, playback.playbackRate),
-  )
+    getBrowserMediaPlaybackRate(clip?.speed ?? 1, playback.playbackRate)
+  // Once a held element plays, the pump's drift correction owns its rate;
+  // the renderer reads the element every frame and would undo the nudge.
+  transitionSafePlay(element, wasHeld && !element.paused ? element.playbackRate : nominalRate)
 }
 
 export function usePreviewTransitionSessionController(
@@ -782,13 +785,29 @@ export function usePreviewTransitionSessionController(
     transitionSessionWindowRef,
     transitionSessionPinnedElementsRef,
     transitionExitElementsRef,
-    transitionSessionStallCountRef,
+    transitionSessionSyncTargetsRef,
     transitionSessionBufferedFramesRef,
     transitionPrewarmPromiseRef,
     transitionSessionTraceRef,
     transitionTelemetryRef,
   } = $derived(params())
   const pausedTransitionRenderRetryCleanupRef = { current: new Map<HTMLVideoElement, () => void>() }
+
+  // Snapshots the buffer dropped or a cleared session left, drawn over rather
+  // than allocating a frame-sized canvas for every buffered frame. Buffered
+  // frames are only drawn synchronously, so a dropped one is free.
+  const spareSnapshots: OffscreenCanvas[] = []
+  const getMaxBufferedFrames = () =>
+    playbackTransitionPrerenderRunwayFrames + playbackTransitionCooldownFrames + 2
+  const releaseSnapshot = (snapshot: OffscreenCanvas) => {
+    if (spareSnapshots.length < getMaxBufferedFrames()) spareSnapshots.push(snapshot)
+  }
+  const clearBufferedFrames = () => {
+    for (const snapshot of transitionSessionBufferedFramesRef.current.values()) {
+      releaseSnapshot(snapshot)
+    }
+    transitionSessionBufferedFramesRef.current.clear()
+  }
 
   const clearTransitionPlaybackSession = () => {
     completeTransitionSessionTrace(
@@ -810,8 +829,8 @@ export function usePreviewTransitionSessionController(
     }
     transitionExitElementsRef.current = new Map(transitionSessionPinnedElementsRef.current)
     transitionSessionPinnedElementsRef.current.clear()
-    transitionSessionStallCountRef.current.clear()
-    transitionSessionBufferedFramesRef.current.clear()
+    transitionSessionSyncTargetsRef.current.clear()
+    clearBufferedFrames()
     transitionPrewarmPromiseRef.current = null
     clearPausedTransitionRenderRetries(pausedTransitionRenderRetryCleanupRef.current)
   }
@@ -869,7 +888,7 @@ export function usePreviewTransitionSessionController(
       retryCleanupByElement: pausedTransitionRenderRetryCleanupRef.current,
       requestRender: requestPausedTransitionRender,
     })
-    transitionSessionBufferedFramesRef.current.clear()
+    clearBufferedFrames()
     return window
   }
 
@@ -942,26 +961,32 @@ export function usePreviewTransitionSessionController(
     })
   }
 
-  // The snapshot the buffer last dropped, drawn over rather than allocating a
-  // frame-sized canvas for every buffered frame. Buffered frames are only
-  // drawn synchronously, so a dropped one is free.
-  let droppedSnapshot: OffscreenCanvas | null = null
+  // Buffers what `renderer` just drew for `frame`. A render it abandoned left
+  // an older frame on the canvas, and one that outlived the session it began
+  // in drew for another transition: neither is buffered.
+  const cacheTransitionSessionFrame = (
+    frame: number,
+    renderer: TransitionRenderer,
+    sessionWindow: TransitionWindow | null,
+    source: OffscreenCanvas | null = scrubOffscreenCanvasRef.current,
+  ) => {
+    if (!source || !sessionWindow || transitionSessionWindowRef.current !== sessionWindow) return
+    if (renderer.wasLastRenderAborted?.()) return
 
-  const cacheTransitionSessionFrame = (frame: number) => {
-    const offscreen = scrubOffscreenCanvasRef.current
-    if (!offscreen || !transitionSessionWindowRef.current) return
-
-    const reusable =
-      droppedSnapshot?.width === offscreen.width && droppedSnapshot.height === offscreen.height
-    const snapshot = reusable
-      ? droppedSnapshot!
-      : new OffscreenCanvas(offscreen.width, offscreen.height)
-    droppedSnapshot = null
+    let snapshot: OffscreenCanvas | undefined
+    while (!snapshot && spareSnapshots.length > 0) {
+      const spare = spareSnapshots.pop()!
+      if (spare.width === source.width && spare.height === source.height) snapshot = spare
+    }
+    const reusable = snapshot !== undefined
+    snapshot ??= new OffscreenCanvas(source.width, source.height)
     const snapshotCtx = snapshot.getContext('2d')
     if (!snapshotCtx) return
 
     if (reusable) snapshotCtx.clearRect(0, 0, snapshot.width, snapshot.height)
-    snapshotCtx.drawImage(offscreen, 0, 0)
+    snapshotCtx.drawImage(source, 0, 0)
+    const replaced = transitionSessionBufferedFramesRef.current.get(frame)
+    if (replaced) releaseSnapshot(replaced)
     transitionSessionBufferedFramesRef.current.set(frame, snapshot)
     const trace = transitionSessionTraceRef.current
     if (trace) {
@@ -980,19 +1005,23 @@ export function usePreviewTransitionSessionController(
       }
     }
 
-    const maxBufferedFrames =
-      playbackTransitionPrerenderRunwayFrames + playbackTransitionCooldownFrames + 2
-    while (transitionSessionBufferedFramesRef.current.size > maxBufferedFrames) {
+    while (transitionSessionBufferedFramesRef.current.size > getMaxBufferedFrames()) {
       const oldestFrame = transitionSessionBufferedFramesRef.current.keys().next().value
       if (oldestFrame === undefined) break
-      droppedSnapshot = transitionSessionBufferedFramesRef.current.get(oldestFrame) ?? null
+      const dropped = transitionSessionBufferedFramesRef.current.get(oldestFrame)
+      if (dropped) releaseSnapshot(dropped)
       transitionSessionBufferedFramesRef.current.delete(oldestFrame)
     }
   }
 
   const preparePlaybackTransitionFrame = async (targetFrame: number): Promise<boolean> => {
     if (targetFrame < 0) return false
-    if (scrubOffscreenRenderedFrameRef.current === targetFrame) {
+    // A preparation that rendered its runway leaves the shared canvas on the
+    // runway's last frame, so it's known by the start frame it buffered.
+    if (
+      scrubOffscreenRenderedFrameRef.current === targetFrame ||
+      transitionSessionBufferedFramesRef.current.has(targetFrame)
+    ) {
       return true
     }
     if (
@@ -1012,7 +1041,9 @@ export function usePreviewTransitionSessionController(
         scrubRenderInFlightRef.current = true
       }
       try {
-        pinTransitionPlaybackSession(getTransitionWindowByStartFrame(targetFrame))
+        const sessionWindow = pinTransitionPlaybackSession(
+          getTransitionWindowByStartFrame(targetFrame),
+        )
         const prepareStartedAtMs = performance.now()
         const trace = transitionSessionTraceRef.current
         if (trace) {
@@ -1039,24 +1070,38 @@ export function usePreviewTransitionSessionController(
           isComplexTransitionStart,
           isPlaying: usePlaybackStore.getState().isPlaying,
         })
+        // The shared canvas is labelled with each frame kept from it. An
+        // abandoned render or a changed session ends the preparation and
+        // leaves the canvas unlabelled, whatever it held before.
+        const keepRenderedFrame = (frame: number) => {
+          if (
+            renderer.wasLastRenderAborted?.() ||
+            transitionSessionWindowRef.current !== sessionWindow
+          ) {
+            scrubOffscreenRenderedFrameRef.current = null
+            return false
+          }
+          scrubOffscreenRenderedFrameRef.current = frame
+          cacheTransitionSessionFrame(frame, renderer, sessionWindow)
+          return true
+        }
         if (!prerenderPlan.renderTargetAfterRunway) {
           await renderer.renderFrame(prerenderPlan.targetFrame.frame)
-          cacheTransitionSessionFrame(prerenderPlan.targetFrame.frame)
+          if (!keepRenderedFrame(prerenderPlan.targetFrame.frame)) return false
         }
         for (const runwayFrame of prerenderPlan.runwayFrames) {
           if (runwayFrame.action === 'render-and-cache') {
             await renderer.renderFrame(runwayFrame.frame)
-            cacheTransitionSessionFrame(runwayFrame.frame)
+            if (!keepRenderedFrame(runwayFrame.frame)) return false
           } else {
             await renderer.prewarmFrame(runwayFrame.frame)
           }
         }
         if (prerenderPlan.renderTargetAfterRunway) {
           await renderer.renderFrame(prerenderPlan.targetFrame.frame)
-          cacheTransitionSessionFrame(prerenderPlan.targetFrame.frame)
+          if (!keepRenderedFrame(prerenderPlan.targetFrame.frame)) return false
         }
         if (!scrubMountedRef.current) return false
-        scrubOffscreenRenderedFrameRef.current = targetFrame
         const finishedAtMs = performance.now()
         if (trace) {
           trace.lastPrepareMs = Math.max(0, finishedAtMs - prepareStartedAtMs)

@@ -282,6 +282,29 @@ function itemNeedsWindowedOverlayContent(
   return false
 }
 
+function getPreviewEffectsByItemId(
+  preview: ReturnType<typeof useGizmoStore.getState>['preview'],
+): ReadonlyMap<string, ItemEffect[]> | undefined {
+  if (!preview) return undefined
+  const effectsByItemId = new Map<string, ItemEffect[]>()
+  for (const [itemId, itemPreview] of Object.entries(preview)) {
+    if (Array.isArray(itemPreview.effects)) effectsByItemId.set(itemId, itemPreview.effects)
+  }
+  return effectsByItemId
+}
+
+function haveSamePreviewEffects(
+  a: ReadonlyMap<string, ItemEffect[]> | undefined,
+  b: ReadonlyMap<string, ItemEffect[]> | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b || a.size !== b.size) return false
+  for (const [itemId, effects] of a) {
+    if (b.get(itemId) !== effects) return false
+  }
+  return true
+}
+
 export function buildContinuousPreviewOverlayIndex(
   items: TimelineItem[],
   transitions: Transition[],
@@ -570,23 +593,27 @@ export function useGpuEffectsOverlay(getFps: () => number) {
       const transitions = useTransitionsStore.getState().transitions
       const compositionById = useCompositionsStore.getState().compositionById
       const preview = useGizmoStore.getState().preview
+      // A gizmo drag replaces the preview on every pointer move, but only its
+      // effects feed the index.
+      let effectsChanged = false
+      if (preview !== indexedPreview) {
+        indexedPreview = preview
+        const nextEffects = getPreviewEffectsByItemId(preview)
+        if (!haveSamePreviewEffects(previewEffectsByItemId, nextEffects)) {
+          previewEffectsByItemId = nextEffects
+          effectsChanged = true
+        }
+      }
       if (
         overlayIndex &&
+        !effectsChanged &&
         indexedItems === items &&
         indexedTransitions === transitions &&
-        indexedCompositions === compositionById &&
-        indexedPreview === preview
+        indexedCompositions === compositionById
       ) {
         return { compositionById, overlayIndex, previewEffectsByItemId }
       }
 
-      previewEffectsByItemId = preview
-        ? new Map(
-            Object.entries(preview)
-              .filter(([, itemPreview]) => Array.isArray(itemPreview.effects))
-              .map(([itemId, itemPreview]) => [itemId, itemPreview.effects!]),
-          )
-        : undefined
       overlayIndex = buildContinuousPreviewOverlayIndex(
         items,
         transitions,
@@ -596,7 +623,6 @@ export function useGpuEffectsOverlay(getFps: () => number) {
       indexedItems = items
       indexedTransitions = transitions
       indexedCompositions = compositionById
-      indexedPreview = preview
       return { compositionById, overlayIndex, previewEffectsByItemId }
     }
 

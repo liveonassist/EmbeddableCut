@@ -45,6 +45,8 @@ export interface PreviewPresentationGateDeps {
   recordPresentation: (frame: number, usedFallback: boolean) => void
   settleActiveRenderTarget: (frame: number) => void
   markColdStartVisibleFrame: (frame: number) => void
+  /** Whether a drag is previewing an edit, presenting a frame per pointer move. */
+  isLiveEditing: () => boolean
 }
 
 export interface PreviewPresentationGate {
@@ -249,7 +251,11 @@ export function createPreviewPresentationGate(
       playbackState.previewFrame === null &&
       playbackState.currentFrame === renderedFrame
     ) {
-      if (source !== committedPreviewSnapshot.canvas) {
+      if (deps.isLiveEditing()) {
+        // A full copy per pointer move: the first frame presented after the
+        // drag takes the snapshot, and until then these pixels are outdated.
+        committedPreviewSnapshot.frame = null
+      } else if (source !== committedPreviewSnapshot.canvas) {
         captureCommittedSnapshot(renderedFrame)
       }
       deps.settleActiveRenderTarget(renderedFrame)

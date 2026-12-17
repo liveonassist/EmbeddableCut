@@ -623,6 +623,8 @@
         const canvasSourceFn = usePreviewBridgeStore.getState().captureCanvasSource
         if (canvasSourceFn) {
           const source = await canvasSourceFn({
+            width: isPlayingRef.current ? SAMPLE_WIDTH_PLAYING : SAMPLE_WIDTH_PAUSED,
+            height: isPlayingRef.current ? SAMPLE_HEIGHT_PLAYING : SAMPLE_HEIGHT_PAUSED,
             fresh: isPlayingRef.current,
             preferRenderedFrame: true,
           })

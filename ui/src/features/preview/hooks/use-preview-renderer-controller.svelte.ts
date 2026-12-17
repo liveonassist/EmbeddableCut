@@ -74,6 +74,12 @@ function wasRendererFrameAborted(renderer: PreviewCompositionRenderer): boolean 
   return 'wasLastRenderAborted' in renderer && renderer.wasLastRenderAborted?.() === true
 }
 
+// A held scrub's stand-in for a frame still decoding is drawn at the
+// preview's size, or from the proxy: not a frame to save.
+function didRendererDrawFallback(renderer: PreviewCompositionRenderer): boolean {
+  return 'wasLastRenderFallback' in renderer && renderer.wasLastRenderFallback?.() === true
+}
+
 function itemOccupiesFrame(item: TimelineItem | undefined, frame: number): boolean {
   return Boolean(
     item &&
@@ -107,6 +113,43 @@ function hasItemChangeAtFrame(
     }
   }
   return false
+}
+
+type CanvasSize = { width: number; height: number }
+
+function serializeCaptures<T>(
+  getPending: () => { current: Promise<T> | null },
+  capture: (options?: CaptureOptions) => Promise<T>,
+) {
+  let active: CaptureOptions | undefined
+  return async (options?: CaptureOptions): Promise<T> => {
+    const pending = getPending()
+    while (pending.current) {
+      if (
+        !options?.fresh &&
+        options?.fullResolution === active?.fullResolution &&
+        options?.preferRenderedFrame === active?.preferRenderedFrame &&
+        options?.width === active?.width &&
+        options?.height === active?.height &&
+        options?.format === active?.format &&
+        options?.quality === active?.quality
+      ) {
+        return pending.current
+      }
+      await pending.current.catch(() => null)
+    }
+
+    // A display snapshot can finish without yielding. Clear its promise only
+    // after publishing it, and never clear a replacement after a renderer reset.
+    active = options
+    const task = capture(options)
+    pending.current = task
+    try {
+      return await task
+    } finally {
+      if (pending.current === task) pending.current = null
+    }
+  }
 }
 
 interface UsePreviewRendererControllerParams {
@@ -163,6 +206,7 @@ interface UsePreviewRendererControllerParams {
   captureInFlightRef: { current: Promise<string | null> | null }
   captureImageDataInFlightRef: { current: Promise<ImageData | null> | null }
   captureScaleCanvasRef: { current: HTMLCanvasElement | null }
+  displayPresentSerialRef: { current: number }
   resumeScrubLoopRef: { current: () => void }
   scrubMountedRef: { current: boolean }
   lastPausedPrearmTargetRef: { current: number | null }
@@ -243,6 +287,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     captureInFlightRef,
     captureImageDataInFlightRef,
     captureScaleCanvasRef,
+    displayPresentSerialRef,
     resumeScrubLoopRef,
     scrubMountedRef,
     lastPausedPrearmTargetRef,
@@ -747,8 +792,11 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
 
   const renderOffscreenFrame = async (
     targetFrame: number,
-    options: { useLiveDomProvider?: boolean } = {},
+    options: { useLiveDomProvider?: boolean; exact?: boolean } = {},
   ): Promise<OffscreenCanvas | null> => {
+    const drewStandIn = (renderer: PreviewCompositionRenderer) =>
+      options.exact === true && didRendererDrawFallback(renderer)
+
     if (domTextScrubOverlayEnabled) {
       const renderer = await ensureLiveScopeCaptureRenderer()
       const offscreen = liveScopeCaptureCanvasRef.current
@@ -762,7 +810,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         )
       }
       await renderer.renderFrame(targetFrame)
-      if (wasRendererFrameAborted(renderer)) return null
+      if (wasRendererFrameAborted(renderer) || drewStandIn(renderer)) return null
       return offscreen
     }
 
@@ -787,7 +835,11 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
           isPlayingForCapture ? getBestDomVideoElementForItem : undefined,
         )
       }
-      if (scrubOffscreenRenderedFrameRef.current !== targetFrame || isPlayingForCapture) {
+      if (
+        scrubOffscreenRenderedFrameRef.current !== targetFrame ||
+        isPlayingForCapture ||
+        drewStandIn(renderer)
+      ) {
         await renderer.renderFrame(targetFrame)
         if (wasRendererFrameAborted(renderer)) {
           scrubOffscreenRenderedFrameRef.current = null
@@ -795,7 +847,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         }
         scrubOffscreenRenderedFrameRef.current = targetFrame
       }
-      return offscreen
+      return drewStandIn(renderer) ? null : offscreen
     })
   }
 
@@ -1259,30 +1311,70 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
   const captureDisplaySnapshotCanvasRef: { current: OffscreenCanvas | null } = { current: null }
   const captureLiveScopeSnapshotCanvasRef: { current: OffscreenCanvas | null } = { current: null }
 
+  const getCaptureSnapshotCanvas = (
+    ref: { current: OffscreenCanvas | null },
+    width: number,
+    height: number,
+  ): OffscreenCanvas => {
+    if (!ref.current || ref.current.width !== width || ref.current.height !== height) {
+      ref.current = new OffscreenCanvas(width, height)
+    }
+    return ref.current
+  }
+
+  // A sampled capture is drawn at the size asked for, which for the scopes is
+  // a fraction of the frame.
+  const getCaptureSize = (options: CaptureOptions | undefined, fallback: CanvasSize) =>
+    options?.fullResolution
+      ? fallback
+      : {
+          width: Math.max(2, Math.round(options?.width ?? fallback.width)),
+          height: Math.max(2, Math.round(options?.height ?? fallback.height)),
+        }
+
+  const copyCaptureSnapshot = (
+    ref: { current: OffscreenCanvas | null },
+    source: OffscreenCanvas,
+    options: CaptureOptions | undefined,
+  ): OffscreenCanvas | null => {
+    const { width, height } = getCaptureSize(options, source)
+    const snapshot = getCaptureSnapshotCanvas(ref, width, height)
+    const snapshotCtx = snapshot.getContext('2d')
+    if (!snapshotCtx) return null
+    snapshotCtx.clearRect(0, 0, width, height)
+    snapshotCtx.drawImage(source, 0, 0, width, height)
+    return snapshot
+  }
+
+  let displaySnapshotSerial: number | null = null
+
+  // The overlay on screen already shows the frame a rendered-frame capture
+  // asks for, so copy it rather than render it again; and while nothing new
+  // reaches the display, hand back the last copy.
   const captureRenderedDisplaySnapshot = (options?: CaptureOptions): OffscreenCanvas | null => {
-    if (domTextScrubOverlayEnabled) return null
-    if (!options?.preferRenderedFrame || !usePlaybackStore.getState().isPlaying) {
-      return null
-    }
-    if (usePreviewBridgeStore.getState().displayedFrame === null) {
-      return null
-    }
+    if (domTextScrubOverlayEnabled || !options?.preferRenderedFrame) return null
+    if (!showFastScrubOverlayRef.current && !showPlaybackTransitionOverlayRef.current) return null
+    if (usePreviewBridgeStore.getState().displayedFrame === null) return null
     const displayCanvas = scrubCanvasRef.current
     if (!displayCanvas || displayCanvas.width <= 0 || displayCanvas.height <= 0) {
       return null
     }
 
-    const targetWidth = Math.max(1, playerRenderSize.width)
-    const targetHeight = Math.max(1, playerRenderSize.height)
-
-    let snapshot = captureDisplaySnapshotCanvasRef.current
-    if (!snapshot || snapshot.width !== targetWidth || snapshot.height !== targetHeight) {
-      snapshot = new OffscreenCanvas(targetWidth, targetHeight)
-      captureDisplaySnapshotCanvasRef.current = snapshot
+    const { width, height } = getCaptureSize(options, playerRenderSize)
+    const previous = captureDisplaySnapshotCanvasRef.current
+    const serial = displayPresentSerialRef.current
+    if (
+      previous?.width === width &&
+      previous.height === height &&
+      displaySnapshotSerial === serial
+    ) {
+      return previous
     }
+    const snapshot = getCaptureSnapshotCanvas(captureDisplaySnapshotCanvasRef, width, height)
     const snapshotCtx = snapshot.getContext('2d')
     if (!snapshotCtx) return null
-    copyPreviewDisplayCanvasContent(displayCanvas, snapshotCtx)
+    copyPreviewDisplayCanvasContent(displayCanvas, snapshotCtx, renderSize)
+    displaySnapshotSerial = serial
     return snapshot
   }
 
@@ -1304,41 +1396,67 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     await renderer.renderFrame(targetFrame)
     if (wasRendererFrameAborted(renderer)) return null
 
-    let snapshot = captureLiveScopeSnapshotCanvasRef.current
-    if (!snapshot || snapshot.width !== offscreen.width || snapshot.height !== offscreen.height) {
-      snapshot = new OffscreenCanvas(offscreen.width, offscreen.height)
-      captureLiveScopeSnapshotCanvasRef.current = snapshot
-    }
-    const snapshotCtx = snapshot.getContext('2d')
-    if (!snapshotCtx) return null
-    snapshotCtx.clearRect(0, 0, snapshot.width, snapshot.height)
-    snapshotCtx.drawImage(offscreen, 0, 0)
-    return snapshot
+    return copyCaptureSnapshot(captureLiveScopeSnapshotCanvasRef, offscreen, options)
   }
 
-  const captureCurrentFrame = async (options?: CaptureOptions): Promise<string | null> => {
-    if (captureInFlightRef.current) {
-      if (options?.fresh) {
-        await captureInFlightRef.current.catch(() => null)
-      } else {
-        return captureInFlightRef.current
-      }
+  // The overlay renders at the panel's size. A frame asked for at full
+  // resolution renders once on a renderer of its own at the project's size.
+  const renderFullResolutionFrame = async (
+    targetFrame: number,
+  ): Promise<OffscreenCanvas | null> => {
+    if (typeof OffscreenCanvas === 'undefined' || isResolving) return null
+    const canvas = new OffscreenCanvas(playerRenderSize.width, playerRenderSize.height)
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    const { createCompositionRenderer } = await importCompositionRenderer()
+    const renderer = await createCompositionRenderer(fastScrubInputProps, canvas, ctx, {
+      mode: 'preview',
+      singleFrame: targetFrame,
+      useProxyMedia: useProxy,
+      getPreviewTransformOverride,
+      getPreviewEffectsOverride,
+      getPreviewCornerPinOverride,
+      getPreviewPathVerticesOverride,
+      getLiveItemSnapshot,
+      getLiveKeyframes,
+    })
+    try {
+      // Only the frame's own media has to load before it renders.
+      await new Promise<void>((resolve) => {
+        void renderer
+          .preload({
+            priorityFrame: targetFrame,
+            priorityWindowFrames: 1,
+            onPriorityMediaReady: resolve,
+          })
+          .catch(() => {})
+          .finally(resolve)
+      })
+      await renderer.renderFrame(targetFrame)
+      return wasRendererFrameAborted(renderer) || didRendererDrawFallback(renderer) ? null : canvas
+    } finally {
+      renderer.dispose()
     }
+  }
 
-    if (captureInFlightRef.current) {
-      return captureInFlightRef.current
-    }
+  const needsFullResolutionRender = (options?: CaptureOptions) =>
+    options?.fullResolution === true &&
+    (renderSize.width < playerRenderSize.width || renderSize.height < playerRenderSize.height)
 
-    const task = (async () => {
+  const captureCurrentFrame = serializeCaptures(
+    () => captureInFlightRef,
+    async (options) => {
       try {
         const targetFrame = resolveCaptureTargetFrame(options)
-        const offscreen =
-          (await captureLiveScopeRenderedSnapshot(options)) ??
-          captureRenderedDisplaySnapshot(options) ??
-          (await renderOffscreenFrame(targetFrame, {
-            useLiveDomProvider:
-              !options?.preferRenderedFrame || usePlaybackStore.getState().isPlaying,
-          }))
+        const offscreen = needsFullResolutionRender(options)
+          ? await renderFullResolutionFrame(targetFrame)
+          : (captureRenderedDisplaySnapshot(options) ??
+            (await captureLiveScopeRenderedSnapshot(options)) ??
+            (await renderOffscreenFrame(targetFrame, {
+              useLiveDomProvider:
+                !options?.preferRenderedFrame || usePlaybackStore.getState().isPlaying,
+              exact: options?.fullResolution,
+            })))
         if (!offscreen) return null
 
         const format = options?.format ?? 'image/jpeg'
@@ -1391,40 +1509,24 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       } catch (error) {
         logger.warn('Failed to capture frame:', error)
         return null
-      } finally {
-        captureInFlightRef.current = null
       }
-    })()
+    },
+  )
 
-    captureInFlightRef.current = task
-    return task
-  }
-
-  const captureCurrentFrameImageData = async (
-    options?: CaptureOptions,
-  ): Promise<ImageData | null> => {
-    if (captureImageDataInFlightRef.current) {
-      if (options?.fresh) {
-        await captureImageDataInFlightRef.current.catch(() => null)
-      } else {
-        return captureImageDataInFlightRef.current
-      }
-    }
-
-    if (captureImageDataInFlightRef.current) {
-      return captureImageDataInFlightRef.current
-    }
-
-    const task = (async () => {
+  const captureCurrentFrameImageData = serializeCaptures(
+    () => captureImageDataInFlightRef,
+    async (options) => {
       try {
         const targetFrame = resolveCaptureTargetFrame(options)
-        const offscreen =
-          (await captureLiveScopeRenderedSnapshot(options)) ??
-          captureRenderedDisplaySnapshot(options) ??
-          (await renderOffscreenFrame(targetFrame, {
-            useLiveDomProvider:
-              !options?.preferRenderedFrame || usePlaybackStore.getState().isPlaying,
-          }))
+        const offscreen = needsFullResolutionRender(options)
+          ? await renderFullResolutionFrame(targetFrame)
+          : (captureRenderedDisplaySnapshot(options) ??
+            (await captureLiveScopeRenderedSnapshot(options)) ??
+            (await renderOffscreenFrame(targetFrame, {
+              useLiveDomProvider:
+                !options?.preferRenderedFrame || usePlaybackStore.getState().isPlaying,
+              exact: options?.fullResolution,
+            })))
         if (!offscreen) return null
 
         const targetWidth = Math.max(2, Math.round(options?.width ?? offscreen.width))
@@ -1435,7 +1537,9 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
 
         if (!shouldScale) {
           const offscreenCtx =
-            scrubOffscreenCtxRef.current ?? offscreen.getContext('2d', { willReadFrequently: true })
+            offscreen === scrubOffscreenCanvasRef.current
+              ? scrubOffscreenCtxRef.current
+              : offscreen.getContext('2d', { willReadFrequently: true })
           if (!offscreenCtx) return null
           return offscreenCtx.getImageData(0, 0, offscreen.width, offscreen.height)
         }
@@ -1458,61 +1562,48 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       } catch (error) {
         logger.warn('Failed to capture raw frame:', error)
         return null
-      } finally {
-        captureImageDataInFlightRef.current = null
       }
-    })()
-
-    captureImageDataInFlightRef.current = task
-    return task
-  }
+    },
+  )
 
   const captureSnapshotCanvasRef: { current: OffscreenCanvas | null } = { current: null }
 
-  const captureCanvasSource = async (
-    options?: CaptureOptions,
-  ): Promise<OffscreenCanvas | HTMLCanvasElement | null> => {
-    if (captureCanvasSourceInFlightRef.current) {
-      if (options?.fresh) {
-        await captureCanvasSourceInFlightRef.current.catch(() => null)
-      } else {
-        return captureCanvasSourceInFlightRef.current
-      }
-    }
-
-    if (captureCanvasSourceInFlightRef.current) {
-      return captureCanvasSourceInFlightRef.current
-    }
-
-    const task = (async () => {
+  const captureCanvasSource = serializeCaptures(
+    () => captureCanvasSourceInFlightRef,
+    async (options) => {
       try {
-        const liveScopeSnapshot = await captureLiveScopeRenderedSnapshot(options)
-        if (liveScopeSnapshot) return liveScopeSnapshot
+        if (needsFullResolutionRender(options)) {
+          return await renderFullResolutionFrame(resolveCaptureTargetFrame(options))
+        }
         const displaySnapshot = captureRenderedDisplaySnapshot(options)
         if (displaySnapshot) return displaySnapshot
+        const liveScopeSnapshot = await captureLiveScopeRenderedSnapshot(options)
+        if (liveScopeSnapshot) return liveScopeSnapshot
 
         const targetFrame = resolveCaptureTargetFrame(options)
         const useLiveDomProvider =
           !options?.preferRenderedFrame || usePlaybackStore.getState().isPlaying
+        const exact = options?.fullResolution === true
         if (domTextScrubOverlayEnabled) {
-          const offscreen = await renderOffscreenFrame(targetFrame, { useLiveDomProvider })
+          const offscreen = await renderOffscreenFrame(targetFrame, { useLiveDomProvider, exact })
           if (!offscreen) return null
-          let snapshot = captureSnapshotCanvasRef.current
-          if (
-            !snapshot ||
-            snapshot.width !== offscreen.width ||
-            snapshot.height !== offscreen.height
-          ) {
-            snapshot = new OffscreenCanvas(offscreen.width, offscreen.height)
-            captureSnapshotCanvasRef.current = snapshot
-          }
-          const snapshotCtx = snapshot.getContext('2d')
-          if (!snapshotCtx) return null
-          snapshotCtx.clearRect(0, 0, snapshot.width, snapshot.height)
-          snapshotCtx.drawImage(offscreen, 0, 0)
-          return snapshot
+          return copyCaptureSnapshot(captureSnapshotCanvasRef, offscreen, options)
         }
+        const drewStandIn = (renderer: PreviewCompositionRenderer | null) =>
+          exact && renderer !== null && didRendererDrawFallback(renderer)
         const isPlayingForCapture = useLiveDomProvider && usePlaybackStore.getState().isPlaying
+        const renderedOffscreen = scrubOffscreenCanvasRef.current
+        if (
+          !isPlayingForCapture &&
+          renderedOffscreen &&
+          scrubOffscreenRenderedFrameRef.current === targetFrame &&
+          !scrubRenderInFlightRef.current &&
+          !drewStandIn(scrubRendererRef.current)
+        ) {
+          // Nothing is drawing the shared canvas and it already holds the
+          // frame: no render to serialize with the pump.
+          return copyCaptureSnapshot(captureSnapshotCanvasRef, renderedOffscreen, options)
+        }
 
         if (
           scrubOffscreenRenderedFrameRef.current !== targetFrame ||
@@ -1547,7 +1638,11 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
               isPlayingForCapture ? getBestDomVideoElementForItem : undefined,
             )
           }
-          if (scrubOffscreenRenderedFrameRef.current !== targetFrame || isPlayingForCapture) {
+          if (
+            scrubOffscreenRenderedFrameRef.current !== targetFrame ||
+            isPlayingForCapture ||
+            drewStandIn(renderer)
+          ) {
             await renderer.renderFrame(targetFrame)
             if (wasRendererFrameAborted(renderer)) {
               scrubOffscreenRenderedFrameRef.current = null
@@ -1555,33 +1650,16 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
             }
             scrubOffscreenRenderedFrameRef.current = targetFrame
           }
+          if (drewStandIn(renderer)) return null
 
-          let snapshot = captureSnapshotCanvasRef.current
-          if (
-            !snapshot ||
-            snapshot.width !== offscreen.width ||
-            snapshot.height !== offscreen.height
-          ) {
-            snapshot = new OffscreenCanvas(offscreen.width, offscreen.height)
-            captureSnapshotCanvasRef.current = snapshot
-          }
-          const snapshotCtx = snapshot.getContext('2d')
-          if (!snapshotCtx) return null
-          snapshotCtx.clearRect(0, 0, snapshot.width, snapshot.height)
-          snapshotCtx.drawImage(offscreen, 0, 0)
-          return snapshot
+          return copyCaptureSnapshot(captureSnapshotCanvasRef, offscreen, options)
         })
       } catch (error) {
         logger.warn('Failed to capture canvas source:', error)
         return null
-      } finally {
-        captureCanvasSourceInFlightRef.current = null
       }
-    })()
-
-    captureCanvasSourceInFlightRef.current = task
-    return task
-  }
+    },
+  )
 
   usePreviewCaptureBridge(() => ({
     captureCurrentFrame,

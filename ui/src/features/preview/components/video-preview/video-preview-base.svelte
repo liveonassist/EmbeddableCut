@@ -30,6 +30,7 @@
   import { usePreviewPlaybackController } from '../../hooks/use-preview-playback-controller.svelte'
   import { usePreviewRenderPump } from '../../hooks/use-preview-render-pump-controller.svelte'
   import { usePreviewRendererController } from '../../hooks/use-preview-renderer-controller.svelte'
+  import { usePreviewRenderSize } from '../../hooks/use-preview-render-size.svelte'
   import { usePreviewRuntimeRefs } from '../../hooks/use-preview-runtime-refs.svelte'
   import { usePreviewSourceWarm } from '../../hooks/use-preview-source-warm.svelte'
   import { usePreviewTransitionModel } from '../../hooks/use-preview-transition-model.svelte'
@@ -155,11 +156,16 @@
   const isSpatialEffectEditing = select(useSpatialEffectEditorStore, (s) => s.isEditing)
   const setCaptureFrame = usePreviewBridgeStore.getState().setCaptureFrame
   const setCaptureFrameImageData = usePreviewBridgeStore.getState().setCaptureFrameImageData
-  const setDisplayedFrame = usePreviewBridgeStore.getState().setDisplayedFrame
+  const setBridgeDisplayedFrame = usePreviewBridgeStore.getState().setDisplayedFrame
+  const setDisplayedFrame = (frame: number | null) => {
+    previewRuntimeRefs.displayPresentSerialRef.current += 1
+    setBridgeDisplayedFrame(frame)
+  }
 
   const previewOverlayController = usePreviewOverlayController(() => ({
     bypassPreviewSeekRef,
     setDisplayedFrame,
+    onScrubOverlayReleased: () => customPlayer.flushPreviewWarmSeek(),
   }))
   const {
     isRenderedOverlayVisible,
@@ -255,7 +261,6 @@
     proxyReadyCount,
     blobUrlVersion,
     project,
-    playerSize,
   }))
   const {
     playbackVideoSourceSpans,
@@ -265,7 +270,6 @@
     totalFrames,
     inputProps,
     playerRenderSize,
-    renderSize,
     fastScrubScaledTracks,
     fastScrubScaledKeyframes,
     fastScrubInputProps,
@@ -560,6 +564,23 @@
     resolvePendingSeekLatency,
   }))
   const { handleFrameChange, handlePlayStateChange } = $derived(previewPlaybackController)
+  const userPreviewQuality = select(usePlaybackStore, (s) => s.previewQuality)
+  const previewRenderSize = usePreviewRenderSize(() => ({
+    projectSize,
+    playerSize,
+    userQuality: userPreviewQuality.current,
+    adaptiveQualityCap: previewPlaybackController.adaptiveQualityCap,
+    hasRenderer: () => {
+      const refs = previewRuntimeRefs.rendererControllerRefs
+      return (
+        refs.scrubRendererRef.current !== null ||
+        refs.scrubInitPromiseRef.current !== null ||
+        refs.bgTransitionRendererRef.current !== null ||
+        splitAfterRendererRef.current !== null
+      )
+    },
+  }))
+  const renderSize = $derived(previewRenderSize.current)
 
   const handleStageFrameChange = (frame: number) => {
       const nextFrame = Math.max(0, Math.round(frame))

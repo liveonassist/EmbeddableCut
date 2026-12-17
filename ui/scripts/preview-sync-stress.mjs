@@ -39,6 +39,9 @@ for (let runIndex = 1; runIndex <= runs; runIndex += 1) {
     cwd: process.cwd(),
     encoding: 'utf8',
     env: process.env,
+    // The suite's warnings alone come close to spawnSync's 1 MiB default; a
+    // run past it failed with ENOBUFS, whatever its tests did.
+    maxBuffer: 64 * 1024 * 1024,
     shell: true,
   });
 

@@ -13,6 +13,8 @@ import { PREVIEW_PERF_RENDER_SOURCE_HISTORY_MAX } from '@/features/preview/utils
 interface UsePreviewOverlayControllerParams {
   bypassPreviewSeekRef: { current: boolean }
   setDisplayedFrame: (frame: number | null) => void
+  /** Runs when the scrub overlay stops covering the Player, which must show the frame. */
+  onScrubOverlayReleased: () => void
 }
 
 interface UsePreviewOverlayControllerResult {
@@ -31,7 +33,7 @@ interface UsePreviewOverlayControllerResult {
 export function usePreviewOverlayController(
   params: () => UsePreviewOverlayControllerParams,
 ): UsePreviewOverlayControllerResult {
-  const { bypassPreviewSeekRef, setDisplayedFrame } = $derived(params())
+  const { bypassPreviewSeekRef, setDisplayedFrame, onScrubOverlayReleased } = $derived(params())
   let showFastScrubOverlay = $state.raw(false)
   const setShowFastScrubOverlay = (
     next:
@@ -67,9 +69,11 @@ export function usePreviewOverlayController(
   const renderSourceHistoryRef: { current: RenderSourceSwitchEntry[] } = { current: [] }
 
   const hideFastScrubOverlay = () => {
+    const wasCoveringPlayer = bypassPreviewSeekRef.current
     showFastScrubOverlayRef.current = false
     setShowFastScrubOverlay(false)
     bypassPreviewSeekRef.current = false
+    if (wasCoveringPlayer) onScrubOverlayReleased()
   }
 
   const hidePlaybackTransitionOverlay = () => {
@@ -86,11 +90,13 @@ export function usePreviewOverlayController(
   }
 
   const showPlaybackTransitionOverlayForFrame = () => {
+    const wasCoveringPlayer = bypassPreviewSeekRef.current
     showFastScrubOverlayRef.current = false
     setShowFastScrubOverlay(false)
     showPlaybackTransitionOverlayRef.current = true
     setShowPlaybackTransitionOverlay(true)
     bypassPreviewSeekRef.current = false
+    if (wasCoveringPlayer) onScrubOverlayReleased()
   }
 
   const isRenderedOverlayVisible = $derived(showFastScrubOverlay || showPlaybackTransitionOverlay)

@@ -173,12 +173,14 @@ export function drawSourceToPreviewDisplayCanvas(
   }
 }
 
+/** Copies the rendered image, `renderSize` without the edge overscan, scaled to the target. */
 export function copyPreviewDisplayCanvasContent(
   sourceCanvas: HTMLCanvasElement,
   targetCtx: OffscreenCanvasRenderingContext2D,
+  renderSize: PreviewCanvasSize,
 ): void {
-  const padX = Math.max(0, Math.round((sourceCanvas.width - targetCtx.canvas.width) / 2))
-  const padY = Math.max(0, Math.round((sourceCanvas.height - targetCtx.canvas.height) / 2))
+  const padX = Math.max(0, Math.round((sourceCanvas.width - renderSize.width) / 2))
+  const padY = Math.max(0, Math.round((sourceCanvas.height - renderSize.height) / 2))
   const contentWidth = Math.max(1, sourceCanvas.width - padX * 2)
   const contentHeight = Math.max(1, sourceCanvas.height - padY * 2)
 

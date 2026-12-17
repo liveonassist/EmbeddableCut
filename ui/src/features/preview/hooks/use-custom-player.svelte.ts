@@ -124,6 +124,16 @@ export function useCustomPlayer(
 
   const schedulePreviewWarmSeek = (targetFrame: number) => {
     pendingPreviewWarmSeekTargetRef.current = targetFrame
+    if (bypassPreviewSeekRef?.current === true) {
+      // The overlay shows the scrub and the worker decodes its frames; seeking
+      // the hidden Player too would decode every target twice. It seeks once,
+      // when the scrub ends or the overlay hands the frame back.
+      if (previewWarmSeekTimerRef.current !== null) {
+        clearTimeout(previewWarmSeekTimerRef.current)
+        previewWarmSeekTimerRef.current = null
+      }
+      return
+    }
 
     const nowMs = performance.now()
     const elapsedMs = nowMs - lastPreviewWarmSeekAtRef.current
@@ -346,5 +356,6 @@ export function useCustomPlayer(
 
   return {
     ignorePlayerUpdatesRef,
+    flushPreviewWarmSeek,
   }
 }

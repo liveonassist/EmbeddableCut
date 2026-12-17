@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 import { untrack } from 'svelte'
-import { getBestDomVideoElementForItem } from '@/features/preview/deps/composition-runtime'
+import {
+  getBestDomVideoElementForItem,
+  isVideoSyncTargetDiscontinuity,
+  planVideoFrameCallbackCorrection,
+  shouldUpdateVideoPlaybackRate,
+} from '@/features/preview/deps/composition-runtime'
 import type { PlayerRef } from '@/features/preview/deps/player-core'
 import { getGlobalVideoSourcePool } from '@/features/preview/deps/player-pool'
 import { usePlaybackStore } from '@/shared/state/playback'
@@ -178,6 +183,10 @@ type PreviewPerfState = {
   scrubUpdates: number
 }
 
+function getRendererCanvas(renderer: FastScrubRenderer): OffscreenCanvas | null {
+  return 'getCanvas' in renderer ? renderer.getCanvas() : null
+}
+
 function resolvePlaybackDomVideoElement(
   itemId: string,
   getPinnedTransitionElementForItem: (itemId: string) => HTMLVideoElement | null,
@@ -232,7 +241,7 @@ interface UsePreviewRenderPumpParams {
   transitionPrepareTimeoutRef: { current: number | null }
   transitionSessionWindowRef: { current: TransitionWindow | null }
   transitionSessionPinnedElementsRef: { current: Map<string, HTMLVideoElement | null> }
-  transitionSessionStallCountRef: { current: Map<string, { ct: number; count: number }> }
+  transitionSessionSyncTargetsRef: { current: Map<string, { targetTime: number; atMs: number }> }
   transitionSessionBufferedFramesRef: { current: Map<number, OffscreenCanvas> }
   transitionPrewarmPromiseRef: { current: Promise<void> | null }
   transitionSessionTraceRef: { current: TransitionPreviewSessionTrace | null }
@@ -253,7 +262,12 @@ interface UsePreviewRenderPumpParams {
     pausedTargetFrame?: number,
   ) => TransitionWindow | null
   clearTransitionPlaybackSession: () => void
-  cacheTransitionSessionFrame: (frame: number) => void
+  cacheTransitionSessionFrame: (
+    frame: number,
+    renderer: FastScrubRenderer,
+    sessionWindow: TransitionWindow | null,
+    source?: OffscreenCanvas | null,
+  ) => void
   preparePlaybackTransitionFrame: (frame: number) => Promise<boolean>
   disposeFastScrubRenderer: () => void
   ensureFastScrubRenderer: () => Promise<FastScrubRenderer | null>
@@ -320,7 +334,7 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
     transitionPrepareTimeoutRef,
     transitionSessionWindowRef,
     transitionSessionPinnedElementsRef,
-    transitionSessionStallCountRef,
+    transitionSessionSyncTargetsRef,
     transitionSessionBufferedFramesRef,
     transitionPrewarmPromiseRef,
     transitionSessionTraceRef,
@@ -368,6 +382,8 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
     }),
   )
 
+  let reconcileTransitionWindows: (() => void) | null = null
+
   $effect(() => {
     let effectDisposed = false
     scrubMountedRef.current = true
@@ -405,6 +421,11 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
       settleActiveRenderTarget: settleActivePreviewRenderTarget,
       markColdStartVisibleFrame: (frame) =>
         resolvePlaybackColdStartVisibleFrame(frame, 'rendered_overlay'),
+      isLiveEditing: () =>
+        isGizmoInteractingRef.current ||
+        useGizmoStore.getState().preview !== null ||
+        useCornerPinStore.getState().previewCornerPin !== null ||
+        useMaskEditorStore.getState().previewVertices !== null,
     })
 
     const usesRenderedPlaybackOverlay = (state: PlaybackStoreSnapshot) =>
@@ -884,14 +905,13 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
                 ),
               )
             } else if (!playbackNow.isPlaying) {
-              // Scrubbing (paused): the composited render normally decodes video
-              // via mediabunny on the main thread, which is slow (cold ~1-2s) and
-              // makes scrubbing over clips that sit under text/effects lag badly.
-              // The DOM <video> elements are already being seeked to the scrub
-              // frame by the composition runtime (video-content.tsx), so expose
-              // them here for zero-copy compositing. renderVideoItem still checks
-              // freshness (0.2s drift) and falls back to mediabunny on large
-              // jumps where the element hasn't caught up.
+              // Paused: the composited render otherwise decodes video via
+              // mediabunny on the main thread, which is slow (cold ~1-2s). A
+              // <video> already at the frame being drawn composites zero-copy
+              // instead: a transition's pinned elements, which the session
+              // seeks, or the Player's once it has seeked there.
+              // renderVideoItem still checks freshness (0.2s drift) and falls
+              // back to mediabunny where an element hasn't caught up.
               const transitionWindow = getTransitionWindowForFrame(frameToRender)
               const isActiveTransitionFrame =
                 transitionWindow !== null &&
@@ -904,8 +924,15 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
                 // hover skims show the real effect without a cold exact decode.
                 pinTransitionPlaybackSession(transitionWindow, frameToRender)
                 renderer.setDomVideoElementProvider?.(getPinnedTransitionElementForItem)
-              } else {
+              } else if (
+                Math.round(playerRef.current?.getCurrentFrame() ?? Number.NaN) === frameToRender
+              ) {
                 renderer.setDomVideoElementProvider?.(getBestDomVideoElementForItem)
+              } else {
+                // The Player's videos show the Player's frame, which during a
+                // held scrub stays where the drag began. Offered for another
+                // frame, the renderer waits on each and then decodes anyway.
+                renderer.setDomVideoElementProvider?.(undefined)
               }
             } else {
               // Reverse media elements retain only one outstanding seek and
@@ -1691,6 +1718,8 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
       if (activeTransitionWindow && !transitionSessionWindowRef.current) {
         pinTransitionPlaybackSession(activeTransitionWindow)
         lastPlayingPrearmTargetRef.current = activeTransitionWindow.startFrame
+        // The renderer's own decoders draw the frames that follow; a worker
+        // preseek of the same frame would decode it a second time.
         const renderer = scrubRendererRef.current
         if (renderer && 'prewarmItems' in renderer) {
           void renderer.prewarmItems?.(
@@ -1698,14 +1727,6 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
             state.currentFrame,
           )
         }
-        runBatchPreseek(
-          collectClipVideoSourceTimesBySrcForFrame(
-            [activeTransitionWindow.leftClip, activeTransitionWindow.rightClip],
-            state.currentFrame,
-            fps,
-            { requireExplicitSourceFps: true },
-          ),
-        )
       }
 
       const sessionWindow = transitionSessionWindowRef.current
@@ -1752,55 +1773,44 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
             continue
           }
 
-          const stallEntry = transitionSessionStallCountRef.current.get(clip.id)
-          if (stallEntry && Math.abs(el.currentTime - stallEntry.ct) < 0.001) {
-            const newCount = stallEntry.count + 1
-            transitionSessionStallCountRef.current.set(clip.id, {
-              ct: stallEntry.ct,
-              count: newCount,
-            })
-            if (newCount >= 3) {
-              try {
-                el.currentTime = targetTime
-              } catch {
-                /* settling */
-              }
-              el.playbackRate = mediaPlaybackRate
-              el.play().catch(() => {
-                /* best effort */
-              })
-              transitionSessionStallCountRef.current.set(clip.id, { ct: targetTime, count: 0 })
-              continue
-            }
-          } else {
-            transitionSessionStallCountRef.current.set(clip.id, { ct: el.currentTime, count: 0 })
-          }
-
-          const drift = el.currentTime - targetTime
-          if (Math.abs(drift) > 0.2) {
+          // Drift is corrected by rate, as the Player's own videos are:
+          // re-seeking a decoder that has fallen behind keeps it behind. Only
+          // a jump of the target, or an element new to the session, seeks.
+          const nowMs = performance.now()
+          const previousSync = transitionSessionSyncTargetsRef.current.get(clip.id)
+          transitionSessionSyncTargetsRef.current.set(clip.id, { targetTime, atMs: nowMs })
+          const correction = planVideoFrameCallbackCorrection({
+            currentTime: el.currentTime,
+            targetTime,
+            nominalRate: mediaPlaybackRate,
+            readyState: el.readyState,
+            targetDiscontinuity:
+              !previousSync ||
+              isVideoSyncTargetDiscontinuity({
+                previousTargetTime: previousSync.targetTime,
+                targetTime,
+                elapsedMs: nowMs - previousSync.atMs,
+                nominalRate: mediaPlaybackRate,
+              }),
+          })
+          if (correction.kind === 'seek') {
             try {
-              el.currentTime = targetTime
+              el.currentTime = correction.seekTo
             } catch {
               /* settling */
             }
-            el.playbackRate = mediaPlaybackRate
-          } else if (Math.abs(drift) > 0.016) {
-            const correction = -drift * 0.25
-            const maxAdj = Math.max(0.03, mediaPlaybackRate * 0.06)
-            el.playbackRate = Math.max(
-              mediaPlaybackRate - maxAdj,
-              Math.min(mediaPlaybackRate + maxAdj, mediaPlaybackRate + correction),
-            )
+          }
+          if (shouldUpdateVideoPlaybackRate(el.playbackRate, correction.playbackRate)) {
+            el.playbackRate = correction.playbackRate
           }
           if (el.paused && el.readyState >= 2) {
-            el.playbackRate = mediaPlaybackRate
             el.play().catch(() => {
               /* best effort */
             })
           }
         }
-      } else if (transitionSessionStallCountRef.current.size > 0) {
-        transitionSessionStallCountRef.current.clear()
+      } else if (transitionSessionSyncTargetsRef.current.size > 0) {
+        transitionSessionSyncTargetsRef.current.clear()
       }
 
       const prearmStartFrame =
@@ -1939,18 +1949,14 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
                       if (usePlaybackStore.getState().isPlaying) break
                       const frame = tw.startFrame + fi
                       try {
+                        const sessionWindow = transitionSessionWindowRef.current
                         await bgRenderer.renderFrame(frame)
-                        if ('getCanvas' in bgRenderer) {
-                          const srcCanvas = (
-                            bgRenderer as { getCanvas: () => OffscreenCanvas }
-                          ).getCanvas()
-                          const snapshot = new OffscreenCanvas(srcCanvas.width, srcCanvas.height)
-                          const snapshotCtx = snapshot.getContext('2d')
-                          if (snapshotCtx) {
-                            snapshotCtx.drawImage(srcCanvas, 0, 0)
-                            transitionSessionBufferedFramesRef.current.set(frame, snapshot)
-                          }
-                        }
+                        cacheTransitionSessionFrame(
+                          frame,
+                          bgRenderer,
+                          sessionWindow,
+                          getRendererCanvas(bgRenderer),
+                        )
                       } catch {
                         break
                       }
@@ -2533,195 +2539,261 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
       void pumpRenderLoop()
     })
 
-    const initialPlaybackState = usePlaybackStore.getState()
-    const initialRenderedPlayback = usesRenderedPlaybackOverlay(initialPlaybackState)
-    if (initialRenderedPlayback) {
-      // Check if playback starts inside an active transition — pin that
-      // session immediately so the render pump has the DOM video provider.
-      const activeWindow = getTransitionWindowForFrame(initialPlaybackState.currentFrame)
-      if (activeWindow) {
-        pinTransitionPlaybackSession(activeWindow)
-        lastPlayingPrearmTargetRef.current = activeWindow.startFrame
-      } else {
-        const prearmStartFrame = getPlayingAnyTransitionPrewarmStartFrame(
-          initialPlaybackState.currentFrame,
-        )
-        if (prearmStartFrame !== null) {
-          lastPlayingPrearmTargetRef.current = prearmStartFrame
-          const transitionWindow = getTransitionWindowByStartFrame(prearmStartFrame)
-          if (transitionWindow) {
-            pinTransitionPlaybackSession(transitionWindow)
-          }
-        }
-      }
-    }
-    if (!initialPlaybackState.isPlaying && initialPlaybackState.previewFrame === null) {
-      const initialPausedActiveWindow = getTransitionWindowForFrame(
-        initialPlaybackState.currentFrame,
-      )
-      const pausedPrewarmStartFrame =
-        initialPausedActiveWindow?.startFrame ??
-        getPausedTransitionPrewarmStartFrame(initialPlaybackState.currentFrame)
-      if (pausedPrewarmStartFrame !== null) {
-        lastPausedPrearmTargetRef.current = pausedPrewarmStartFrame
-        if (forceFastScrubOverlay) {
-          // Pre-render the transition start frame using a DEDICATED background
-          // renderer (separate canvas + decoders). This doesn't hold
-          // scrubRenderInFlightRef and doesn't conflict with the rAF pump.
-          // The rAF pump checks transitionSessionBufferedFramesRef and presents
-          // the pre-rendered frame instantly (0ms vs 180-240ms first-frame stall).
-          const tw = getTransitionWindowByStartFrame(pausedPrewarmStartFrame)
-          if (tw) {
-            pinTransitionPlaybackSession(tw)
-            void (async () => {
-              // Warm main renderer's decoders
-              const mainRenderer = await ensureFastScrubRenderer()
-              if (mainRenderer && 'prewarmItems' in mainRenderer) {
-                await mainRenderer.prewarmItems?.([tw.leftClip.id, tw.rightClip.id], tw.startFrame)
-              }
-              // Pre-render via background renderer (separate instance)
-              if (bgTransitionRenderInFlightRef.current) return
-              bgTransitionRenderInFlightRef.current = true
-              try {
-                const bgRenderer = await ensureBgTransitionRenderer()
-                if (bgRenderer && !usePlaybackStore.getState().isPlaying) {
-                  await bgRenderer.renderFrame(tw.startFrame)
-                  cacheTransitionSessionFrame(tw.startFrame)
-                  pushTransitionTrace('bg_prerender', { frame: tw.startFrame })
-                }
-              } catch (error) {
-                logger.debug('Background transition pre-render failed:', error)
-              } finally {
-                bgTransitionRenderInFlightRef.current = false
-              }
-            })()
-          }
-        } else if (initialPausedActiveWindow) {
-          // Paused INSIDE a transition on initial mount — pin session and
-          // render so the GPU transition is visible without forceFastScrubOverlay.
-          pinTransitionPlaybackSession(initialPausedActiveWindow)
+    // Keep the session on a transition that is still there, with its clips
+    // current, and prepare one that now reaches the paused or skimmed frame.
+    reconcileTransitionWindows = () => {
+      const session = transitionSessionWindowRef.current
+      if (session) {
+        const next = getTransitionWindowByStartFrame(session.startFrame)
+        if (next?.transition.id === session.transition.id && next.endFrame === session.endFrame) {
+          transitionSessionWindowRef.current = next
         } else {
-          schedulePlaybackTransitionPrepare(pausedPrewarmStartFrame)
-        }
-        pushTransitionTrace('paused_prearm', {
-          targetFrame: pausedPrewarmStartFrame,
-        })
-      }
-    }
-
-    // Paused inside a transition on initial mount — trigger a render so
-    // the GPU transition is visible without forceFastScrubOverlay.
-    if (isPausedTransitionOverlayActive(initialPlaybackState.currentFrame, initialPlaybackState)) {
-      scrubRequestedFrameRef.current = initialPlaybackState.currentFrame
-      void pumpRenderLoop()
-    }
-
-    if (
-      !initialPlaybackState.isPlaying &&
-      initialPlaybackState.previewFrame !== null &&
-      !forceFastScrubOverlay &&
-      !shouldPreferPlayerForPreview(initialPlaybackState.previewFrame)
-    ) {
-      const previewTransitionState = getPlaybackTransitionStateForFrame(
-        initialPlaybackState.previewFrame,
-      )
-      if (
-        previewTransitionState.shouldPrewarm &&
-        !previewTransitionState.hasActiveTransition &&
-        previewTransitionState.nextTransitionStartFrame !== null
-      ) {
-        schedulePlaybackTransitionPrepare(previewTransitionState.nextTransitionStartFrame)
-      }
-      scrubRequestedFrameRef.current = initialPlaybackState.previewFrame
-      void pumpRenderLoop()
-    } else if (forceFastScrubOverlay || initialRenderedPlayback) {
-      const playbackState = usePlaybackStore.getState()
-      const playbackTransitionState = getPlaybackTransitionStateForFrame(playbackState.currentFrame)
-      if (
-        playbackState.isPlaying &&
-        playbackTransitionState.shouldPrewarm &&
-        playbackTransitionState.nextTransitionStartFrame !== null
-      ) {
-        if (forceFastScrubOverlay) {
-          // Non-blocking prewarm path
-          const tw = getTransitionWindowByStartFrame(
-            playbackTransitionState.nextTransitionStartFrame,
-          )
-          if (tw) {
-            pinTransitionPlaybackSession(tw)
-            const renderer = scrubRendererRef.current
-            if (renderer && 'prewarmItems' in renderer) {
-              void renderer.prewarmItems?.([tw.leftClip.id, tw.rightClip.id], tw.startFrame)
-            }
-          }
-        } else {
-          schedulePlaybackTransitionPrepare(playbackTransitionState.nextTransitionStartFrame)
-        }
-      }
-      const initialFrame = playbackState.previewFrame ?? playbackState.currentFrame
-      scrubRequestedFrameRef.current = initialFrame
-      void pumpRenderLoop()
-      if (!playbackState.isPlaying && playbackState.previewFrame === null) {
-        activeScrubPreseek.primeDecoderAtFrame(initialFrame)
-        schedulePausedPlaybackLookahead(initialFrame, 'initial_load', true)
-      }
-      // Start rAF pump if already playing
-      if (usesRenderedPlaybackOverlay(playbackState) && playbackRafId === null) {
-        playbackRafId = requestAnimationFrame(playbackRafPump)
-      }
-    } else if (usePlaybackStore.getState().isPlaying && !forceFastScrubOverlay) {
-      const playbackState = usePlaybackStore.getState()
-      const playbackTransitionState = getPlaybackTransitionStateForFrame(playbackState.currentFrame)
-      if (playbackTransitionState.shouldPrewarm) {
-        void ensureFastScrubRenderer()
-        if (
-          !playbackTransitionState.hasActiveTransition &&
-          playbackTransitionState.nextTransitionStartFrame !== null
-        ) {
-          schedulePlaybackTransitionPrepare(playbackTransitionState.nextTransitionStartFrame)
-        }
-      }
-      if (
-        playbackTransitionState.hasActiveTransition ||
-        playbackTransitionState.shouldHoldOverlay
-      ) {
-        if (!tryShowPreparedPlaybackTransitionOverlay(playbackState.currentFrame)) {
-          if (playbackTransitionState.hasActiveTransition) {
-            const trace = transitionSessionTraceRef.current
-            if (trace && trace.lastEntryMissFrame !== playbackState.currentFrame) {
-              trace.entryMisses += 1
-              trace.lastEntryMissFrame = playbackState.currentFrame
-              pushTransitionTrace('entry_miss', {
-                opId: trace.opId,
-                frame: playbackState.currentFrame,
-                bufferedFrames: transitionSessionBufferedFramesRef.current.size,
-              })
-            }
-          }
-          scrubRequestedFrameRef.current = playbackState.currentFrame
-          void pumpRenderLoop()
-        }
-      } else {
-        const hasPinnedPrearm =
-          getPlayingAnyTransitionPrewarmStartFrame(playbackState.currentFrame) !== null
-        if (!playbackTransitionState.shouldPrewarm && !hasPinnedPrearm) {
           clearTransitionPlaybackSession()
         }
+      }
+      const state = usePlaybackStore.getState()
+      if (state.isPlaying) return
+      if (state.previewFrame !== null) {
+        if (forceFastScrubOverlay || shouldPreferPlayerForPreview(state.previewFrame)) return
+        const transitionState = getPlaybackTransitionStateForFrame(state.previewFrame)
+        if (
+          transitionState.shouldPrewarm &&
+          !transitionState.hasActiveTransition &&
+          transitionState.nextTransitionStartFrame !== null
+        ) {
+          schedulePlaybackTransitionPrepare(transitionState.nextTransitionStartFrame)
+        }
+        return
+      }
+      if (!isPausedTransitionOverlayActive(state.currentFrame, state)) {
+        const prearmFrame = getPausedTransitionPrewarmStartFrame(state.currentFrame)
+        if (
+          !forceFastScrubOverlay &&
+          prearmFrame !== null &&
+          prearmFrame !== lastPausedPrearmTargetRef.current
+        ) {
+          lastPausedPrearmTargetRef.current = prearmFrame
+          schedulePlaybackTransitionPrepare(prearmFrame)
+        }
+        return
+      }
+      if (usePreviewBridgeStore.getState().displayedFrame === state.currentFrame) return
+      pinTransitionPlaybackSession(getTransitionWindowForFrame(state.currentFrame))
+      scrubRequestedFrameRef.current = state.currentFrame
+      void pumpRenderLoop()
+    }
+
+    // Restart on overlay routing, not on track edits: the initial state reads
+    // the transition windows, which every edit rebuilds, and a re-run drops the
+    // transition session with the frames it prepared.
+    void forceFastScrubOverlay
+    untrack(() => {
+      const initialPlaybackState = usePlaybackStore.getState()
+      const initialRenderedPlayback = usesRenderedPlaybackOverlay(initialPlaybackState)
+      if (initialRenderedPlayback) {
+        // Check if playback starts inside an active transition — pin that
+        // session immediately so the render pump has the DOM video provider.
+        const activeWindow = getTransitionWindowForFrame(initialPlaybackState.currentFrame)
+        if (activeWindow) {
+          pinTransitionPlaybackSession(activeWindow)
+          lastPlayingPrearmTargetRef.current = activeWindow.startFrame
+        } else {
+          const prearmStartFrame = getPlayingAnyTransitionPrewarmStartFrame(
+            initialPlaybackState.currentFrame,
+          )
+          if (prearmStartFrame !== null) {
+            lastPlayingPrearmTargetRef.current = prearmStartFrame
+            const transitionWindow = getTransitionWindowByStartFrame(prearmStartFrame)
+            if (transitionWindow) {
+              pinTransitionPlaybackSession(transitionWindow)
+            }
+          }
+        }
+      }
+      if (!initialPlaybackState.isPlaying && initialPlaybackState.previewFrame === null) {
+        const initialPausedActiveWindow = getTransitionWindowForFrame(
+          initialPlaybackState.currentFrame,
+        )
+        const pausedPrewarmStartFrame =
+          initialPausedActiveWindow?.startFrame ??
+          getPausedTransitionPrewarmStartFrame(initialPlaybackState.currentFrame)
+        if (pausedPrewarmStartFrame !== null) {
+          lastPausedPrearmTargetRef.current = pausedPrewarmStartFrame
+          if (forceFastScrubOverlay) {
+            // Pre-render the transition start frame using a DEDICATED background
+            // renderer (separate canvas + decoders). This doesn't hold
+            // scrubRenderInFlightRef and doesn't conflict with the rAF pump.
+            // The rAF pump checks transitionSessionBufferedFramesRef and presents
+            // the pre-rendered frame instantly (0ms vs 180-240ms first-frame stall).
+            const tw = getTransitionWindowByStartFrame(pausedPrewarmStartFrame)
+            if (tw) {
+              pinTransitionPlaybackSession(tw)
+              void (async () => {
+                // Warm main renderer's decoders
+                const mainRenderer = await ensureFastScrubRenderer()
+                if (mainRenderer && 'prewarmItems' in mainRenderer) {
+                  await mainRenderer.prewarmItems?.(
+                    [tw.leftClip.id, tw.rightClip.id],
+                    tw.startFrame,
+                  )
+                }
+                // Pre-render via background renderer (separate instance)
+                if (bgTransitionRenderInFlightRef.current) return
+                bgTransitionRenderInFlightRef.current = true
+                try {
+                  const bgRenderer = await ensureBgTransitionRenderer()
+                  if (bgRenderer && !usePlaybackStore.getState().isPlaying) {
+                    const sessionWindow = transitionSessionWindowRef.current
+                    await bgRenderer.renderFrame(tw.startFrame)
+                    cacheTransitionSessionFrame(
+                      tw.startFrame,
+                      bgRenderer,
+                      sessionWindow,
+                      getRendererCanvas(bgRenderer),
+                    )
+                    pushTransitionTrace('bg_prerender', { frame: tw.startFrame })
+                  }
+                } catch (error) {
+                  logger.debug('Background transition pre-render failed:', error)
+                } finally {
+                  bgTransitionRenderInFlightRef.current = false
+                }
+              })()
+            }
+          } else if (initialPausedActiveWindow) {
+            // Paused INSIDE a transition on initial mount — pin session and
+            // render so the GPU transition is visible without forceFastScrubOverlay.
+            pinTransitionPlaybackSession(initialPausedActiveWindow)
+          } else {
+            schedulePlaybackTransitionPrepare(pausedPrewarmStartFrame)
+          }
+          pushTransitionTrace('paused_prearm', {
+            targetFrame: pausedPrewarmStartFrame,
+          })
+        }
+      }
+
+      // Paused inside a transition on initial mount — trigger a render so
+      // the GPU transition is visible without forceFastScrubOverlay.
+      if (
+        isPausedTransitionOverlayActive(initialPlaybackState.currentFrame, initialPlaybackState)
+      ) {
+        scrubRequestedFrameRef.current = initialPlaybackState.currentFrame
+        void pumpRenderLoop()
+      }
+
+      if (
+        !initialPlaybackState.isPlaying &&
+        initialPlaybackState.previewFrame !== null &&
+        !forceFastScrubOverlay &&
+        !shouldPreferPlayerForPreview(initialPlaybackState.previewFrame)
+      ) {
+        const previewTransitionState = getPlaybackTransitionStateForFrame(
+          initialPlaybackState.previewFrame,
+        )
+        if (
+          previewTransitionState.shouldPrewarm &&
+          !previewTransitionState.hasActiveTransition &&
+          previewTransitionState.nextTransitionStartFrame !== null
+        ) {
+          schedulePlaybackTransitionPrepare(previewTransitionState.nextTransitionStartFrame)
+        }
+        scrubRequestedFrameRef.current = initialPlaybackState.previewFrame
+        void pumpRenderLoop()
+      } else if (forceFastScrubOverlay || initialRenderedPlayback) {
+        const playbackState = usePlaybackStore.getState()
+        const playbackTransitionState = getPlaybackTransitionStateForFrame(
+          playbackState.currentFrame,
+        )
+        if (
+          playbackState.isPlaying &&
+          playbackTransitionState.shouldPrewarm &&
+          playbackTransitionState.nextTransitionStartFrame !== null
+        ) {
+          if (forceFastScrubOverlay) {
+            // Non-blocking prewarm path
+            const tw = getTransitionWindowByStartFrame(
+              playbackTransitionState.nextTransitionStartFrame,
+            )
+            if (tw) {
+              pinTransitionPlaybackSession(tw)
+              const renderer = scrubRendererRef.current
+              if (renderer && 'prewarmItems' in renderer) {
+                void renderer.prewarmItems?.([tw.leftClip.id, tw.rightClip.id], tw.startFrame)
+              }
+            }
+          } else {
+            schedulePlaybackTransitionPrepare(playbackTransitionState.nextTransitionStartFrame)
+          }
+        }
+        const initialFrame = playbackState.previewFrame ?? playbackState.currentFrame
+        scrubRequestedFrameRef.current = initialFrame
+        void pumpRenderLoop()
+        if (!playbackState.isPlaying && playbackState.previewFrame === null) {
+          activeScrubPreseek.primeDecoderAtFrame(initialFrame)
+          schedulePausedPlaybackLookahead(initialFrame, 'initial_load', true)
+        }
+        // Start rAF pump if already playing
+        if (usesRenderedPlaybackOverlay(playbackState) && playbackRafId === null) {
+          playbackRafId = requestAnimationFrame(playbackRafPump)
+        }
+      } else if (usePlaybackStore.getState().isPlaying && !forceFastScrubOverlay) {
+        const playbackState = usePlaybackStore.getState()
+        const playbackTransitionState = getPlaybackTransitionStateForFrame(
+          playbackState.currentFrame,
+        )
+        if (playbackTransitionState.shouldPrewarm) {
+          void ensureFastScrubRenderer()
+          if (
+            !playbackTransitionState.hasActiveTransition &&
+            playbackTransitionState.nextTransitionStartFrame !== null
+          ) {
+            schedulePlaybackTransitionPrepare(playbackTransitionState.nextTransitionStartFrame)
+          }
+        }
+        if (
+          playbackTransitionState.hasActiveTransition ||
+          playbackTransitionState.shouldHoldOverlay
+        ) {
+          if (!tryShowPreparedPlaybackTransitionOverlay(playbackState.currentFrame)) {
+            if (playbackTransitionState.hasActiveTransition) {
+              const trace = transitionSessionTraceRef.current
+              if (trace && trace.lastEntryMissFrame !== playbackState.currentFrame) {
+                trace.entryMisses += 1
+                trace.lastEntryMissFrame = playbackState.currentFrame
+                pushTransitionTrace('entry_miss', {
+                  opId: trace.opId,
+                  frame: playbackState.currentFrame,
+                  bufferedFrames: transitionSessionBufferedFramesRef.current.size,
+                })
+              }
+            }
+            scrubRequestedFrameRef.current = playbackState.currentFrame
+            void pumpRenderLoop()
+          }
+        } else {
+          const hasPinnedPrearm =
+            getPlayingAnyTransitionPrewarmStartFrame(playbackState.currentFrame) !== null
+          if (!playbackTransitionState.shouldPrewarm && !hasPinnedPrearm) {
+            clearTransitionPlaybackSession()
+          }
+          hideAllOverlays()
+        }
+      } else if (shouldPreferPlayerForPreview(usePlaybackStore.getState().previewFrame)) {
+        clearTransitionPlaybackSession()
+        hideAllOverlays()
+      } else if (
+        usePlaybackStore.getState().previewFrame === null &&
+        !showFastScrubOverlayRef.current
+      ) {
+        clearTransitionPlaybackSession()
         hideAllOverlays()
       }
-    } else if (shouldPreferPlayerForPreview(usePlaybackStore.getState().previewFrame)) {
-      clearTransitionPlaybackSession()
-      hideAllOverlays()
-    } else if (
-      usePlaybackStore.getState().previewFrame === null &&
-      !showFastScrubOverlayRef.current
-    ) {
-      clearTransitionPlaybackSession()
-      hideAllOverlays()
-    }
+    })
 
     return () => {
       effectDisposed = true
+      reconcileTransitionWindows = null
       reverseWindow.reset()
       scrubMountedRef.current = false
       resetScrubLoopState()
@@ -2761,5 +2833,16 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
       unsubscribeGpuDevice()
       unsubscribeMaskEditor()
     }
+  })
+
+  // Every track edit rebuilds the transition windows; the pump's effect
+  // reconciles its transition state with them rather than restarting.
+  let transitionWindowsSeen = false
+  $effect(() => {
+    void playbackTransitionOverlayWindows
+    untrack(() => {
+      if (transitionWindowsSeen) reconcileTransitionWindows?.()
+      transitionWindowsSeen = true
+    })
   })
 }

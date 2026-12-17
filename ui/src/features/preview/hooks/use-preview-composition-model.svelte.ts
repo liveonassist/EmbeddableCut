@@ -17,7 +17,6 @@ import { useGizmoStore, type ItemPreview } from '@/features/preview/stores/gizmo
 import { useMaskEditorStore } from '@/features/preview/stores/mask-editor-store'
 import { resolveGizmoWorldPreviewAsLocal } from '@/features/preview/utils/gizmo-world-preview'
 import { resolveProxyUrl } from '@/features/preview/utils/media-resolver'
-import { getRealtimePreviewRenderSize } from '@/features/preview/utils/preview-render-size'
 import {
   getMediaResolveCost,
   toTrackTopologyFingerprint,
@@ -60,11 +59,6 @@ interface PreviewProject {
   backgroundColor?: string
 }
 
-interface PreviewPlayerSize {
-  width: number
-  height: number
-}
-
 interface BuildPreviewCompositionDataParams {
   combinedTracks: TimelineTrack[]
   fps: number
@@ -76,7 +70,6 @@ interface BuildPreviewCompositionDataParams {
   useProxy: boolean
   blobUrlVersion: number
   project: PreviewProject
-  previewRenderSize?: PreviewPlayerSize
   resolveProxyUrlFn?: (mediaId: string) => string | null
   getBlobUrlFn?: (mediaId: string) => string | null
 }
@@ -93,7 +86,6 @@ interface UsePreviewCompositionModelParams {
   proxyReadyCount: number
   blobUrlVersion: number
   project: PreviewProject
-  playerSize: PreviewPlayerSize
 }
 
 interface UsePreviewCompositionBaseModelParams {
@@ -214,26 +206,7 @@ export function usePreviewCompositionModel(params: () => UsePreviewCompositionMo
     proxyReadyCount,
     blobUrlVersion,
     project,
-    playerSize,
   } = $derived(params())
-  const projectWidth = $derived(project.width)
-  const projectHeight = $derived(project.height)
-  const playerWidth = $derived(playerSize.width)
-  const playerHeight = $derived(playerSize.height)
-  const calculatedPreviewRenderSize = $derived(
-    getRealtimePreviewRenderSize(
-      { width: projectWidth, height: projectHeight },
-      { width: playerWidth, height: playerHeight },
-    ),
-  )
-  const previewRenderWidth = $derived(calculatedPreviewRenderSize.width)
-  const previewRenderHeight = $derived(calculatedPreviewRenderSize.height)
-  // Keep renderer identity stable while the layout changes inside the same
-  // physical-size bucket (especially <=1080p projects, which stay full-size).
-  const previewRenderSize = $derived.by(() => ({
-    width: previewRenderWidth,
-    height: previewRenderHeight,
-  }))
   const {
     playbackVideoSourceSpans,
     scrubVideoSourceSpans,
@@ -243,7 +216,6 @@ export function usePreviewCompositionModel(params: () => UsePreviewCompositionMo
     totalFrames,
     inputProps,
     playerRenderSize,
-    renderSize,
     fastScrubScaledTracks,
     fastScrubScaledKeyframes,
     fastScrubInputProps,
@@ -261,7 +233,6 @@ export function usePreviewCompositionModel(params: () => UsePreviewCompositionMo
       useProxy,
       blobUrlVersion,
       project,
-      previewRenderSize,
     })
   })
 
@@ -381,9 +352,6 @@ export function usePreviewCompositionModel(params: () => UsePreviewCompositionMo
     get playerRenderSize() {
       return playerRenderSize
     },
-    get renderSize() {
-      return renderSize
-    },
     get fastScrubScaledTracks() {
       return fastScrubScaledTracks
     },
@@ -419,7 +387,6 @@ export function buildPreviewCompositionData({
   useProxy,
   blobUrlVersion,
   project,
-  previewRenderSize,
   resolveProxyUrlFn = resolveProxyUrl,
   getBlobUrlFn = (mediaId: string) => blobUrlManager.get(mediaId),
 }: BuildPreviewCompositionDataParams) {
@@ -549,7 +516,6 @@ export function buildPreviewCompositionData({
     width: Math.max(2, project.width),
     height: Math.max(2, project.height),
   }
-  const renderSize = previewRenderSize ?? playerRenderSize
   const fastScrubScaledTracks = fastScrubTracks as CompositionInputProps['tracks']
   const fastScrubScaledKeyframes = keyframes
   const fastScrubInputProps: CompositionInputProps = {
@@ -577,7 +543,6 @@ export function buildPreviewCompositionData({
     totalFrames,
     inputProps,
     playerRenderSize,
-    renderSize,
     fastScrubScaledTracks,
     fastScrubScaledKeyframes,
     fastScrubInputProps,
