@@ -2590,9 +2590,8 @@ export async function createCompositionRenderer(
 
     async renderFrame(frame: number) {
       releaseStaleGpu()
-      // EmbeddableCut: so the export's pool keeps every source a frame shows.
-      // The preview's pool is shared by several renderers and keeps its cap.
-      if (!sharedPreviewExtractorLease) sharedVideoExtractors.beginFrame()
+      // EmbeddableCut: so the pool keeps every source a frame shows.
+      sharedVideoExtractors.beginFrame()
       await frameRenderPass.run(frame)
       releaseUnusedStills()
     },

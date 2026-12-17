@@ -37,7 +37,10 @@ import {
   type CommittedPreviewSnapshotState,
 } from '@/features/preview/utils/preview-display-canvas'
 import { setActivePreviewScrubbingCache } from '@/features/preview/utils/preview-scrubbing-cache-bridge'
-import { warmDecoderPrewarmWorkerPool } from '@/features/preview/utils/decoder-prewarm'
+import {
+  setPredecodedFrameMaxDimension,
+  warmDecoderPrewarmWorkerPool,
+} from '@/features/preview/utils/decoder-prewarm'
 import {
   disposeScrubProxyFallback,
   warmScrubProxyFallback,
@@ -795,6 +798,10 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       return offscreen
     })
   }
+
+  $effect(() => {
+    setPredecodedFrameMaxDimension(Math.max(renderSize.width, renderSize.height))
+  })
 
   $effect(() => {
     void [

@@ -1,8 +1,11 @@
 import type { NetworkPurpose } from '@/infrastructure/remote-media/network-scheduler'
 import { createLogger } from '@/shared/logging/logger'
 import { DEFAULT_PROJECT_HEIGHT, DEFAULT_PROJECT_WIDTH } from '@/shared/projects/defaults'
+import { getPredecodedFrameMaxDimension } from './deps/preview-contract'
 import {
+  openVideoSource,
   VideoFrameExtractor,
+  type OpenedVideoSource,
   type CaptureFrameOptions,
   type CaptureFrameResult,
   type DrawFrameCaptureResult,
@@ -63,14 +66,21 @@ interface SourceLane {
   drawLock: Promise<void> | null
   /** EmbeddableCut: the source time last asked of it. */
   timestamp: number | null
+  /** Reads running or waiting on it, which the idle close leaves alone. */
+  reads: number
+  idleTimer: ReturnType<typeof setTimeout> | null
 }
 
 interface SourceState {
   src: string
   lanes: SourceLane[]
+  /** The demuxer its lanes share, opened by the first. */
+  opened: Promise<OpenedVideoSource | null> | null
   itemLaneById: Map<string, number>
   /** EmbeddableCut: the source time each item last asked for. */
   itemTimestamps: Map<string, number>
+  /** Closes it once no item has used it for the grace period. */
+  pruneTimer: ReturnType<typeof setTimeout> | null
   laneAssignments: number[]
   sourceInitPromise: Promise<boolean> | null
   sourceInitAttempted: boolean
@@ -88,6 +98,19 @@ const DEFAULT_MAX_LANES_PER_SOURCE = 4
 const SAME_FRAME_SECONDS = 1e-4
 const DEFAULT_MAX_ACTIVE_SOURCES = Number.POSITIVE_INFINITY
 const PREVIEW_MAX_ACTIVE_SOURCES = 6
+/**
+ * A lane's open stream holds its decoder and the frames it decoded ahead. One
+ * nothing read for this long gives them up, and its next read starts again at
+ * the keyframe.
+ */
+const IDLE_LANE_CLOSE_MS = 10_000
+/**
+ * How long the preview keeps a source no item uses, and the pool once no
+ * renderer holds it: an edit that rebuilds the renderers releases every item
+ * and registers them again straight away, and kept, their decoders read on
+ * instead of opening the file again and decoding from the keyframe.
+ */
+const PREVIEW_RELEASE_GRACE_MS = 2000
 
 export interface SharedVideoExtractorPoolStats {
   registeredBindings: number
@@ -101,12 +124,16 @@ export interface SharedVideoExtractorPoolStats {
 }
 
 interface SharedVideoExtractorPoolOptions {
+  /** How long a source no item uses stays open; it closes at once by default. */
+  idleSourceGraceMs?: number
   maxLanesPerSource?: number
   maxActiveSources?: number
   logFrameFailuresAsDebug?: boolean
   onStatsChange?: (stats: SharedVideoExtractorPoolStats) => void
   /** EmbeddableCut: what the pool decodes for; the preview's by default. */
   purpose?: NetworkPurpose
+  /** The longest side frames are captured at (`VideoFrameExtractor`); the source's by default. */
+  frameMaxDimension?: (src: string) => number | null
 }
 
 export interface SharedPreviewVideoExtractorPoolLease {
@@ -122,6 +149,7 @@ let sharedPreviewPoolState:
   | {
       pool: SharedVideoExtractorPool
       leases: number
+      disposeTimer: ReturnType<typeof setTimeout> | null
     }
   | undefined
 const SHOULD_PUBLISH_PREVIEW_EXTRACTOR_STATS =
@@ -151,15 +179,22 @@ export function acquireSharedPreviewVideoExtractorPool(): SharedPreviewVideoExtr
       maxLanesPerSource: DEFAULT_MAX_LANES_PER_SOURCE,
       maxActiveSources: PREVIEW_MAX_ACTIVE_SOURCES,
       logFrameFailuresAsDebug: true,
+      idleSourceGraceMs: PREVIEW_RELEASE_GRACE_MS,
+      frameMaxDimension: getPredecodedFrameMaxDimension,
       onStatsChange: SHOULD_PUBLISH_PREVIEW_EXTRACTOR_STATS
         ? publishSharedPreviewPoolStats
         : undefined,
     })
-    sharedPreviewPoolState = { pool, leases: 0 }
+    sharedPreviewPoolState = { pool, leases: 0, disposeTimer: null }
   }
 
   const state = sharedPreviewPoolState
+  if (state.disposeTimer !== null) {
+    clearTimeout(state.disposeTimer)
+    state.disposeTimer = null
+  }
   state.leases += 1
+  state.pool.setFrameRenderers(state.leases)
   publishSharedPreviewPoolStats()
 
   let released = false
@@ -171,11 +206,15 @@ export function acquireSharedPreviewVideoExtractorPool(): SharedPreviewVideoExtr
       if (sharedPreviewPoolState !== state) return
       state.leases = Math.max(0, state.leases - 1)
       if (state.leases === 0) {
-        state.pool.dispose()
-        sharedPreviewPoolState = undefined
-        delete (globalThis as PreviewExtractorDebugGlobal).__PREVIEW_VIDEO_EXTRACTOR_STATS__
+        state.disposeTimer = setTimeout(() => {
+          if (sharedPreviewPoolState !== state || state.leases > 0) return
+          state.pool.dispose()
+          sharedPreviewPoolState = undefined
+          delete (globalThis as PreviewExtractorDebugGlobal).__PREVIEW_VIDEO_EXTRACTOR_STATS__
+        }, PREVIEW_RELEASE_GRACE_MS)
         return
       }
+      state.pool.setFrameRenderers(state.leases)
       publishSharedPreviewPoolStats()
     },
   }
@@ -282,8 +321,10 @@ class SharedItemVideoSource implements VideoFrameSource {
 export class SharedVideoExtractorPool {
   private readonly maxLanesPerSource: number
   private readonly maxActiveSources: number
+  private readonly idleSourceGraceMs: number
   private readonly logFrameFailuresAsDebug: boolean
   private readonly purpose: NetworkPurpose
+  private readonly frameMaxDimension?: (src: string) => number | null
   private readonly onStatsChange?: (stats: SharedVideoExtractorPoolStats) => void
   private sourceStates = new Map<string, SourceState>()
   private itemSources = new Map<string, string>()
@@ -295,12 +336,17 @@ export class SharedVideoExtractorPool {
   private lanesCreated = 0
   /** EmbeddableCut: the frame being rendered, once a renderer marks frames. */
   private currentFrame = 0
+  /** Whether a source was read since the frame began. */
+  private frameRead = false
+  private frameRenderers = 1
 
   constructor(options: SharedVideoExtractorPoolOptions = {}) {
     this.maxLanesPerSource = Math.max(1, options?.maxLanesPerSource ?? DEFAULT_MAX_LANES_PER_SOURCE)
     this.maxActiveSources = Math.max(1, options.maxActiveSources ?? DEFAULT_MAX_ACTIVE_SOURCES)
+    this.idleSourceGraceMs = options.idleSourceGraceMs ?? 0
     this.logFrameFailuresAsDebug = options?.logFrameFailuresAsDebug === true
     this.purpose = options.purpose ?? 'preview'
+    this.frameMaxDimension = options.frameMaxDimension
     this.onStatsChange = options.onStatsChange
   }
 
@@ -329,9 +375,28 @@ export class SharedVideoExtractorPool {
    * sources than the cap would otherwise close some and reopen them every
    * frame, each reopen decoding from a keyframe. The previous frame counts too,
    * so a frame whose reads run in turn doesn't evict the ones it hasn't reached.
+   * A frame that read nothing, as a preview frame superseded before it started
+   * does, doesn't count.
    */
   beginFrame(): void {
+    if (this.currentFrame > 0 && !this.frameRead) return
     this.currentFrame += 1
+    this.frameRead = false
+  }
+
+  /**
+   * EmbeddableCut: how many renderers mark frames on the pool, as the preview's
+   * share one. The pool keeps what its last 2 × renderers frames read, across
+   * all of them: a read doesn't say which renderer asked, since items of one
+   * source share a binding. Renderers at similar rates keep their last two
+   * frames each, and the scope and transition renderers read the main one's
+   * sources anyway. A source only a much slower renderer reads, past the cap,
+   * reopens on its frames.
+   */
+  // Called on the shared preview pool's lease state, which static tracing misses
+  // fallow-ignore-next-line unused-class-member
+  setFrameRenderers(count: number): void {
+    this.frameRenderers = Math.max(1, count)
   }
 
   async initSource(src: string): Promise<boolean> {
@@ -407,15 +472,9 @@ export class SharedVideoExtractorPool {
       // inside VideoFrameExtractor (ensureSampleForTimestamp / recoverAndPrime).
       const lane = await this.getInitializedLaneForItem(state, itemId, timestamp)
       if (!lane) return false
-      const prev = lane.drawLock ?? Promise.resolve()
-      const result = prev.then(() =>
+      return this.readLane(lane, () =>
         lane.extractor.drawFrame(ctx, timestamp, x, y, width, height, shouldContinue),
       )
-      lane.drawLock = result.then(
-        () => undefined,
-        () => undefined,
-      )
-      return result
     })
   }
 
@@ -442,15 +501,9 @@ export class SharedVideoExtractorPool {
 
       const lane = await this.getInitializedLaneForItem(state, itemId, timestamp)
       if (!lane) return { success: false, capturedFrame: null, capturedSourceTime: null }
-      const prev = lane.drawLock ?? Promise.resolve()
-      const result = prev.then(() =>
+      return this.readLane(lane, () =>
         lane.extractor.drawFrameWithCapture(ctx, timestamp, x, y, width, height, shouldContinue),
       )
-      lane.drawLock = result.then(
-        () => undefined,
-        () => undefined,
-      )
-      return result
     })
   }
 
@@ -473,15 +526,9 @@ export class SharedVideoExtractorPool {
 
       const lane = await this.getInitializedLaneForItem(state, itemId, timestamp)
       if (!lane) return { success: false, frame: null, sourceTime: null }
-      const prev = lane.drawLock ?? Promise.resolve()
-      const result = prev.then(() =>
+      return this.readLane(lane, () =>
         lane.extractor.captureFrame(timestamp, shouldContinue, options),
       )
-      lane.drawLock = result.then(
-        () => undefined,
-        () => undefined,
-      )
-      return result
     })
   }
 
@@ -563,14 +610,8 @@ export class SharedVideoExtractorPool {
 
   dispose(): void {
     for (const state of this.sourceStates.values()) {
-      for (const lane of state.lanes) {
-        lane.extractor.dispose()
-      }
-      state.lanes = []
-      state.itemLaneById.clear()
-      state.laneAssignments = []
-      state.sourceInitPromise = null
-      state.sourceReady = false
+      if (state.pruneTimer) clearTimeout(state.pruneTimer)
+      this.disposeSourceLanes(state)
     }
     this.sourceStates.clear()
     this.itemSources.clear()
@@ -581,12 +622,21 @@ export class SharedVideoExtractorPool {
 
   private ensureSourceState(src: string): SourceState {
     let state = this.sourceStates.get(src)
+    if (state?.pruneTimer) {
+      clearTimeout(state.pruneTimer)
+      state.pruneTimer = null
+      // The grace keeps an open decoder. A failed open is tried again, as it was
+      // when the source closed at once.
+      if (state.sourceInitAttempted && !state.sourceReady) this.disposeSourceLanes(state)
+    }
     if (!state) {
       state = {
         src,
         lanes: [],
+        opened: null,
         itemLaneById: new Map<string, number>(),
         itemTimestamps: new Map<string, number>(),
+        pruneTimer: null,
         laneAssignments: [],
         sourceInitPromise: null,
         sourceInitAttempted: false,
@@ -603,19 +653,57 @@ export class SharedVideoExtractorPool {
     return state
   }
 
-  private createLane(src: string): SourceLane {
+  private createLane(state: SourceState): SourceLane {
     const extractorId = `shared-video-${++this.laneIdCounter}`
     this.lanesCreated += 1
     return {
-      extractor: new VideoFrameExtractor(src, extractorId, {
+      extractor: new VideoFrameExtractor(state.src, extractorId, {
         logFrameFailuresAsDebug: this.logFrameFailuresAsDebug,
         purpose: this.purpose,
+        frameMaxDimension: this.frameMaxDimension,
+        openSource: () => this.openSource(state),
       }),
       initialized: false,
       initPromise: null,
       drawLock: null,
       timestamp: null,
+      reads: 0,
+      idleTimer: null,
     }
+  }
+
+  private openSource(state: SourceState): Promise<OpenedVideoSource | null> {
+    state.opened ??= openVideoSource(state.src, this.purpose, (message, data, level) => {
+      const logData = { src: state.src, ...data }
+      if (this.logFrameFailuresAsDebug) log.debug(message, logData)
+      else if (level === 'error') log.error(message, logData)
+      else log.warn(message, logData)
+    })
+    return state.opened
+  }
+
+  /** Runs `read` after the lane's earlier reads, which share its decoder state. */
+  private readLane<T>(lane: SourceLane, read: () => Promise<T>): Promise<T> {
+    lane.reads += 1
+    if (lane.idleTimer !== null) {
+      clearTimeout(lane.idleTimer)
+      lane.idleTimer = null
+    }
+    const result = (lane.drawLock ?? Promise.resolve()).then(read)
+    const settled = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    lane.drawLock = settled
+    void settled.then(() => {
+      lane.reads -= 1
+      if (lane.reads > 0) return
+      lane.idleTimer = setTimeout(() => {
+        lane.idleTimer = null
+        if (lane.reads === 0) lane.extractor.closeStream()
+      }, IDLE_LANE_CLOSE_MS)
+    })
+    return result
   }
 
   private async ensureLaneInitialized(state: SourceState, laneIndex: number): Promise<boolean> {
@@ -722,7 +810,7 @@ export class SharedVideoExtractorPool {
     // advance independent decode timelines without per-clip duplication.
     if (bestAssignments > 0 && state.lanes.length < this.maxLanesPerSource) {
       bestLane = state.lanes.length
-      state.lanes.push(this.createLane(state.src))
+      state.lanes.push(this.createLane(state))
       state.laneAssignments.push(0)
     }
 
@@ -758,8 +846,19 @@ export class SharedVideoExtractorPool {
     if (state.itemLaneById.size > 0) return
     if (this.hasWrapperForSource(src)) return
 
-    this.disposeSourceLanes(state)
-    this.sourceStates.delete(src)
+    const prune = () => {
+      state.pruneTimer = null
+      if (this.sourceStates.get(src) !== state || this.hasWrapperForSource(src)) return
+      this.disposeSourceLanes(state)
+      this.sourceStates.delete(src)
+      this.notifyStatsChanged()
+    }
+    if (this.idleSourceGraceMs <= 0) {
+      prune()
+      return
+    }
+    if (state.pruneTimer) clearTimeout(state.pruneTimer)
+    state.pruneTimer = setTimeout(prune, this.idleSourceGraceMs)
   }
 
   private hasWrapperForSource(src: string): boolean {
@@ -771,7 +870,7 @@ export class SharedVideoExtractorPool {
 
   private ensurePrimaryLane(state: SourceState): void {
     if (state.lanes.length > 0) return
-    state.lanes.push(this.createLane(state.src))
+    state.lanes.push(this.createLane(state))
     state.laneAssignments.push(0)
     this.notifyStatsChanged()
   }
@@ -784,6 +883,7 @@ export class SharedVideoExtractorPool {
     state.activeOperations += 1
     this.touchSource(state)
     state.lastFrame = this.currentFrame
+    this.frameRead = true
     this.notifyStatsChanged()
     try {
       return await run()
@@ -819,13 +919,16 @@ export class SharedVideoExtractorPool {
   }
 
   private isInRecentFrame(state: SourceState): boolean {
-    return state.lastFrame > 0 && state.lastFrame >= this.currentFrame - 1
+    return state.lastFrame > 0 && state.lastFrame > this.currentFrame - 2 * this.frameRenderers
   }
 
   private disposeSourceLanes(state: SourceState): void {
     for (const lane of state.lanes) {
+      if (lane.idleTimer !== null) clearTimeout(lane.idleTimer)
       lane.extractor.dispose()
     }
+    void state.opened?.then((opened) => opened?.input.dispose())
+    state.opened = null
     state.lanes = []
     state.itemLaneById.clear()
     state.laneAssignments = []

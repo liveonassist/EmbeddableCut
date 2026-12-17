@@ -59,6 +59,14 @@ class SourceController {
   // left main clip + right main clip + transition left + transition right = 4 total.
   private static readonly MAX_OVERFLOW_ELEMENTS = 3
   private static readonly LOAD_TIMEOUT_MS = 15_000
+  /**
+   * An overflow element no clip used for this long is let go: a transition
+   * warms its lanes ahead (`ensureReadyLanes`), and an idle element still
+   * buffers its source and counts against the warm set's element cap, which
+   * crowds out the sources playback reaches next.
+   */
+  private static readonly IDLE_OVERFLOW_RELEASE_MS = 30_000
+  private idleOverflowTimer: ReturnType<typeof setTimeout> | null = null
 
   // Stored so dispose() can cancel a pending load timeout
   private _loadTimeoutId: ReturnType<typeof setTimeout> | null = null
@@ -196,6 +204,7 @@ class SourceController {
         await this.warmElement(element)
       }
     }
+    this.scheduleIdleOverflowRelease()
   }
 
   /**
@@ -258,6 +267,7 @@ class SourceController {
   release(clipId: string): void {
     this.assignments.delete(clipId)
     this.pruneIdleOverflowElements()
+    this.scheduleIdleOverflowRelease()
   }
 
   /**
@@ -323,6 +333,10 @@ class SourceController {
       clearTimeout(this._loadTimeoutId)
       this._loadTimeoutId = null
     }
+    if (this.idleOverflowTimer !== null) {
+      clearTimeout(this.idleOverflowTimer)
+      this.idleOverflowTimer = null
+    }
 
     // Pause and clear all elements
     if (this.primary) {
@@ -365,6 +379,20 @@ class SourceController {
       this.disposeElement(element)
       this.overflow.splice(index, 1)
     }
+  }
+
+  private scheduleIdleOverflowRelease(): void {
+    if (this.idleOverflowTimer !== null) clearTimeout(this.idleOverflowTimer)
+    this.idleOverflowTimer = null
+    if (this.overflow.every((element) => this.isElementInUse(element))) return
+    this.idleOverflowTimer = setTimeout(() => {
+      this.idleOverflowTimer = null
+      this.overflow = this.overflow.filter((element) => {
+        if (this.isElementInUse(element)) return true
+        this.disposeElement(element)
+        return false
+      })
+    }, SourceController.IDLE_OVERFLOW_RELEASE_MS)
   }
 
   private isElementInUse(element: HTMLVideoElement): boolean {

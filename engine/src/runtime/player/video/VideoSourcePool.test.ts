@@ -138,6 +138,24 @@ describe('VideoSourcePool', () => {
     expect(pool.getClipElement('clip-1')).toBeNull()
   })
 
+  it('lets overflow elements go once no clip has used them for a while', async () => {
+    vi.useFakeTimers()
+    const pool = new VideoSourcePool()
+    for (let index = 0; index < 3; index += 1) {
+      pool.acquireForClip(`clip-${index}`, 'blob:test-video')
+    }
+
+    pool.releaseClip('clip-1')
+    pool.releaseClip('clip-2')
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(pool.getStats().totalElements).toBe(3)
+    expect(pool.acquireForClip('clip-3', 'blob:test-video')).toBe(videoMocks.createdVideos[1])
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(pool.getStats()).toEqual({ sourceCount: 1, totalElements: 2, activeClips: 2 })
+    expect(videoMocks.createdVideos[2]!.getAttribute('src')).toBe('')
+  })
+
   it('disposes idle overflow elements created beyond the fixed lane pool', () => {
     const pool = new VideoSourcePool()
 

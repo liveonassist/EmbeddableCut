@@ -1,6 +1,6 @@
 import {
   activePreviewPreseek,
-  backgroundPreseek,
+  backgroundPreseekGroup,
   isActivePreviewFrameDecodeReady,
   replaceActivePreviewSourceTargets,
   setActivePreviewRenderTarget,
@@ -92,10 +92,8 @@ function preseekDedicatedLane(input: {
       }),
     }),
   )
-  if (timestamps.length > 1) {
-    for (const timestamp of timestamps.slice(1)) {
-      input.onRequiredPreseek(backgroundPreseek(src, timestamp))
-    }
+  for (const promise of backgroundPreseekGroup(src, timestamps.slice(1))) {
+    input.onRequiredPreseek(promise)
   }
 }
 
@@ -112,8 +110,8 @@ function preseekPoolSources(input: {
     if (input.useProxy) {
       scheduleScrubProxyFallback(src, exactTimestamp)
     }
-    for (const timestamp of timestamps) {
-      input.onRequiredPreseek(backgroundPreseek(src, timestamp))
+    for (const promise of backgroundPreseekGroup(src, timestamps)) {
+      input.onRequiredPreseek(promise)
     }
   }
 }

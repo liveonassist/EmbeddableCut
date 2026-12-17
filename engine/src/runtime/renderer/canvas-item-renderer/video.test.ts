@@ -5,6 +5,14 @@ import type { VideoItem } from '@/types/timeline'
 import { renderVideoItem } from './video'
 import type { ItemRenderContext, ItemTransform } from './types'
 
+const { notePredecodedFrameShownSize } = vi.hoisted(() => ({
+  notePredecodedFrameShownSize: vi.fn(),
+}))
+vi.mock('../deps/preview-contract', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  notePredecodedFrameShownSize,
+}))
+
 function createDeferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((resolvePromise) => {
@@ -132,6 +140,18 @@ describe('renderVideoItem', () => {
     ready.resolve(false)
   })
 
+  it('notes how large a nested clip shows for the source it draws from', async () => {
+    const nested = { ...item, src: '', sourceWidth: 3840, sourceHeight: 2160 } as VideoItem
+    const zoomed = { ...transform, x: -960, y: -540, width: 3840, height: 2160 }
+    const renderContext = createRenderContext({
+      getResolvedVideoSource: vi.fn(() => 'blob:resolved'),
+    })
+
+    await renderVideoItem(createCanvasContext(), nested, zoomed, 12, renderContext)
+
+    expect(notePredecodedFrameShownSize).toHaveBeenCalledWith('blob:resolved', 3840, 12)
+  })
+
   it('skips the full-resolution capture copy for isolated overview seeks', async () => {
     const drawFrame = vi.fn(async () => true)
     const drawFrameWithCapture = vi.fn(async () => ({
@@ -163,6 +183,57 @@ describe('renderVideoItem', () => {
     expect(drawFrame).toHaveBeenCalledOnce()
     expect(drawFrameWithCapture).not.toHaveBeenCalled()
     expect(scrubbingCache.putVideoFrame).not.toHaveBeenCalled()
+  })
+
+  it('decodes again rather than stretch a cached frame smaller than the clip now shows', async () => {
+    const drawn = (
+      cached: { width: number; height: number },
+      source = { width: 3840, height: 2160 },
+    ) => {
+      const drawFrameWithCapture = vi.fn(async () => ({
+        success: true,
+        capturedFrame: null,
+        capturedSourceTime: null,
+      }))
+      const extractor = {
+        drawFrame: vi.fn(async () => true),
+        drawFrameWithCapture,
+        getLastFailureKind: vi.fn(() => 'none' as const),
+        getDimensions: vi.fn(() => source),
+        getCanBeTransparent: vi.fn(() => false),
+        getDuration: vi.fn(() => 30),
+      }
+      const scrubbingCache = {
+        getVideoFrameEntry: vi.fn(() => ({
+          frame: { ...cached, close: vi.fn() },
+          sourceTime: 0.4,
+        })),
+        putVideoFrame: vi.fn(),
+      }
+      const renderContext = createRenderContext({
+        videoExtractors: new Map([[item.id, extractor]]),
+        useMediabunny: new Set([item.id]),
+        scrubbingCache,
+      } as unknown as Partial<ItemRenderContext>)
+      return {
+        render: renderVideoItem(createCanvasContext(), item, transform, 12, renderContext),
+        drawFrameWithCapture,
+      }
+    }
+
+    // Captured while the preview was 960 px wide; it now shows 1920 px of a 4K source.
+    const stale = drawn({ width: 960, height: 540 })
+    await expect(stale.render).resolves.toBe(true)
+    expect(stale.drawFrameWithCapture).toHaveBeenCalledOnce()
+
+    const whole = drawn({ width: 1920, height: 1080 })
+    await expect(whole.render).resolves.toBe(true)
+    expect(whole.drawFrameWithCapture).not.toHaveBeenCalled()
+
+    // A source smaller than the clip shows can't do better than its own size.
+    const small = drawn({ width: 1280, height: 720 }, { width: 1280, height: 720 })
+    await expect(small.render).resolves.toBe(true)
+    expect(small.drawFrameWithCapture).not.toHaveBeenCalled()
   })
 
   it('passes a live supersede probe to the extractor draw', async () => {
@@ -258,6 +329,7 @@ describe('renderVideoItem', () => {
       expect.any(Number),
       expect.any(Number),
       0,
+      false,
     )
     expect(ctx.drawImage).toHaveBeenCalled()
     expect(drawFrame).not.toHaveBeenCalled()
@@ -386,6 +458,7 @@ describe('renderVideoItem', () => {
       expect.any(Number),
       expect.any(Number),
       12,
+      false,
     )
     expect(markActivePreviewFramePending).toHaveBeenCalledOnce()
     expect(drawFrame).not.toHaveBeenCalled()
@@ -504,9 +577,10 @@ describe('renderVideoItem', () => {
       currentTime: 0.5,
       dataset: {},
     } as HTMLVideoElement
+    // Reverse playback decoded it smaller than the clip shows, which only it may draw.
     const getCachedPredecodedBitmap = vi.fn(
-      (_src: string, _sourceTime: number, toleranceSeconds: number) =>
-        toleranceSeconds >= 0.5 ? nearbyWorkerBitmap : null,
+      (_src: string, _sourceTime: number, toleranceSeconds: number, anySize?: boolean) =>
+        toleranceSeconds >= 0.5 && anySize === true ? nearbyWorkerBitmap : null,
     )
     const extractor = {
       drawFrame: vi.fn(async () => true),

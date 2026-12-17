@@ -99,6 +99,99 @@ export type VideoDrawContinuationCheck = () => boolean
 
 const DRAW_CANCELLED = Symbol('video-frame-draw-cancelled')
 
+/**
+ * A source's demuxer, opened once for every extractor that reads it: each one
+ * parsed the container's index again otherwise, about 29 MB for a four-hour
+ * MP4. Whoever opens it disposes `input`.
+ */
+export interface OpenedVideoSource {
+  input: MediabunnyInput
+  videoTrack: MediabunnyVideoTrack
+  /** The file timestamp of source time 0 (`getMediaTimeOrigin`). */
+  timeOrigin: number
+  /** In source time. */
+  duration: number
+  /** In source time; Infinity when the track has no picture. */
+  firstSampleTime: number
+  canBeTransparent: boolean
+}
+
+type InitFailureReporter = (
+  message: string,
+  data: Record<string, unknown>,
+  level: 'warn' | 'error',
+) => void
+
+/** Opens `src` for decoding, or null where it has no video track this browser decodes. */
+export async function openVideoSource(
+  src: string,
+  purpose: NetworkPurpose,
+  reportFailure: InitFailureReporter,
+): Promise<OpenedVideoSource | null> {
+  let input: MediabunnyInput | null = null
+  try {
+    const [mb] = await Promise.all([import('mediabunny'), ensureProResDecoderRegistered()])
+    const source = createMediabunnyInputSource(mb, src, { read: { purpose } })
+
+    // Prefer direct file-backed reads for OPFS / file handles, with BlobSource
+    // fallback for in-memory blob URLs we manage locally.
+    input = new mb.Input({
+      formats: mb.ALL_FORMATS,
+      formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
+      source,
+    }) as unknown as MediabunnyInput
+
+    const videoTrack = await input.getPrimaryVideoTrack()
+    if (!videoTrack) {
+      reportFailure('No video track found', {}, 'warn')
+      input.dispose()
+      return null
+    }
+
+    // Bail out if the track is genuinely undecodable. ProRes decodes through the
+    // registered @mediabunny/prores decoder, so canDecode() reports it as decodable
+    // and VideoSampleSink handles it like any other codec.
+    if (typeof videoTrack.canDecode === 'function' && !(await videoTrack.canDecode())) {
+      reportFailure('Video track is not decodable via mediabunny/WebCodecs', {}, 'warn')
+      input.dispose()
+      return null
+    }
+
+    // Resolve alpha capability once (codec/container-level signal). VideoSampleSink
+    // decodes and merges alpha side-data automatically, so a transparent source
+    // draws with real alpha — occlusion culling must know this to avoid hiding
+    // the layers beneath a full-canvas transparent overlay.
+    // NOTE: this is a *capability* signal ("may contain alpha"), not per-frame
+    // truth. A fully-opaque clip in an alpha-capable container (VP8/VP9/AV1 with
+    // alpha, ProRes 4444) will conservatively disable occlusion culling for the
+    // layers beneath it — identical output, just a little more work. Opaque H.264
+    // reports false, so the common case (plain video base track) keeps culling.
+    const canBeTransparent =
+      typeof videoTrack.canBeTransparent === 'function'
+        ? await videoTrack.canBeTransparent().catch(() => true)
+        : false
+
+    const timeOrigin = await getMediaTimeOrigin(input)
+    const [end, first] = await Promise.all([
+      input.computeDuration(),
+      videoTrack.getFirstTimestampOrNull().catch(() => null),
+    ])
+    return {
+      input,
+      videoTrack,
+      timeOrigin,
+      duration: end - timeOrigin,
+      // An edit list can leave a gap before the first picture, even on an opaque track.
+      firstSampleTime: (first ?? Infinity) - timeOrigin,
+      canBeTransparent,
+    }
+  } catch (error) {
+    reportFailure('Failed to initialize', { error }, 'error')
+    input?.dispose()
+    return null
+  }
+}
+
 export class VideoFrameExtractor {
   private static readonly TIMESTAMP_EPSILON = 1e-4
   private static readonly LOOKAHEAD_TOLERANCE_SECONDS = 0.05
@@ -108,6 +201,8 @@ export class VideoFrameExtractor {
 
   private sink: MediabunnySink | null = null
   private input: MediabunnyInput | null = null
+  /** Whether this extractor opened `input`, and so disposes it. */
+  private ownsInput = false
   private videoTrack: MediabunnyVideoTrack | null = null
   private duration: number = 0
   /**
@@ -149,6 +244,13 @@ export class VideoFrameExtractor {
       logFrameFailuresAsDebug?: boolean
       /** EmbeddableCut: what the frames are for, which sets a URL source's network priority. */
       purpose?: NetworkPurpose
+      /**
+       * The longest side, in pixels, frames of a source are captured at; the
+       * source's when absent or null. The preview captures at the size it shows.
+       */
+      frameMaxDimension?: (src: string) => number | null
+      /** The source opened for others too, which this extractor reads but leaves open. */
+      openSource?: () => Promise<OpenedVideoSource | null>
     } = {},
   ) {}
 
@@ -157,63 +259,25 @@ export class VideoFrameExtractor {
    */
   async init(): Promise<boolean> {
     this.disposed = false
+    const opened = this.options.openSource
+      ? await this.options.openSource()
+      : await openVideoSource(this.src, this.options.purpose ?? 'preview', (message, data, level) =>
+          this.logInitFailure(message, { itemId: this.itemId, ...data }, level),
+        )
+    if (!opened) return false
+    if (this.disposed) {
+      if (!this.options.openSource) opened.input.dispose()
+      return false
+    }
     try {
-      const [mb] = await Promise.all([import('mediabunny'), ensureProResDecoderRegistered()])
-      const source = createMediabunnyInputSource(mb, this.src, {
-        read: { purpose: this.options.purpose ?? 'preview' },
-      })
-
-      // Prefer direct file-backed reads for OPFS / file handles, with BlobSource
-      // fallback for in-memory blob URLs we manage locally.
-      this.input = new mb.Input({
-        formats: mb.ALL_FORMATS,
-        formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
-        source,
-      }) as unknown as MediabunnyInput
-
-      // Get video track
-      this.videoTrack = await this.input!.getPrimaryVideoTrack()
-      if (!this.videoTrack) {
-        this.logInitFailure('No video track found', { itemId: this.itemId }, 'warn')
-        return false
-      }
-
-      // Bail out if the track is genuinely undecodable. ProRes decodes through the
-      // registered @mediabunny/prores decoder, so canDecode() reports it as decodable
-      // and VideoSampleSink handles it like any other codec.
-      if (typeof this.videoTrack.canDecode === 'function') {
-        const decodable = await this.videoTrack.canDecode()
-        if (!decodable) {
-          this.logInitFailure(
-            'Video track is not decodable via mediabunny/WebCodecs',
-            { itemId: this.itemId },
-            'warn',
-          )
-          return false
-        }
-      }
-
-      // Resolve alpha capability once (codec/container-level signal). VideoSampleSink
-      // decodes and merges alpha side-data automatically, so a transparent source
-      // draws with real alpha — occlusion culling must know this to avoid hiding
-      // the layers beneath a full-canvas transparent overlay.
-      // NOTE: this is a *capability* signal ("may contain alpha"), not per-frame
-      // truth. A fully-opaque clip in an alpha-capable container (VP8/VP9/AV1 with
-      // alpha, ProRes 4444) will conservatively disable occlusion culling for the
-      // layers beneath it — identical output, just a little more work. Opaque H.264
-      // reports false, so the common case (plain video base track) keeps culling.
-      if (typeof this.videoTrack.canBeTransparent === 'function') {
-        this.canBeTransparent = await this.videoTrack.canBeTransparent().catch(() => true)
-      }
-
-      this.timeOrigin = await getMediaTimeOrigin(this.input!)
-      const [duration, first] = await Promise.all([
-        this.input!.computeDuration(),
-        this.videoTrack.getFirstTimestampOrNull().catch(() => null),
-      ])
-      this.duration = duration - this.timeOrigin
-      // An edit list can leave a gap before the first picture, even on an opaque track.
-      this.firstSampleTime = (first ?? Infinity) - this.timeOrigin
+      const mb = await import('mediabunny')
+      this.input = opened.input
+      this.ownsInput = !this.options.openSource
+      this.videoTrack = opened.videoTrack
+      this.canBeTransparent = opened.canBeTransparent
+      this.timeOrigin = opened.timeOrigin
+      this.duration = opened.duration
+      this.firstSampleTime = opened.firstSampleTime
 
       this.sink = new mb.VideoSampleSink(
         this.videoTrack as unknown as ConstructorParameters<typeof mb.VideoSampleSink>[0],
@@ -320,7 +384,8 @@ export class VideoFrameExtractor {
 
     return {
       success: true,
-      capturedFrame: await this.captureCurrentOrientedFrame(),
+      // At least as large as it was just drawn, as a zoomed-in clip is.
+      capturedFrame: this.captureCurrentOrientedFrame(Math.max(width, height)),
       capturedSourceTime: this.currentSample
         ? this.currentSample.timestamp - this.timeOrigin
         : null,
@@ -359,7 +424,7 @@ export class VideoFrameExtractor {
       }
       return {
         success: true,
-        frame: await this.captureCurrentOrientedFrame(),
+        frame: this.captureCurrentOrientedFrame(),
         sourceTime: this.currentSample.timestamp - this.timeOrigin,
       }
     } catch (error) {
@@ -580,20 +645,26 @@ export class VideoFrameExtractor {
     }
   }
 
-  private async captureCurrentOrientedFrame(): Promise<ImageBitmap | VideoFrame | null> {
+  private captureCurrentOrientedFrame(drawnLongestSide = 0): ImageBitmap | VideoFrame | null {
     const sample = this.currentSample
     if (!sample) {
       this.lastFailureKind = 'no-sample'
       return null
     }
 
-    const width = Math.round(this.videoTrack?.displayWidth ?? 0)
-    const height = Math.round(this.videoTrack?.displayHeight ?? 0)
-    if (width <= 0 || height <= 0) {
+    const sourceWidth = Math.round(this.videoTrack?.displayWidth ?? 0)
+    const sourceHeight = Math.round(this.videoTrack?.displayHeight ?? 0)
+    if (sourceWidth <= 0 || sourceHeight <= 0) {
       return this.cloneCurrentVideoFrame()
     }
 
     if (typeof sample.draw !== 'function') return this.cloneCurrentVideoFrame()
+    const limit = this.options.frameMaxDimension?.(this.src) ?? null
+    const maxDimension = limit === null ? null : Math.max(limit, Math.ceil(drawnLongestSide))
+    const scale =
+      maxDimension === null ? 1 : Math.min(1, maxDimension / Math.max(sourceWidth, sourceHeight))
+    const width = Math.max(1, Math.round(sourceWidth * scale))
+    const height = Math.max(1, Math.round(sourceHeight * scale))
     // EmbeddableCut: a scratch canvas, not a new one at source size (up to 4K)
     // for every captured scrub frame.
     let scratch: ReturnType<typeof acquireScratchCanvas> = null
@@ -601,7 +672,8 @@ export class VideoFrameExtractor {
       scratch = acquireScratchCanvas(width, height)
       if (!scratch) return this.cloneCurrentVideoFrame()
       sample.draw(scratch.ctx, 0, 0, width, height)
-      return await createImageBitmap(scratch.canvas)
+      // Hands over the canvas's pixels, where createImageBitmap copied them again.
+      return scratch.canvas.transferToImageBitmap()
     } catch (error) {
       this.sampleLoopError = error
       return this.cloneCurrentVideoFrame()
@@ -645,6 +717,16 @@ export class VideoFrameExtractor {
       this.lastFailureKind = 'decode-error'
       return false
     }
+  }
+
+  /**
+   * Ends the decoder stream and the frames it decoded ahead, keeping the
+   * source open: the next draw restarts at its keyframe.
+   */
+  // Called by the shared extractor pool's idle close, which static tracing misses
+  // fallow-ignore-next-line unused-class-member
+  closeStream(): void {
+    this.closeStreamState()
   }
 
   private closeStreamState(): void {
@@ -812,7 +894,7 @@ export class VideoFrameExtractor {
 
     try {
       // mediabunny Input lifecycle API is dispose(); close() is not guaranteed.
-      this.input?.dispose()
+      if (this.ownsInput) this.input?.dispose()
     } catch {
       // Ignore dispose errors
     }

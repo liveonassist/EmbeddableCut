@@ -8,12 +8,16 @@ import {
   cacheActivePreviewFallbackBitmap,
   disposePrewarmWorker,
   getCachedActivePreviewFallbackBitmap,
+  getCachedPredecodedBitmap,
   getDecoderPrewarmMetricsSnapshot,
+  getPredecodedFrameMaxDimension,
   isActivePreviewFrameCurrent,
   isActivePreviewFrameDecodeReady,
   isActivePreviewSourceTarget,
+  notePredecodedFrameShownSize,
   replaceActivePreviewSourceTargets,
   setActivePreviewRenderTarget,
+  setPredecodedFrameMaxDimension,
   settleActivePreviewRenderTarget,
   waitForInflightPredecodedBitmap,
   warmDecoderPrewarmWorkerPool,
@@ -22,6 +26,7 @@ import {
   clearObjectUrlRegistry,
   registerObjectUrl,
 } from '@/infrastructure/browser/object-url-registry'
+import { clearKeyframeIndex, registerKeyframeIndex } from '@/shared/utils/keyframe-index-registry'
 
 type MockWorkerMessage = {
   type: string
@@ -108,7 +113,9 @@ beforeEach(() => {
 
 afterEach(() => {
   disposePrewarmWorker()
+  setPredecodedFrameMaxDimension(null)
   clearObjectUrlRegistry()
+  clearKeyframeIndex()
   vi.unstubAllGlobals()
 })
 
@@ -243,6 +250,17 @@ describe('decoder prewarm', () => {
     expect(getDecoderPrewarmMetricsSnapshot().cacheBitmaps).toBe(3)
   })
 
+  it('serves reverse playback its smaller frames, and an exact read none', async () => {
+    setPredecodedFrameMaxDimension(1920)
+    registerObjectUrl('blob:reversed', new Blob(['reversed']))
+    const reverseFrame = { close: vi.fn(), width: 720, height: 405 } as unknown as ImageBitmap
+    mockBitmap = reverseFrame
+    await backgroundBatchPreseek('blob:reversed', [1], { cacheCapacity: 28, maxDimension: 720 })
+
+    expect(getCachedPredecodedBitmap('blob:reversed', 1, 0, true)).toBe(reverseFrame)
+    expect(getCachedPredecodedBitmap('blob:reversed', 1, 0)).toBeNull()
+  })
+
   it('warmDecoderPrewarmWorkerPool eagerly spawns the pool exactly once', () => {
     warmDecoderPrewarmWorkerPool()
 
@@ -284,7 +302,7 @@ describe('decoder prewarm', () => {
     )
   })
 
-  it('bounds independent active decodes and retains only the latest held-scrub target', async () => {
+  it('posts the latest held-scrub target at once, ahead of the decodes it supersedes', async () => {
     autoRespondPreseek = false
     warmDecoderPrewarmWorkerPool()
     const activeWorker = createdWorkers[getGeneralWorkers().length]!
@@ -296,55 +314,121 @@ describe('decoder prewarm', () => {
 
     await expect(stale).resolves.toBeNull()
     await expect(middle).resolves.toBeNull()
-    const initialActivePosts = activeWorker.postMessage.mock.calls
-      .map(([message]) => message as MockWorkerMessage)
-      .filter((message) => message.type === 'active_preseek')
-    expect(initialActivePosts.map((message) => message.timestamp)).toEqual([10, 20])
-    expect(activeWorker.terminate).not.toHaveBeenCalled()
-    expect(activeWorker.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'active_cancel',
-        src: 'blob:drag',
-      }),
+    const messages = activeWorker.postMessage.mock.calls.map(
+      ([message]) => message as MockWorkerMessage,
     )
+    const posts = messages.filter((message) => message.type === 'active_preseek')
+    const cancels = messages.filter((message) => message.type === 'active_cancel')
+    expect(posts.map((message) => message.timestamp)).toEqual([10, 20, 30])
+    expect(cancels).toHaveLength(2)
+    // Each cancel stops the reads before it in the worker, never the target after it.
+    for (const [index, cancel] of cancels.entries()) {
+      expect(cancel.generation).toBeGreaterThan(posts[index]!.generation!)
+      expect(cancel.generation).toBeLessThanOrEqual(posts[index + 1]!.generation!)
+    }
+    expect(activeWorker.terminate).not.toHaveBeenCalled()
 
-    const stalePost = initialActivePosts[0]!
+    const lateBitmap = { close: vi.fn() } as unknown as ImageBitmap
     activeWorker.onmessage?.({
       data: {
         type: 'preseek_done',
-        id: stalePost.id,
-        success: false,
+        id: posts[0]!.id,
+        success: true,
         timestamp: 10,
+        bitmap: lateBitmap,
       },
     } as MessageEvent)
+    expect(lateBitmap.close).toHaveBeenCalledOnce()
 
-    await vi.waitFor(() => {
-      const posts = activeWorker.postMessage.mock.calls
-        .map(([message]) => message as MockWorkerMessage)
-        .filter((message) => message.type === 'active_preseek')
-      expect(posts.map((message) => message.timestamp)).toEqual([10, 20, 30])
-    })
-    const latestPost = activeWorker.postMessage.mock.calls
-      .map(([message]) => message as MockWorkerMessage)
-      .find((message) => message.type === 'active_preseek' && message.timestamp === 30)!
     activeWorker.onmessage?.({
       data: {
         type: 'preseek_done',
-        id: latestPost.id,
+        id: posts[2]!.id,
         success: true,
         timestamp: 30,
         bitmap: mockBitmap,
       },
     } as MessageEvent)
-
     await expect(latest).resolves.toBe(mockBitmap)
     expect(getDecoderPrewarmMetricsSnapshot()).toMatchObject({
       activeCancellations: 2,
-      activeWorkerRestarts: 0,
       activeSupersededRequests: 0,
       cacheSources: 1,
       cacheBitmaps: 1,
     })
+  })
+
+  it('delivers a target while the worker reads on through it, until a target past its keyframe', async () => {
+    autoRespondPreseek = false
+    warmDecoderPrewarmWorkerPool()
+    const activeWorker = createdWorkers[getGeneralWorkers().length]!
+    registerObjectUrl('blob:steps', new Blob(['steps']))
+    registerKeyframeIndex('blob:steps', [0, 6])
+    const activeMessages = (type: string) =>
+      activeWorker.postMessage.mock.calls
+        .map(([message]) => message as MockWorkerMessage)
+        .filter((message) => message.type === type)
+    const reply = (post: MockWorkerMessage, bitmap: ImageBitmap) =>
+      activeWorker.onmessage?.({
+        data: {
+          type: 'preseek_done',
+          id: post.id,
+          success: true,
+          timestamp: post.timestamp,
+          bitmap,
+        },
+      } as MessageEvent)
+
+    const first = activePreviewPreseek({ src: 'blob:steps', timestamp: 1 })
+    const second = activePreviewPreseek({ src: 'blob:steps', timestamp: 1.1 })
+    expect(activeMessages('active_cancel')).toHaveLength(0)
+    const firstBitmap = { close: vi.fn() } as unknown as ImageBitmap
+    reply(activeMessages('active_preseek')[0]!, firstBitmap)
+    await expect(first).resolves.toBe(firstBitmap)
+
+    // Past the next keyframe the worker restarts, which ends the read in flight.
+    const jump = activePreviewPreseek({ src: 'blob:steps', timestamp: 7 })
+    await expect(second).resolves.toBeNull()
+    const posts = activeMessages('active_preseek')
+    expect(posts.map((message) => message.timestamp)).toEqual([1, 1.1, 7])
+    expect(activeMessages('active_cancel')[0]!.generation).toBeGreaterThan(posts[1]!.generation!)
+
+    reply(posts[2]!, mockBitmap)
+    await expect(jump).resolves.toBe(mockBitmap)
+    expect(firstBitmap.close).not.toHaveBeenCalled()
+  })
+
+  it('starts a waiting source once a cache hit frees the slots', async () => {
+    autoRespondPreseek = false
+    warmDecoderPrewarmWorkerPool()
+    const activeWorker = createdWorkers[getGeneralWorkers().length]!
+    registerObjectUrl('blob:a', new Blob(['a']))
+    registerObjectUrl('blob:b', new Blob(['b']))
+    registerKeyframeIndex('blob:a', [0, 6])
+    const posts = () =>
+      activeWorker.postMessage.mock.calls
+        .map(([message]) => message as MockWorkerMessage)
+        .filter((message) => message.type === 'active_preseek')
+
+    const cached = activePreviewPreseek({ src: 'blob:a', timestamp: 2 })
+    activeWorker.onmessage?.({
+      data: { type: 'preseek_done', id: posts()[0]!.id, success: true, bitmap: mockBitmap },
+    } as MessageEvent)
+    await cached
+
+    // Two nearby targets of A fill both slots, so B waits.
+    void activePreviewPreseek({ src: 'blob:a', timestamp: 3 })
+    void activePreviewPreseek({ src: 'blob:a', timestamp: 3.1 })
+    const waiting = activePreviewPreseek({ src: 'blob:b', timestamp: 5 })
+    expect(posts().map((message) => message.src)).toEqual(['blob:a', 'blob:a', 'blob:a'])
+
+    await expect(activePreviewPreseek({ src: 'blob:a', timestamp: 2 })).resolves.toBe(mockBitmap)
+    const bPost = posts().find((message) => message.src === 'blob:b')
+    expect(bPost).toBeDefined()
+    activeWorker.onmessage?.({
+      data: { type: 'preseek_done', id: bPost!.id, success: true, bitmap: mockBitmap },
+    } as MessageEvent)
+    await expect(waiting).resolves.toBe(mockBitmap)
   })
 
   it('keeps two source decodes live for compound and transition previews', async () => {
@@ -386,6 +470,235 @@ describe('decoder prewarm', () => {
     await expect(right).resolves.toBe(mockBitmap)
   })
 
+  it('decodes at the preview size, and drops frames cached smaller when it grows', async () => {
+    registerObjectUrl('blob:sized', new Blob(['sized']))
+    setPredecodedFrameMaxDimension(1280)
+    await backgroundPreseek('blob:sized', 1)
+    const preseek = getGeneralWorkers()
+      .flatMap((worker) => worker.postMessage.mock.calls)
+      .map(([message]) => message as MockWorkerMessage)
+      .find((message) => message.type === 'preseek')
+    expect(preseek?.maxDimension).toBe(1280)
+
+    setPredecodedFrameMaxDimension(640)
+    expect(getCachedPredecodedBitmap('blob:sized', 1, 0)).toBe(mockBitmap)
+    setPredecodedFrameMaxDimension(1920)
+    expect(getCachedPredecodedBitmap('blob:sized', 1, 0)).toBeNull()
+    expect(mockBitmap.close).toHaveBeenCalledOnce()
+  })
+
+  it('decodes a source shown larger than the preview at the size it shows', async () => {
+    setPredecodedFrameMaxDimension(1044)
+    registerObjectUrl('blob:zoomed', new Blob(['zoomed']))
+    const bitmapAt = (longestSide: number) =>
+      ({
+        close: vi.fn(),
+        width: longestSide,
+        height: (longestSide * 9) / 16,
+      }) as unknown as ImageBitmap
+
+    mockBitmap = bitmapAt(1044)
+    await backgroundPreseek('blob:zoomed', 1)
+    expect(getPredecodedFrameMaxDimension('blob:zoomed')).toBe(1044)
+
+    // Zoomed to 200%: the limit rises in steps, and the frame capped below it goes.
+    notePredecodedFrameShownSize('blob:zoomed', 2088, 10)
+    expect(getPredecodedFrameMaxDimension('blob:zoomed')).toBe(2304)
+    expect(getPredecodedFrameMaxDimension('blob:other')).toBe(1044)
+    expect(getCachedPredecodedBitmap('blob:zoomed', 1, 0)).toBeNull()
+    expect(mockBitmap.close).toHaveBeenCalledOnce()
+
+    mockBitmap = bitmapAt(2304)
+    await backgroundPreseek('blob:zoomed', 2)
+    const posted = getGeneralWorkers()
+      .flatMap((worker) => worker.postMessage.mock.calls)
+      .map(([message]) => message as MockWorkerMessage)
+      .filter((message) => message.type === 'preseek')
+    expect(posted.map((message) => message.maxDimension)).toEqual([1044, 2304])
+
+    // Another item of the source on the same frame, smaller, leaves the size; the next
+    // frame's size replaces it, and a smaller one keeps the larger frames cached.
+    notePredecodedFrameShownSize('blob:zoomed', 500, 10)
+    expect(getPredecodedFrameMaxDimension('blob:zoomed')).toBe(2304)
+    notePredecodedFrameShownSize('blob:zoomed', 1044, 11)
+    expect(getPredecodedFrameMaxDimension('blob:zoomed')).toBe(1044)
+    expect(getCachedPredecodedBitmap('blob:zoomed', 2, 0)).toBe(mockBitmap)
+
+    // Grown past that larger size, the frame decoded at it is too small as well.
+    notePredecodedFrameShownSize('blob:zoomed', 3000, 12)
+    expect(getPredecodedFrameMaxDimension('blob:zoomed')).toBe(3072)
+    expect(getCachedPredecodedBitmap('blob:zoomed', 2, 0)).toBeNull()
+    expect(mockBitmap.close).toHaveBeenCalledOnce()
+  })
+
+  it('shows a held-scrub frame its source outgrew until it decodes again at the new size', async () => {
+    autoRespondPreseek = false
+    warmDecoderPrewarmWorkerPool()
+    setPredecodedFrameMaxDimension(1024)
+    registerObjectUrl('blob:zoom', new Blob(['zoom']))
+    setActivePreviewRenderTarget(30)
+    replaceActivePreviewSourceTargets(new Map([['blob:zoom', [1]]]))
+    const activeWorker = createdWorkers[getGeneralWorkers().length]!
+    const bitmapAt = (longestSide: number) =>
+      ({
+        close: vi.fn(),
+        width: longestSide,
+        height: (longestSide * 9) / 16,
+      }) as unknown as ImageBitmap
+    const posts = (type: string) =>
+      createdWorkers.flatMap((worker) =>
+        worker.postMessage.mock.calls
+          .map(([message]) => message as MockWorkerMessage)
+          .filter((message) => message.type === type)
+          .map((message) => ({ worker, message })),
+      )
+
+    const target = activePreviewPreseek({ src: 'blob:zoom', timestamp: 1 })
+    const small = bitmapAt(1024)
+    activeWorker.onmessage?.({
+      data: {
+        type: 'preseek_done',
+        id: posts('active_preseek')[0]!.message.id,
+        success: true,
+        bitmap: small,
+      },
+    } as MessageEvent)
+    await expect(target).resolves.toBe(small)
+
+    // Drawing finds the clip zoomed to 200%: the frame that made it ready stays shown.
+    notePredecodedFrameShownSize('blob:zoom', 2048, 30)
+    expect(small.close).not.toHaveBeenCalled()
+    expect(getCachedPredecodedBitmap('blob:zoom', 1, 0)).toBeNull()
+    expect(getCachedActivePreviewFallbackBitmap('blob:zoom', 1)).toBe(small)
+    expect(isActivePreviewFrameDecodeReady(30)).toBe(true)
+
+    const redecode = posts('preseek')[0]!
+    expect(redecode.message).toMatchObject({ timestamp: 1, maxDimension: 2048 })
+    const sharp = bitmapAt(2048)
+    redecode.worker.onmessage?.({
+      data: { type: 'preseek_done', id: redecode.message.id, success: true, bitmap: sharp },
+    } as MessageEvent)
+    await vi.waitFor(() => expect(getCachedPredecodedBitmap('blob:zoom', 1, 0)).toBe(sharp))
+    expect(small.close).toHaveBeenCalledOnce()
+  })
+
+  it('decodes again together the held-scrub frames of one source it outgrew, showing each meanwhile', async () => {
+    autoRespondPreseek = false
+    setPredecodedFrameMaxDimension(1024)
+    registerObjectUrl('blob:repeated', new Blob(['repeated']))
+    const targets = [1, 2, 3, 4]
+    setActivePreviewRenderTarget(30)
+    replaceActivePreviewSourceTargets(new Map([['blob:repeated', targets]]))
+    const bitmapAt = (longestSide: number) =>
+      ({
+        close: vi.fn(),
+        width: longestSide,
+        height: (longestSide * 9) / 16,
+      }) as unknown as ImageBitmap
+
+    const decoded = backgroundBatchPreseek('blob:repeated', targets)
+    const batch = getGeneralWorkers()
+      .flatMap((worker) => worker.postMessage.mock.calls.map(([message]) => ({ worker, message })))
+      .find(({ message }) => (message as MockWorkerMessage).type === 'batch_preseek')!
+    const small = targets.map(() => bitmapAt(1024))
+    batch.worker.onmessage?.({
+      data: {
+        type: 'batch_preseek_done',
+        id: (batch.message as MockWorkerMessage).id,
+        success: true,
+        entries: targets.map((timestamp, index) => ({ timestamp, bitmap: small[index] })),
+      },
+    } as MessageEvent)
+    await decoded
+
+    // Drawing finds the repeated clip zoomed to 200%, which outgrows all four.
+    autoRespondPreseek = true
+    mockBitmap = bitmapAt(2048)
+    notePredecodedFrameShownSize('blob:repeated', 2048, 30)
+    expect(isActivePreviewFrameDecodeReady(30)).toBe(true)
+
+    await vi.waitFor(() => {
+      for (const timestamp of targets) {
+        expect(getCachedPredecodedBitmap('blob:repeated', timestamp, 0)).toBe(mockBitmap)
+      }
+    })
+    for (const bitmap of small) expect(bitmap.close).toHaveBeenCalledOnce()
+  })
+
+  it('decodes again a held-scrub frame that arrives smaller than its source now shows', async () => {
+    autoRespondPreseek = false
+    warmDecoderPrewarmWorkerPool()
+    setPredecodedFrameMaxDimension(1024)
+    registerObjectUrl('blob:late', new Blob(['late']))
+    setActivePreviewRenderTarget(30)
+    replaceActivePreviewSourceTargets(new Map([['blob:late', [1]]]))
+    const activeWorker = createdWorkers[getGeneralWorkers().length]!
+    const posts = (type: string) =>
+      createdWorkers
+        .flatMap((worker) =>
+          worker.postMessage.mock.calls.map(([message]) => message as MockWorkerMessage),
+        )
+        .filter((message) => message.type === type)
+
+    const target = activePreviewPreseek({ src: 'blob:late', timestamp: 1 })
+    expect(posts('active_preseek')[0]!.maxDimension).toBe(1024)
+    notePredecodedFrameShownSize('blob:late', 2048, 30)
+    const small = { close: vi.fn(), width: 1024, height: 576 } as unknown as ImageBitmap
+    activeWorker.onmessage?.({
+      data: {
+        type: 'preseek_done',
+        id: posts('active_preseek')[0]!.id,
+        success: true,
+        bitmap: small,
+      },
+    } as MessageEvent)
+
+    await expect(target).resolves.toBe(small)
+    expect(getCachedPredecodedBitmap('blob:late', 1, 0)).toBeNull()
+    expect(posts('preseek')).toEqual([
+      expect.objectContaining({ timestamp: 1, maxDimension: 2048 }),
+    ])
+  })
+
+  it('keeps the held-scrub target cached when 4K lookahead frames fill the budget', async () => {
+    autoRespondPreseek = false
+    const bitmap4k = () => ({ close: vi.fn(), width: 3840, height: 2160 }) as unknown as ImageBitmap
+    registerObjectUrl('blob:4k', new Blob(['4k']))
+    setActivePreviewRenderTarget(60)
+    replaceActivePreviewSourceTargets(new Map([['blob:4k', [2]]]))
+
+    const target = bitmap4k()
+    const targetRequest = activePreviewPreseek({ src: 'blob:4k', timestamp: 2 })
+    const activeWorker = createdWorkers.at(-1)!
+    const post = activeWorker.postMessage.mock.calls
+      .map(([message]) => message as MockWorkerMessage)
+      .find((message) => message.type === 'active_preseek')!
+    activeWorker.onmessage?.({
+      data: { type: 'preseek_done', id: post.id, success: true, timestamp: 2, bitmap: target },
+    } as MessageEvent)
+    await expect(targetRequest).resolves.toBe(target)
+
+    const lookahead = backgroundBatchPreseek('blob:4k', [2.1, 2.2])
+    const batch = getGeneralWorkers()
+      .flatMap((worker) => worker.postMessage.mock.calls.map(([message]) => ({ worker, message })))
+      .find(({ message }) => (message as MockWorkerMessage).type === 'batch_preseek')!
+    batch.worker.onmessage?.({
+      data: {
+        type: 'batch_preseek_done',
+        id: (batch.message as MockWorkerMessage).id,
+        success: true,
+        entries: [
+          { timestamp: 2.1, bitmap: bitmap4k() },
+          { timestamp: 2.2, bitmap: bitmap4k() },
+        ],
+      },
+    } as MessageEvent)
+    await lookahead
+
+    expect(getCachedPredecodedBitmap('blob:4k', 2, 0)).toBe(target)
+    expect(target.close).not.toHaveBeenCalled()
+  })
+
   it('globally bounds decoded bitmap rings across recently active sources', async () => {
     for (let index = 0; index < 6; index += 1) {
       const src = `blob:bounded-${index}`
@@ -398,6 +711,34 @@ describe('decoder prewarm', () => {
       cacheBitmaps: 4,
       cacheSourceEvictions: 2,
     })
+  })
+
+  it('keeps the held-scrub target of every stacked source cached at once, past the cap', async () => {
+    const sources = Array.from({ length: 6 }, (_, index) => `blob:stacked-${index}`)
+    for (const src of [...sources, 'blob:earlier']) registerObjectUrl(src, new Blob([src]))
+    await backgroundPreseek('blob:earlier', 1)
+    setActivePreviewRenderTarget(30)
+    replaceActivePreviewSourceTargets(new Map(sources.map((src) => [src, [1]])))
+
+    for (const src of sources) await backgroundPreseek(src, 1)
+    // Past the cap, a source keeps only its target, and a frame it drops isn't handed out.
+    await expect(backgroundBatchPreseek(sources[0]!, [1.1, 1.2])).resolves.toEqual(new Map())
+
+    expect(sources.filter((src) => getCachedPredecodedBitmap(src, 1, 0) !== null)).toEqual(sources)
+    expect(getCachedPredecodedBitmap('blob:earlier', 1, 0)).toBeNull()
+    expect(getCachedPredecodedBitmap(sources[0]!, 1.1, 0)).toBeNull()
+
+    // Released, reverse playback over the same sources gets frames it can draw.
+    setActivePreviewRenderTarget(null)
+    mockBitmap = { close: vi.fn() } as unknown as ImageBitmap
+    const reverse = await backgroundBatchPreseek(sources[0]!, [0.9, 0.8], {
+      cacheCapacity: 28,
+      maxDimension: 720,
+    })
+    expect([...reverse.keys()]).toEqual([0.8, 0.9])
+    expect(mockBitmap.close).not.toHaveBeenCalled()
+    expect(getCachedPredecodedBitmap(sources[0]!, 0.9, 0)).toBe(mockBitmap)
+    expect(getDecoderPrewarmMetricsSnapshot().cacheSources).toBe(4)
   })
 
   it('presents a bounded fallback first and replaces it with the exact decoded frame', async () => {
@@ -415,6 +756,21 @@ describe('decoder prewarm', () => {
     expect(fallbackBitmap.close).toHaveBeenCalledOnce()
     expect(getCachedActivePreviewFallbackBitmap('blob:fallback', 2)).toBeNull()
     expect(getDecoderPrewarmMetricsSnapshot().exactFallbackReplacements).toBeGreaterThan(0)
+  })
+
+  it('keeps the held-scrub fallback of every stacked source, past the cap', () => {
+    const sources = Array.from({ length: 6 }, (_, index) => `blob:stand-in-${index}`)
+    setActivePreviewRenderTarget(30)
+    replaceActivePreviewSourceTargets(new Map(sources.map((src) => [src, [1]])))
+
+    const fallbacks = sources.map((src) => {
+      const bitmap = { close: vi.fn() } as unknown as ImageBitmap
+      cacheActivePreviewFallbackBitmap(src, 1, 1, bitmap)
+      return bitmap
+    })
+
+    expect(isActivePreviewFrameDecodeReady(30)).toBe(true)
+    for (const bitmap of fallbacks) expect(bitmap.close).not.toHaveBeenCalled()
   })
 
   it('keeps the active session alive after fallback presentation until exact settlement', async () => {
@@ -510,6 +866,46 @@ describe('decoder prewarm', () => {
       .map(([message]) => message as MockWorkerMessage)
       .filter((message) => message.type === 'preseek' && message.src === 'blob:overflow')
     expect(overflowPosts).toHaveLength(1)
+  })
+
+  it('decodes each source on one pool worker, which a batch waits for when busy', async () => {
+    autoRespondPreseek = false
+    warmDecoderPrewarmWorkerPool()
+    registerObjectUrl('blob:a', new Blob(['a']))
+    registerObjectUrl('blob:b', new Blob(['b']))
+    const postsFor = (src: string) =>
+      getGeneralWorkers().flatMap((worker) =>
+        worker.postMessage.mock.calls
+          .map(([message]) => message as MockWorkerMessage)
+          .filter((message) => message.src === src)
+          .map((message) => ({ worker, message })),
+      )
+    const reply = ({ worker, message }: ReturnType<typeof postsFor>[number]) =>
+      worker.onmessage?.({
+        data:
+          message.type === 'batch_preseek'
+            ? { type: 'batch_preseek_done', id: message.id, success: true, entries: [] }
+            : { type: 'preseek_done', id: message.id, success: true, bitmap: mockBitmap },
+      } as MessageEvent)
+
+    const a = backgroundPreseek('blob:a', 1)
+    const b = backgroundPreseek('blob:b', 1)
+    reply(postsFor('blob:a')[0]!)
+    reply(postsFor('blob:b')[0]!)
+    await Promise.all([a, b])
+
+    void backgroundPreseek('blob:b', 2)
+    const [first, second] = postsFor('blob:b')
+    expect(second!.worker).toBe(first!.worker)
+
+    const batch = backgroundBatchPreseek('blob:b', [3, 4])
+    expect(postsFor('blob:b')).toHaveLength(2)
+    reply(second!)
+    await vi.waitFor(() => expect(postsFor('blob:b')).toHaveLength(3))
+    const batchPost = postsFor('blob:b')[2]!
+    expect(batchPost.worker).toBe(first!.worker)
+    reply(batchPost)
+    await expect(batch).resolves.toEqual(new Map())
   })
 
   it('forwards superseded same-source waiters to the latest decode', async () => {
@@ -649,7 +1045,8 @@ describe('decoder prewarm', () => {
         .flatMap((worker) => worker.postMessage.mock.calls)
         .map(([message]) => message as MockWorkerMessage)
         .filter((message) => message.type === 'preseek' && message.src?.startsWith('blob:queued-'))
-      expect(queuedPosts.map((message) => message.src)).toEqual(
+      // Each runs on its own source's worker, so they're posted as those free.
+      expect(queuedPosts.map((message) => message.src).sort()).toEqual(
         queued.slice(2).map(({ src }) => src),
       )
     })

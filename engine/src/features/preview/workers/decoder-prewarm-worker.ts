@@ -13,14 +13,18 @@ import {
 } from '@/infrastructure/browser/mediabunny-input-source'
 import { getMediaTimeOrigin } from '@/infrastructure/browser/media-time-origin'
 import type { ObjectUrlSourceMetadata } from '@/infrastructure/browser/object-url-registry'
+import { nearestKeyframeBefore } from '@/shared/utils/mp4-keyframe-parser'
 
 const TIMESTAMP_EPSILON = 1e-4
 const LOOKAHEAD_TOLERANCE_SECONDS = 0.05
 const FORWARD_JUMP_RESTART_SECONDS = 3.0
 const MAX_EXTRACTORS_PER_WORKER = 8
 const MAX_ACTIVE_PREVIEW_EXTRACTORS = 2
+/** An open stream holds its decoder and the frames it decoded ahead until it's closed. */
+const IDLE_STREAM_CLOSE_MS = 3000
 const ACTIVE_PREVIEW_CANCELLED = Symbol('active-preview-cancelled')
-const activePreviewGenerationBySrc = new Map<string, number>()
+/** Per source, the generation below which held-scrub reads are cancelled. */
+const activePreviewCancelBeforeBySrc = new Map<string, number>()
 
 /** Per-source keyframe index received from main thread */
 const keyframeIndexBySrc = new Map<string, number[]>()
@@ -37,6 +41,7 @@ async function getMediabunny() {
 type WorkerSample = any
 
 interface ExtractorState {
+  src: string
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   input: any
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -47,10 +52,14 @@ interface ExtractorState {
   currentSample: WorkerSample | null
   nextSample: WorkerSample | null
   iteratorDone: boolean
-  lastRequestedTimestamp: number | null
+  /** The file time the stream was opened at, where it stands until it yields. */
+  streamStart: number
   cachedVideoFrame: VideoFrame | null
   cachedVideoFrameSample: WorkerSample | null
   drawLock: Promise<void> | null
+  /** Reads running or waiting on the stream, which the idle close leaves alone. */
+  reads: number
+  idleTimer: ReturnType<typeof setTimeout> | null
   /** The file timestamp of source time 0: requests arrive in source time. */
   origin: number
 }
@@ -67,12 +76,14 @@ interface WorkerSourceOptions {
 
 /**
  * How to decode what's being previewed: in hardware where this computer can. Preferring it where
- * it can't is an error on every decode, not a fallback to software.
+ * it can't is an error on every decode, not a fallback to software. Not `optimizeForLatency`:
+ * the held-scrub stream decodes ahead of its reader, and a software decoder that gives up frame
+ * threading for latency decoded a restart's run from the keyframe 3 to 6 times slower.
  */
 async function activePreviewDecoding(videoTrack: {
   getDecoderConfig?: () => Promise<VideoDecoderConfig | null>
-}): Promise<{ hardwareAcceleration?: HardwareAcceleration; optimizeForLatency: boolean }> {
-  const preferred = { hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true } as const
+}): Promise<{ hardwareAcceleration?: HardwareAcceleration }> {
+  const preferred = { hardwareAcceleration: 'prefer-hardware' } as const
   let codec = 'unknown'
   try {
     const config = await videoTrack.getDecoderConfig?.()
@@ -85,7 +96,7 @@ async function activePreviewDecoding(videoTrack: {
     // Not a config WebCodecs knows, as for codecs with a decoder of their own.
   }
   postDecoderChoice(codec, false)
-  return { optimizeForLatency: true }
+  return {}
 }
 
 /** EmbeddableCut: tells the page's GPU telemetry how a preview decoder was opened. */
@@ -199,6 +210,7 @@ async function getExtractor(
       }
 
       const state: ExtractorState = {
+        src,
         input,
         sink,
         canvas,
@@ -207,10 +219,12 @@ async function getExtractor(
         currentSample: null,
         nextSample: null,
         iteratorDone: false,
-        lastRequestedTimestamp: null,
+        streamStart: 0,
         cachedVideoFrame: null,
         cachedVideoFrameSample: null,
         drawLock: null,
+        reads: 0,
+        idleTimer: null,
         origin,
       }
       extractors.set(src, state)
@@ -246,6 +260,7 @@ function touchExtractor(src: string, state: ExtractorState): void {
 }
 
 function disposeExtractorState(state: ExtractorState): void {
+  if (state.idleTimer !== null) clearTimeout(state.idleTimer)
   closeStreamState(state)
   try {
     state.input.dispose?.()
@@ -300,7 +315,6 @@ function closeStreamState(state: ExtractorState): void {
   }
   state.sampleIterator = null
   state.iteratorDone = true
-  state.lastRequestedTimestamp = null
   closeCachedVideoFrame(state)
   closeSample(state.currentSample)
   closeSample(state.nextSample)
@@ -319,7 +333,23 @@ function resetSampleIterator(state: ExtractorState, startTimestamp: number): voi
     Infinity,
   ) as AsyncGenerator<WorkerSample, void, unknown>
   state.iteratorDone = false
-  state.lastRequestedTimestamp = null
+  state.streamStart = startTimestamp
+}
+
+/**
+ * Whether reading on from where the stream stands reaches `timestamp` (file
+ * time) no later than a restart would. A restart decodes from the keyframe at
+ * or before the target, so reading on wins until it would cross that keyframe.
+ */
+function canReadOnTo(state: ExtractorState, timestamp: number): boolean {
+  if (!state.sampleIterator) return false
+  if (currentSampleCoversTimestamp(state, timestamp)) return true
+  const position = state.currentSample?.timestamp ?? state.streamStart
+  if (timestamp + TIMESTAMP_EPSILON < position) return false
+  const keyframes = keyframeIndexBySrc.get(state.src)
+  if (!keyframes?.length) return timestamp - position <= FORWARD_JUMP_RESTART_SECONDS
+  const keyframe = nearestKeyframeBefore(keyframes, timestamp - state.origin)
+  return keyframe === null || keyframe + state.origin <= position + TIMESTAMP_EPSILON
 }
 
 async function peekNextSample(state: ExtractorState): Promise<WorkerSample | null> {
@@ -351,22 +381,9 @@ async function ensureSampleForTimestamp(
   shouldContinue?: () => boolean,
 ): Promise<void> {
   if (shouldContinue && !shouldContinue()) throw ACTIVE_PREVIEW_CANCELLED
-  if (!state.sampleIterator) {
-    resetSampleIterator(state, timestamp)
-  } else if (
-    state.lastRequestedTimestamp !== null &&
-    timestamp + TIMESTAMP_EPSILON < state.lastRequestedTimestamp &&
-    !currentSampleCoversTimestamp(state, timestamp)
-  ) {
-    resetSampleIterator(state, timestamp)
-  } else if (
-    state.lastRequestedTimestamp !== null &&
-    timestamp - state.lastRequestedTimestamp > FORWARD_JUMP_RESTART_SECONDS
-  ) {
+  if (!canReadOnTo(state, timestamp)) {
     resetSampleIterator(state, timestamp)
   }
-
-  state.lastRequestedTimestamp = timestamp
 
   while (true) {
     if (shouldContinue && !shouldContinue()) throw ACTIVE_PREVIEW_CANCELLED
@@ -472,13 +489,16 @@ function renderSampleToBitmap(
   return state.canvas.transferToImageBitmap()
 }
 
-function renderCurrentSampleToBitmap(state: ExtractorState): ImageBitmap | null {
+function renderCurrentSampleToBitmap(
+  state: ExtractorState,
+  maxDimension?: number,
+): ImageBitmap | null {
   const sample = state.currentSample
   if (!sample) {
     return null
   }
 
-  return renderSampleToBitmap(state, sample)
+  return renderSampleToBitmap(state, sample, maxDimension)
 }
 
 async function recoverAndPrime(
@@ -506,56 +526,58 @@ async function recoverAndPrime(
 async function preseekWithState(
   state: ExtractorState,
   timestamp: number,
+  maxDimension: number | undefined,
   shouldContinue?: () => boolean,
 ): Promise<ImageBitmap | null> {
   const fileTime = timestamp + state.origin
   try {
     await ensureSampleForTimestamp(state, fileTime, shouldContinue)
     if (shouldContinue && !shouldContinue()) return null
-    return renderCurrentSampleToBitmap(state)
+    return renderCurrentSampleToBitmap(state, maxDimension)
   } catch (error) {
     if (error === ACTIVE_PREVIEW_CANCELLED) return null
     const recovered = await recoverAndPrime(state, fileTime, error)
     if (!recovered) {
+      // The failed stream reports itself done from here on, which reading on
+      // from it would take for the file's end and hold its last frame.
+      closeStreamState(state)
       return null
     }
-    return renderCurrentSampleToBitmap(state)
+    return renderCurrentSampleToBitmap(state, maxDimension)
   }
 }
 
-async function sparsePreseekWithState(
-  state: ExtractorState,
-  timestamp: number,
-  shouldContinue: () => boolean,
-): Promise<ImageBitmap | null> {
-  if (!shouldContinue()) return null
-  let sample: WorkerSample | null = null
-  try {
-    // Active held scrubs are sparse random access. Mediabunny's dedicated
-    // sparse path seeks/decodes directly to the requested presentation sample.
-    // Sink calls are independent, so another generation may decode concurrently;
-    // only the shared canvas draw is serialized below.
-    sample = await state.sink.getSample(timestamp + state.origin)
-    if (!sample || !shouldContinue()) return null
-    const previousDraw = state.drawLock ?? Promise.resolve()
-    const draw = previousDraw.then(() =>
-      shouldContinue() && sample ? renderSampleToBitmap(state, sample) : null,
-    )
-    state.drawLock = draw.then(
-      () => undefined,
-      () => undefined,
-    )
-    return await draw
-  } catch {
-    return null
-  } finally {
-    closeSample(sample)
+/**
+ * Runs `read` after the reads already queued on `state`, which share its stream
+ * and canvas, and closes the stream once nothing has read it for a while.
+ */
+function withStreamLock<T>(state: ExtractorState, read: () => Promise<T>): Promise<T> {
+  state.reads += 1
+  if (state.idleTimer !== null) {
+    clearTimeout(state.idleTimer)
+    state.idleTimer = null
   }
+  const result = (state.drawLock ?? Promise.resolve()).then(read)
+  const settled = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  state.drawLock = settled
+  void settled.then(() => {
+    state.reads -= 1
+    if (state.reads > 0) return
+    state.idleTimer = setTimeout(() => {
+      state.idleTimer = null
+      if (state.reads === 0) closeStreamState(state)
+    }, IDLE_STREAM_CLOSE_MS)
+  })
+  return result
 }
 
 async function preseek(
   src: string,
   timestamp: number,
+  maxDimension: number | undefined,
   blob?: Blob,
   sourceMetadata?: ObjectUrlSourceMetadata,
   shouldContinue?: () => boolean,
@@ -568,16 +590,20 @@ async function preseek(
   if (!state) return null
 
   if (shouldContinue) {
-    return sparsePreseekWithState(state, timestamp, shouldContinue)
+    // A held drag mostly steps a few frames on, which the open stream decodes
+    // in a frame or two where a fresh decode starts over at the keyframe. A
+    // target it can't read on to ends it here, before waiting on the reads
+    // ahead, which also stops the decode this target superseded.
+    const fileTime = timestamp + state.origin
+    if (!canReadOnTo(state, fileTime)) resetSampleIterator(state, fileTime)
+    return withStreamLock(state, () =>
+      shouldContinue()
+        ? preseekWithState(state, timestamp, maxDimension, shouldContinue)
+        : Promise.resolve(null),
+    )
   }
 
-  const previous = state.drawLock ?? Promise.resolve()
-  const result = previous.then(() => preseekWithState(state, timestamp))
-  state.drawLock = result.then(
-    () => undefined,
-    () => undefined,
-  )
-  return result
+  return withStreamLock(state, () => preseekWithState(state, timestamp, maxDimension))
 }
 
 /**
@@ -601,9 +627,7 @@ async function batchPreseek(
   const state = await getExtractor(src, { blob, sourceMetadata })
   if (!state || timestamps.length === 0 || !shouldContinue()) return results
 
-  // Serialize with the single-frame path via drawLock
-  const previous = state.drawLock ?? Promise.resolve()
-  const result = previous.then(async () => {
+  return withStreamLock(state, async () => {
     try {
       // samplesAtTimestamps uses an optimized pipeline that shares decoder
       // state across the batch — each packet decoded at most once.
@@ -640,11 +664,6 @@ async function batchPreseek(
     }
     return results
   })
-  state.drawLock = result.then(
-    () => undefined,
-    () => undefined,
-  )
-  return result
 }
 
 const cancelledBatchRequestIds = new Set<string>()
@@ -672,9 +691,9 @@ self.onmessage = async (event: MessageEvent) => {
   if (msg.type === 'active_cancel') {
     const src = String(msg.src ?? '')
     if (src) {
-      activePreviewGenerationBySrc.set(
+      activePreviewCancelBeforeBySrc.set(
         src,
-        Math.max(activePreviewGenerationBySrc.get(src) ?? 0, Number(msg.generation) || 0),
+        Math.max(activePreviewCancelBeforeBySrc.get(src) ?? 0, Number(msg.generation) || 0),
       )
     }
     return
@@ -731,12 +750,6 @@ self.onmessage = async (event: MessageEvent) => {
   if (msg.type !== 'preseek' && msg.type !== 'active_preseek') return
 
   const isActivePreviewRequest = msg.type === 'active_preseek'
-  if (isActivePreviewRequest) {
-    activePreviewGenerationBySrc.set(
-      msg.src,
-      Math.max(activePreviewGenerationBySrc.get(msg.src) ?? 0, Number(msg.generation) || 0),
-    )
-  }
 
   // Accept inline keyframe data on first preseek for a source
   if (msg.keyframeTimestamps && !keyframeIndexBySrc.has(msg.src)) {
@@ -748,10 +761,11 @@ self.onmessage = async (event: MessageEvent) => {
     const bitmap = await preseek(
       msg.src,
       msg.timestamp,
+      msg.maxDimension,
       msg.blob,
       msg.sourceMetadata,
       isActivePreviewRequest
-        ? () => activePreviewGenerationBySrc.get(msg.src) === Number(msg.generation)
+        ? () => Number(msg.generation) >= (activePreviewCancelBeforeBySrc.get(msg.src) ?? 0)
         : undefined,
     )
     if (isActivePreviewRequest) {

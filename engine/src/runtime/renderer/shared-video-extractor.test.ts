@@ -3,6 +3,7 @@ import {
   acquireSharedPreviewVideoExtractorPool,
   SharedVideoExtractorPool,
 } from './shared-video-extractor'
+import { openVideoSource } from './canvas-video-extractor'
 
 const extractorState = vi.hoisted(() => ({
   instances: [] as Array<{
@@ -16,18 +17,27 @@ const extractorState = vi.hoisted(() => ({
     getDuration: ReturnType<typeof vi.fn>
     prewarmBatch: ReturnType<typeof vi.fn>
     isBatchPrewarmAvailable: ReturnType<typeof vi.fn>
+    closeStream: ReturnType<typeof vi.fn>
     dispose: ReturnType<typeof vi.fn>
   }>,
+  opened: [] as Array<{ src: string; input: { dispose: ReturnType<typeof vi.fn> } }>,
 }))
 
 vi.mock('./canvas-video-extractor', () => ({
+  openVideoSource: vi.fn(async (src: string) => {
+    const opened = { src, input: { dispose: vi.fn() } }
+    extractorState.opened.push(opened)
+    return opened
+  }),
   VideoFrameExtractor: vi.fn(function VideoFrameExtractorMock(
     this: Record<string, unknown>,
     src: string,
+    _id: string,
+    options: { openSource?: () => Promise<unknown> } = {},
   ) {
     const instance = {
       src,
-      init: vi.fn(async () => true),
+      init: vi.fn(async () => (await options.openSource?.()) !== null),
       drawFrame: vi.fn(async () => true),
       drawFrameWithCapture: vi.fn(async () => ({
         success: true,
@@ -40,6 +50,7 @@ vi.mock('./canvas-video-extractor', () => ({
       getDuration: vi.fn(() => 120),
       prewarmBatch: vi.fn(async () => 1),
       isBatchPrewarmAvailable: vi.fn(() => true),
+      closeStream: vi.fn(),
       dispose: vi.fn(),
     }
     extractorState.instances.push(instance)
@@ -50,6 +61,41 @@ vi.mock('./canvas-video-extractor', () => ({
 describe('SharedVideoExtractorPool', () => {
   beforeEach(() => {
     extractorState.instances = []
+    extractorState.opened = []
+  })
+
+  it('opens a source once for all its lanes, and closes it with them', async () => {
+    const pool = new SharedVideoExtractorPool({ maxLanesPerSource: 3 })
+    const ctx = {} as CanvasRenderingContext2D
+    const items = ['a', 'b', 'c'].map((id) => pool.getOrCreateItemExtractor(id, 'blob:source'))
+
+    await Promise.all(items.map((item, index) => item.drawFrame(ctx, index * 10, 0, 0, 1, 1)))
+
+    expect(extractorState.instances).toHaveLength(3)
+    expect(extractorState.opened).toHaveLength(1)
+    for (const id of ['a', 'b', 'c']) pool.releaseItem(id)
+    await vi.waitFor(() => expect(extractorState.opened[0]!.input.dispose).toHaveBeenCalledOnce())
+  })
+
+  it('closes the stream of a lane nothing has read for a while', async () => {
+    vi.useFakeTimers()
+    try {
+      const pool = new SharedVideoExtractorPool()
+      const ctx = {} as CanvasRenderingContext2D
+      const item = pool.getOrCreateItemExtractor('item', 'blob:source')
+
+      await item.drawFrame(ctx, 1, 0, 0, 1, 1)
+      await vi.advanceTimersByTimeAsync(9_000)
+      await item.drawFrame(ctx, 2, 0, 0, 1, 1)
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(extractorState.instances[0]!.closeStream).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(extractorState.instances[0]!.closeStream).toHaveBeenCalledOnce()
+      expect(extractorState.instances[0]!.dispose).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('disposes source lanes after the last item using that source is released', async () => {
@@ -213,24 +259,105 @@ describe('SharedVideoExtractorPool', () => {
     ).toHaveBeenCalled()
   })
 
-  it('shares preview bindings across renderer leases until the final consumer releases them', async () => {
-    const firstLease = acquireSharedPreviewVideoExtractorPool()
-    const secondLease = acquireSharedPreviewVideoExtractorPool()
-    const first = firstLease.pool.getOrCreateItemExtractor('item-1', 'blob:shared')
-    const second = secondLease.pool.getOrCreateItemExtractor('item-1', 'blob:shared')
+  it('counts only frames that read, as preview frames superseded before they start do not', async () => {
+    const pool = new SharedVideoExtractorPool({ maxActiveSources: 2 })
+    const sources = ['blob:first', 'blob:second', 'blob:third'].map((src, index) =>
+      pool.getOrCreateItemExtractor(`item-${index}`, src),
+    )
+    const ctx = {} as CanvasRenderingContext2D
 
-    expect(first).toBe(second)
-    expect(extractorState.instances).toHaveLength(0)
+    pool.beginFrame()
+    for (const source of sources) await source.drawFrame(ctx, 0, 0, 0, 1, 1)
+    for (let superseded = 0; superseded < 3; superseded++) pool.beginFrame()
+    pool.beginFrame()
+    for (const source of sources) await source.drawFrame(ctx, 1, 0, 0, 1, 1)
 
-    await first.init()
-    expect(extractorState.instances).toHaveLength(1)
+    expect(extractorState.instances).toHaveLength(3)
+    expect(pool.getStats().sourceEvictions).toBe(0)
+  })
 
-    firstLease.pool.releaseItem('item-1', 'blob:shared')
-    firstLease.release()
-    expect(extractorState.instances[0]!.dispose).not.toHaveBeenCalled()
+  it('keeps open the sources each preview renderer read in its last frames', async () => {
+    vi.useFakeTimers()
+    try {
+      const main = acquireSharedPreviewVideoExtractorPool()
+      const scopes = acquireSharedPreviewVideoExtractorPool()
+      const ctx = {} as CanvasRenderingContext2D
+      const shown = Array.from({ length: 7 }, (_, index) =>
+        main.pool.getOrCreateItemExtractor(`item-${index}`, `blob:source-${index}`),
+      )
 
-    secondLease.pool.releaseItem('item-1', 'blob:shared')
-    expect(extractorState.instances[0]!.dispose).toHaveBeenCalledTimes(1)
-    secondLease.release()
+      // The scopes' frames fall between the main renderer's, and read less.
+      for (let frame = 0; frame < 4; frame++) {
+        main.pool.beginFrame()
+        for (const source of shown) await source.drawFrame(ctx, frame / 30, 0, 0, 1, 1)
+        scopes.pool.beginFrame()
+        await shown[0]!.drawFrame(ctx, frame / 30, 0, 0, 1, 1)
+      }
+
+      expect(extractorState.instances).toHaveLength(7)
+      expect(main.pool.getStats().sourceEvictions).toBe(0)
+      shown.forEach((_, index) => main.pool.releaseItem(`item-${index}`))
+      scopes.release()
+      main.release()
+      await vi.runAllTimersAsync()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shares preview bindings across renderer leases, and keeps them a moment past the last', async () => {
+    vi.useFakeTimers()
+    try {
+      const firstLease = acquireSharedPreviewVideoExtractorPool()
+      const secondLease = acquireSharedPreviewVideoExtractorPool()
+      const first = firstLease.pool.getOrCreateItemExtractor('item-1', 'blob:shared')
+      const second = secondLease.pool.getOrCreateItemExtractor('item-1', 'blob:shared')
+
+      expect(first).toBe(second)
+      expect(extractorState.instances).toHaveLength(0)
+
+      await first.init()
+      expect(extractorState.instances).toHaveLength(1)
+
+      firstLease.pool.releaseItem('item-1', 'blob:shared')
+      firstLease.release()
+      secondLease.pool.releaseItem('item-1', 'blob:shared')
+      secondLease.release()
+      expect(extractorState.instances[0]!.dispose).not.toHaveBeenCalled()
+
+      // A renderer rebuilt straight away, as an edit rebuilds them, reads on from the same lane.
+      const rebuilt = acquireSharedPreviewVideoExtractorPool()
+      await rebuilt.pool
+        .getOrCreateItemExtractor('item-1', 'blob:shared')
+        .drawFrame({} as CanvasRenderingContext2D, 1, 0, 0, 1, 1)
+      expect(extractorState.instances).toHaveLength(1)
+
+      rebuilt.pool.releaseItem('item-1', 'blob:shared')
+      rebuilt.release()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(extractorState.instances[0]!.dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens a source again for a renderer rebuilt straight after its open failed', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(openVideoSource).mockResolvedValueOnce(null)
+      const lease = acquireSharedPreviewVideoExtractorPool()
+      expect(await lease.pool.getOrCreateItemExtractor('item-1', 'blob:flaky').init()).toBe(false)
+      lease.pool.releaseItem('item-1', 'blob:flaky')
+      lease.release()
+
+      const rebuilt = acquireSharedPreviewVideoExtractorPool()
+      expect(await rebuilt.pool.getOrCreateItemExtractor('item-1', 'blob:flaky').init()).toBe(true)
+
+      rebuilt.pool.releaseItem('item-1', 'blob:flaky')
+      rebuilt.release()
+      await vi.runAllTimersAsync()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

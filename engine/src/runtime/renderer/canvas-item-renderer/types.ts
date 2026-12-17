@@ -142,6 +142,7 @@ export interface ItemRenderContext {
     src: string,
     timestamp: number,
     toleranceSeconds?: number,
+    anySize?: boolean,
   ) => ImageBitmap | null
   getCachedActivePreviewFallbackBitmap?: (
     src: string,
@@ -153,6 +154,7 @@ export interface ItemRenderContext {
     timestamp: number,
     toleranceSeconds?: number,
     maxWaitMs?: number,
+    anySize?: boolean,
   ) => Promise<ImageBitmap | null>
   isActivePreviewTargetSuperseded?: (
     src: string,

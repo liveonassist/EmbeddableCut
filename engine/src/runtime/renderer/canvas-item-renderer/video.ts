@@ -21,6 +21,7 @@ import {
 import type { CanvasPool } from '../canvas-pool'
 import type { VideoDrawContinuationCheck } from '../canvas-video-extractor'
 import type { CanvasSettings, ItemRenderContext, ItemTransform } from './types'
+import { isDecodedLargeEnough, notePreviewVideoShownSize } from '../video-shown-size'
 import {
   isFrameInsideItemTimelineSpan,
   log,
@@ -86,6 +87,8 @@ interface WorkerBitmapDrawOptions {
   workerSource: string
   sourceTime: number
   toleranceSeconds: number
+  /** Takes a frame decoded smaller than the clip shows, as reverse delivery does. */
+  anySize: boolean
   drawBitmap: (bitmap: ImageBitmap) => boolean
   timelineFrame: number
   itemId: string
@@ -96,6 +99,7 @@ function tryDrawCachedWorkerBitmap(options: WorkerBitmapDrawOptions): boolean {
     options.workerSource,
     options.sourceTime,
     options.toleranceSeconds,
+    options.anySize,
   )
   if (!bitmap || !options.drawBitmap(bitmap)) return false
   recordPreviewVideoSource({
@@ -120,6 +124,7 @@ async function tryDrawInflightWorkerBitmap(
     options.sourceTime,
     options.toleranceSeconds,
     maxWaitMs,
+    options.anySize,
   )
   if (!bitmap || !options.drawBitmap(bitmap)) return false
   recordPreviewVideoSource({
@@ -171,7 +176,7 @@ async function tryDrawWorkerPredecodedBitmap(
   timelineFrame: number,
   sourceTime: number,
   toleranceSeconds: number,
-  allowInactiveProxyFallback = false,
+  reverseDelivery = false,
 ): Promise<boolean> {
   const previewRootFrame = rctx.previewRootTimelineFrame ?? timelineFrame
   const workerSource = rctx.getResolvedVideoSource?.(item, sourceTime, toleranceSeconds) ?? item.src
@@ -198,6 +203,7 @@ async function tryDrawWorkerPredecodedBitmap(
     workerSource,
     sourceTime,
     toleranceSeconds,
+    anySize: reverseDelivery,
     drawBitmap,
     timelineFrame,
     itemId: item.id,
@@ -214,7 +220,7 @@ async function tryDrawWorkerPredecodedBitmap(
       drawBitmap,
       timelineFrame,
       itemId: item.id,
-      allowOutsideActivePreview: allowInactiveProxyFallback,
+      allowOutsideActivePreview: reverseDelivery,
     })
   )
     return true
@@ -622,6 +628,17 @@ export async function renderVideoItem(
     sourceFrameOffset,
     renderSpan,
   )
+  if (state.isPreviewMode) {
+    const { canvasSettings, previewRootFrame, extractor, sourceTime, tier2ToleranceSeconds } = state
+    notePreviewVideoShownSize(
+      item,
+      transform,
+      canvasSettings,
+      previewRootFrame,
+      extractor?.getDimensions(),
+      rctx.getResolvedVideoSource?.(item, sourceTime, tier2ToleranceSeconds) ?? item.src,
+    )
+  }
   const fastPath = await tryWorkerBitmapFastPath(state)
   if (fastPath !== undefined) return fastPath
   const superseded = abortIfSupersededRoot(state)
@@ -996,6 +1013,9 @@ async function tryMediabunnyScrubCache(
   const cachedEntry = scrubbingCache.getVideoFrameEntry(item.id, clampedTime, tier2ToleranceSeconds)
   if (
     cachedEntry &&
+    // One captured while the clip showed smaller would stretch soft, and the
+    // rendered frame would keep it.
+    isDecodedLargeEnough(cachedEntry.frame, item, transform, canvasSettings, dims) &&
     drawTier2VideoFrame(
       ctx,
       cachedEntry.frame,

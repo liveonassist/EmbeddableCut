@@ -65,6 +65,12 @@ export function getAdaptiveStreamStart(
   const keyframeTime = nearestKeyframeBefore(timestamps, targetTimestamp)
   if (keyframeTime === null) return null
 
-  // Start slightly before the keyframe to ensure the decoder picks it up
+  // Starting just before the keyframe makes mediabunny decode from the one
+  // before it, a whole group of pictures early, which about doubles a restart
+  // on a long GOP (1080p, 6 s: 270 ms against 120 ms in Chrome). It's kept
+  // for Firefox: decoding open-GOP H.264 from a keyframe that isn't an IDR,
+  // it showed frames off a sequential decode's for the rest of that group,
+  // and exact ones from the earlier start. Chrome and WebKit were exact from
+  // either.
   return Math.max(0, keyframeTime - marginSeconds)
 }
