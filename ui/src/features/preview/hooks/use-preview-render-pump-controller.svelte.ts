@@ -189,10 +189,17 @@ function getRendererCanvas(renderer: FastScrubRenderer): OffscreenCanvas | null 
 
 function resolvePlaybackDomVideoElement(
   itemId: string,
-  getPinnedTransitionElementForItem: (itemId: string) => HTMLVideoElement | null,
-  getRegisteredElementForItem: (itemId: string) => HTMLVideoElement | null,
+  sourceTime: number | undefined,
+  getPinnedTransitionElementForItem: (
+    itemId: string,
+    sourceTime?: number,
+  ) => HTMLVideoElement | null,
+  getRegisteredElementForItem: (itemId: string, sourceTime?: number) => HTMLVideoElement | null,
 ): HTMLVideoElement | null {
-  return getPinnedTransitionElementForItem(itemId) ?? getRegisteredElementForItem(itemId)
+  return (
+    getPinnedTransitionElementForItem(itemId, sourceTime) ??
+    getRegisteredElementForItem(itemId, sourceTime)
+  )
 }
 
 interface UsePreviewRenderPumpParams {
@@ -902,9 +909,10 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
                   )
                 }
               }
-              renderer.setDomVideoElementProvider?.((itemId) =>
+              renderer.setDomVideoElementProvider?.((itemId, sourceTime) =>
                 resolvePlaybackDomVideoElement(
                   itemId,
+                  sourceTime,
                   getPinnedTransitionElementForItem,
                   getBestDomVideoElementForItem,
                 ),

@@ -231,9 +231,9 @@ export function resolveCurrentDomVideo(
   ) {
     return null
   }
-  const domVideo = rctx.domVideoElementProvider?.(item.id) ?? null
-  if (!domVideo) return null
   const sourceTime = resolveVideoRenderSourceTimeSeconds(item, renderSpan, frame, rctx.fps)
+  const domVideo = rctx.domVideoElementProvider?.(item.id, sourceTime) ?? null
+  if (!domVideo) return null
   if (inTransition) {
     const decision = resolveGpuDomVideoDrawDecision({
       domVideo,

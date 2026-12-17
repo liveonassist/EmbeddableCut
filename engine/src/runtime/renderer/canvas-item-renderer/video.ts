@@ -491,7 +491,7 @@ async function resolveDomVideoDecision(state: VideoRenderStage): Promise<void> {
     // The playing element shows every frame; a held clip's picture is decoded.
     getHeldFrameRate(item, state.fps) === null &&
     isFrameInsideItemTimelineSpan(effectiveRenderSpan, frame)
-      ? rctx.domVideoElementProvider(item.id)
+      ? rctx.domVideoElementProvider(item.id, sourceTime)
       : null
   const domVideo =
     !hasActiveRamp || domVideoCandidate?.dataset.transitionSourceRamp === '1'

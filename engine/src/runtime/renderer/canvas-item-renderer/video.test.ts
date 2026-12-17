@@ -2,6 +2,11 @@
 
 import { describe, expect, it, vi } from 'vite-plus/test'
 import type { VideoItem } from '@/types/timeline'
+import {
+  clearDomVideoElementRegistry,
+  getBestDomVideoElementForItem,
+  registerDomVideoElement,
+} from '@/runtime/composition-runtime/utils/dom-video-element-registry'
 import { renderVideoItem } from './video'
 import type { ItemRenderContext, ItemTransform } from './types'
 
@@ -566,6 +571,51 @@ describe('renderVideoItem', () => {
     await renderVideoItem(createCanvasContext(), item, transform, 12, renderContext)
 
     expect(markActivePreviewFramePending).toHaveBeenCalledOnce()
+  })
+
+  it("draws the element of the placement showing the frame's source time", async () => {
+    // Two placements of one compound clip register an element each under the child's id.
+    const placementVideo = (currentTime: number, readyState: number) =>
+      Object.assign(new EventTarget(), {
+        currentTime,
+        dataset: {},
+        isConnected: true,
+        readyState,
+        videoHeight: 1080,
+        videoWidth: 1920,
+      }) as unknown as HTMLVideoElement
+    const otherPlacement = placementVideo(2, 4)
+    const thisPlacement = placementVideo(0.4, 2)
+    registerDomVideoElement(item.id, otherPlacement)
+    registerDomVideoElement(item.id, thisPlacement)
+    const extractor = {
+      drawFrame: vi.fn(async () => true),
+      drawFrameWithCapture: vi.fn(),
+      getLastFailureKind: vi.fn(() => 'none' as const),
+      getDimensions: vi.fn(() => ({ width: 1920, height: 1080 })),
+      getDuration: vi.fn(() => 1),
+    }
+    const ctx = createCanvasContext()
+    const renderContext = createRenderContext({
+      domVideoElementProvider: getBestDomVideoElementForItem,
+      videoExtractors: new Map([[item.id, extractor]]),
+      useMediabunny: new Set([item.id]),
+    } as unknown as Partial<ItemRenderContext>)
+
+    try {
+      await expect(renderVideoItem(ctx, item, transform, 12, renderContext)).resolves.toBe(true)
+    } finally {
+      clearDomVideoElementRegistry()
+    }
+
+    expect(ctx.drawImage).toHaveBeenCalledWith(
+      thisPlacement,
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Number),
+    )
+    expect(extractor.drawFrame).not.toHaveBeenCalled()
   })
 
   it('prefers a nearby worker frame over a nested DOM seek during reverse delivery', async () => {

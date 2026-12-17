@@ -740,7 +740,7 @@ export interface CompositionRendererOptions {
   getPreviewPathVerticesOverride?: PreviewPathVerticesOverride
   getLiveItemSnapshot?: (itemId: string) => TimelineItem | undefined
   getLiveKeyframes?: (itemId: string) => ItemKeyframes | undefined
-  domVideoElementProvider?: (itemId: string) => HTMLVideoElement | null
+  domVideoElementProvider?: (itemId: string, sourceTime?: number) => HTMLVideoElement | null
   useProxyMedia?: boolean
   renderText?: boolean
   /**
@@ -3091,7 +3091,7 @@ export async function createCompositionRenderer(
     },
 
     setDomVideoElementProvider(
-      provider: ((itemId: string) => HTMLVideoElement | null) | undefined,
+      provider: ((itemId: string, sourceTime?: number) => HTMLVideoElement | null) | undefined,
     ) {
       itemRenderContext.domVideoElementProvider = provider
       liveDomVideoPlaybackActive = Boolean(provider)

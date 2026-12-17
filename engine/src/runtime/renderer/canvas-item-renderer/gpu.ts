@@ -504,9 +504,9 @@ function resolvePreviewGpuEffectVideoFrame(
   heldFrame: PreviewGpuEffectFrameCacheEntry | null,
   record: PreviewGpuEffectFastPathRecorder,
 ): PreviewGpuEffectVideoFrame {
-  const video = rctx.domVideoElementProvider!(item.id)
   const renderSpan = getItemRenderTimelineSpan(item)
   const sourceTime = resolveVideoParticipantSourceTime(item, renderSpan, frame, rctx)
+  const video = rctx.domVideoElementProvider!(item.id, sourceTime)
   const speed = item.speed ?? 1
   const decision = resolvePreviewDomVideoDrawDecision({
     domVideo: video,

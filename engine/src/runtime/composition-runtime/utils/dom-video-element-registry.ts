@@ -48,7 +48,15 @@ export function hasDomVideoElement(itemId: string): boolean {
   return videoElementsByItemId.has(itemId)
 }
 
-export function getBestDomVideoElementForItem(itemId: string): HTMLVideoElement | null {
+/**
+ * The element of `itemId` with a picture, the most ready first. Given
+ * `sourceTime`, the one showing the nearest time comes first: each placement of
+ * a compound clip registers its own element under the child's id.
+ */
+export function getBestDomVideoElementForItem(
+  itemId: string,
+  sourceTime?: number,
+): HTMLVideoElement | null {
   const itemElements = videoElementsByItemId.get(itemId)
   if (!itemElements || itemElements.size === 0) {
     return null
@@ -56,6 +64,7 @@ export function getBestDomVideoElementForItem(itemId: string): HTMLVideoElement 
 
   let best: HTMLVideoElement | null = null
   let bestReadyState = 0
+  let bestDistance = Infinity
 
   for (const element of itemElements) {
     if (!element.isConnected) {
@@ -63,9 +72,15 @@ export function getBestDomVideoElementForItem(itemId: string): HTMLVideoElement 
       continue
     }
 
-    if (element.readyState > bestReadyState && element.videoWidth > 0) {
+    if (element.readyState === 0 || element.videoWidth <= 0) continue
+    const distance = sourceTime === undefined ? 0 : Math.abs(element.currentTime - sourceTime)
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && element.readyState > bestReadyState)
+    ) {
       best = element
       bestReadyState = element.readyState
+      bestDistance = distance
     }
   }
 

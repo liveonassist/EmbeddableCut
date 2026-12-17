@@ -63,7 +63,9 @@ export type TransitionPreviewTelemetry = {
 type TransitionRenderer = {
   renderFrame: (frame: number) => Promise<void>
   prewarmFrame: (frame: number) => Promise<void>
-  setDomVideoElementProvider?: (provider: (itemId: string) => HTMLVideoElement | null) => void
+  setDomVideoElementProvider?: (
+    provider: (itemId: string, sourceTime?: number) => HTMLVideoElement | null,
+  ) => void
   wasLastRenderAborted?: () => boolean
 }
 
@@ -649,9 +651,10 @@ function getTransitionSessionClip(
 
 function getNonSessionTransitionElement(
   itemId: string,
+  sourceTime: number | undefined,
   exitElements: Map<string, HTMLVideoElement | null>,
 ): HTMLVideoElement | null {
-  const registryElement = getBestDomVideoElementForItem(itemId)
+  const registryElement = getBestDomVideoElementForItem(itemId, sourceTime)
   if (registryElement) {
     exitElements.delete(itemId)
     return registryElement
@@ -903,11 +906,11 @@ export function usePreviewTransitionSessionController(
     )
   }
 
-  const getPinnedTransitionElementForItem = (itemId: string) => {
+  const getPinnedTransitionElementForItem = (itemId: string, sourceTime?: number) => {
     const sessionWindow = transitionSessionWindowRef.current
     const sessionClip = getTransitionSessionClip(sessionWindow, itemId)
     if (!sessionClip) {
-      return getNonSessionTransitionElement(itemId, transitionExitElementsRef.current)
+      return getNonSessionTransitionElement(itemId, sourceTime, transitionExitElementsRef.current)
     }
 
     const isPlaying = usePlaybackStore.getState().isPlaying
@@ -930,7 +933,7 @@ export function usePreviewTransitionSessionController(
       return pinned
     }
 
-    const next = getBestDomVideoElementForItem(itemId)
+    const next = getBestDomVideoElementForItem(itemId, sourceTime)
     clearReplacedTransitionElement(pinned, next)
     if (next && next.readyState >= 2) {
       ensurePlaying(next)

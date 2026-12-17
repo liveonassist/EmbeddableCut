@@ -249,7 +249,9 @@ export interface ItemRenderContext {
   // DOM video element provider for zero-copy playback rendering.
   // During playback, the Player's <video> elements are already at
   // the correct frame — use them directly instead of mediabunny decode.
-  domVideoElementProvider?: (itemId: string) => HTMLVideoElement | null
+  // Given the source time a frame needs, it picks the element nearest it
+  // among the item's placements.
+  domVideoElementProvider?: (itemId: string, sourceTime?: number) => HTMLVideoElement | null
 
   // Set to true when rendering transition participant clips. Widens the
   // DOM video drift threshold to prefer stale zero-copy frames over
