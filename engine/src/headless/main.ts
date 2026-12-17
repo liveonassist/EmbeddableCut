@@ -331,6 +331,7 @@ export interface HeadlessProjectInput {
 
 export interface HeadlessRenderSummary {
   ok: true
+  videoCopied?: boolean
   mimeType: string
   fileSize: number
   durationSeconds: number
@@ -772,6 +773,7 @@ export async function renderTimeline(input: HeadlessTimelineInput): Promise<Head
     fileSize: result.fileSize,
     durationSeconds: result.duration,
     fileName,
+    videoCopied: result.videoCopied,
     effectiveSettings: settings,
     warnings,
   }

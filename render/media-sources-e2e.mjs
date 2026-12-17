@@ -335,10 +335,17 @@ check('a source at another frame rate shows the frame each instant holds, in syn
 
 check('a lone untouched clip at the export rate is copied, frame for frame', async () => {
   const file = await source('copy')
-  const run = await render('copy', [clip('c', { frames: 120 })], { src: [file, { seconds: 4 }] })
-  assert.equal(run.code, 0, run.stderr)
-  assert.equal(run.result.videoEncoder, 'copy')
-  await assertFrames(run.out, [{ from: 0, frames: 120, start: 0 }], await frameTimes(file))
+  for (const encoder of ['webcodecs', 'libx264']) {
+    const run = await render(
+      `copy-${encoder}`,
+      [clip('c', { frames: 120 })],
+      { src: [file, { seconds: 4 }] },
+      ['--encoder', encoder],
+    )
+    assert.equal(run.code, 0, run.stderr)
+    assert.equal(run.result.videoEncoder, 'copy')
+    await assertFrames(run.out, [{ from: 0, frames: 120, start: 0 }], await frameTimes(file))
+  }
 })
 
 check('--fps renders at that rate, every frame as long as the next', async () => {

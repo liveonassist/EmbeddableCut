@@ -13,6 +13,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { resolveEncoder } from './lib/encoder.mjs'
 import { writeBundle } from './test-bundle.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -393,26 +394,17 @@ async function main() {
   await assertCuts(out('webcodecs.mp4'))
   // A cut alone could be smart-copied. Force composition so the selected
   // encoder has to produce the actual H.264 frames alongside the audio.
-  const fast = await runCli([
-    '--input',
-    markedBundle,
-    '--out',
-    out('fast.mp4'),
-    '--encoder',
-    'auto-fast',
-  ])
-  assert.equal(fast.code, 0, fast.stderr)
-  const preferred = fromBundle.events.find(
-    (event) => event.type === 'info' && event.videoEncoder,
-  )?.videoEncoder
-  assert.ok(preferred)
-  assert.equal(resultOf(fast).videoEncoder, preferred === 'libx264' ? 'webcodecs' : preferred)
-  assert.equal(await frames(out('fast.mp4')), CUT * 2)
-  assert.deepEqual((await streams(out('fast.mp4'))).map((stream) => stream.codec_name).sort(), [
-    'aac',
-    'h264',
-  ])
-  console.log('PASS  auto-fast keeps hardware H.264 and prefers WebCodecs over software ffmpeg')
+  const file = out('auto.mp4')
+  const auto = await runCli(['--input', markedBundle, '--out', file, '--encoder', 'auto'])
+  assert.equal(auto.code, 0, auto.stderr)
+  const ffmpeg = await resolveEncoder('auto', 'avc')
+  const expected = ffmpeg === 'libx264' || !ffmpeg ? 'webcodecs' : ffmpeg
+  const implicit = fromBundle.events.find((event) => event.type === 'info' && event.videoEncoder)
+  assert.equal(implicit.videoEncoder, expected)
+  assert.equal(resultOf(auto).videoEncoder, expected)
+  assert.equal(await frames(file), CUT * 2)
+  assert.deepEqual((await streams(file)).map((stream) => stream.codec_name).sort(), ['aac', 'h264'])
+  console.log('PASS  auto keeps hardware H.264 and prefers WebCodecs over software ffmpeg')
 
   const mismatch = await runCli([
     ...['--input', bundle, '--out', out('mismatch.mp4')],

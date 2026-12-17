@@ -95,10 +95,9 @@ Output:
 
 Behaviour:
   --gpu auto|hardware     hardware: fail unless frames compose on a hardware GPU
-  --encoder <e>           auto (default): the best ffmpeg encoder here for the codec, NVENC or
-                          VA-API before x264/x265/SVT-AV1/libvpx; auto-fast: same but for H.264
-                          prefer WebCodecs over x264 and use x264 faster as the last resort;
-                          webcodecs: the browser's; or one by name (h264_nvenc, libx264, ...)
+  --encoder <e>           auto (default): NVENC, then VA-API, then software ffmpeg.
+                          H.264 tries WebCodecs before falling back to x264 faster.
+                          Or specify webcodecs or an ffmpeg encoder (h264_nvenc, libx264, ...)
   --strict                Fail on any project validation warning
   --allow-missing-media   Render missing media as gaps, with a warning
   --timeout <s>           Give up after this long (default 1800)
@@ -351,7 +350,7 @@ async function renderOnce({
       createOutput: harness.createOutput,
       createFrames: harness.createFrames,
       videoEncoder,
-      fastEncode: args.encoder === 'auto-fast',
+      fastEncode: args.encoder === 'auto' && videoEncoder === 'libx264',
       conform: {
         serveFile: harness.serveFile,
         dir: partialFilesOf(jobArgs.out).media,
@@ -418,7 +417,7 @@ function list(args) {
 }
 
 async function main(argv) {
-  const args = parseArgs(argv, { allowed: OPTIONS })
+  const args = { encoder: 'auto', ...parseArgs(argv, { allowed: OPTIONS }) }
   if (args.help) {
     console.log(HELP)
     return EXIT.ok
@@ -488,10 +487,7 @@ async function main(argv) {
   const encoderChoices = new Map()
   const encoderFor = (codec) => {
     if (!encoderChoices.has(codec)) {
-      const choice = resolveEncoder(
-        args.encoder === 'auto-fast' ? 'auto' : (args.encoder ?? 'auto'),
-        codec,
-      )
+      const choice = resolveEncoder(args.encoder, codec)
       choice.catch(() => {})
       encoderChoices.set(codec, choice)
     }
@@ -502,7 +498,7 @@ async function main(argv) {
   const videoEncoderFor = async (page, settings) => {
     if (settings.mode !== 'video') return null
     const encoder = await encoderFor(settings.codec)
-    if (args.encoder !== 'auto-fast' || encoder !== 'libx264') return encoder
+    if (args.encoder !== 'auto' || encoder !== 'libx264') return encoder
     // Skip the raw frame pipe only when the page can encode the requested
     // H.264 output. Otherwise the browser could silently switch codecs.
     const supported = await page.evaluate(

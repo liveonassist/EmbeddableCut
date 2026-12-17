@@ -526,10 +526,13 @@ async function renderToFile(
     }
     const container = effectiveContainerOf(summary)
     const outputPath = outputPathForContainer(job.outPath, container)
-    // No frames came when the page copied a lone, unedited clip's packets: its file is the video.
+    // The page writes the whole file for both packet copies and WebCodecs.
     if (!encoder?.frames) {
       await fs.promises.rename(files.rest, outputPath)
-      return { summary: { ...summary, videoEncoder: encoder ? 'copy' : 'webcodecs' }, outputPath }
+      return {
+        summary: { ...summary, videoEncoder: summary.videoCopied ? 'copy' : 'webcodecs' },
+        outputPath,
+      }
     }
     await muxVideo({
       video: files.video,

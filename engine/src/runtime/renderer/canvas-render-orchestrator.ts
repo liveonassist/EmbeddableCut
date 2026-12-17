@@ -554,6 +554,7 @@ async function tryPacketRemuxComposition(
         mimeType,
         duration: durationSeconds,
         fileSize: completed.size,
+        videoCopied: true,
         temporaryOutput: completed.temporaryOutput,
       }
     } finally {

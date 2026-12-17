@@ -38,7 +38,7 @@ Everything the editor does, the SDK keeps. Projects and media stay local: editin
 
 - **The editor's own engine, headless.** The renderer drives the same engine in Google Chrome, so a server render matches the editor's export.
 - **CLIs and a container:** render, grab frames, measure layouts and apply edit operations from a script; your own service wraps them with its queues, authentication and storage.
-- **Built for render nodes:** frames compose on the GPU where there is one and encode through ffmpeg (NVENC, VA-API or x264 by default); sources headless Chrome can't decode, such as HEVC on Linux and MPEG-2, are converted first; a crashed Chrome is retried once, and every failure exits with a code your service can act on.
+- **Built for render nodes:** frames compose on the GPU where there is one and encode to H.264 by default (NVENC, VA-API, WebCodecs, then x264); sources headless Chrome can't decode, such as HEVC on Linux and MPEG-2, are converted first; a crashed Chrome is retried once, and every failure exits with a code your service can act on.
 - **Stateless, portable jobs:** send a project document whose media are URLs, and any render node can take it; the custom effects and transitions it needs load as extension modules, and a node without them refuses the job.
 
 ## Layout & Tech Stack
