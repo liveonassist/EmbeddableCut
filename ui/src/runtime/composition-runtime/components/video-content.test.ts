@@ -241,6 +241,35 @@ describe('VideoContent pooled handoff', () => {
     expect(releaseClipMock).not.toHaveBeenCalled()
   })
 
+  it('leaves an element in the container of a clip that took it since', async () => {
+    const element = createMockVideoElement()
+    acquireForClipMock.mockReturnValue(element)
+    const props = (id: string) => ({
+      item: {
+        id,
+        type: 'video' as const,
+        trackId: 'track-1',
+        from: 0,
+        durationInFrames: 90,
+        label: id,
+        src: 'blob:test',
+        _poolClipId: 'group-origin-shared',
+      },
+      muted: false,
+      safeTrimBefore: 0,
+      playbackRate: 1,
+      sourceFps: 30,
+      audioEqStages: [],
+    })
+    const first = render(VideoContent, props('clip-first'))
+    await waitFor(() => expect(element.parentElement?.dataset.itemId).toBe('clip-first'))
+    render(VideoContent, props('clip-second'))
+    await waitFor(() => expect(element.parentElement?.dataset.itemId).toBe('clip-second'))
+
+    first.unmount()
+    expect(element.parentElement?.dataset.itemId).toBe('clip-second')
+  })
+
   it('keeps a decoder pre-warm single-flight and restores its paused source time', async () => {
     vi.useFakeTimers()
     playbackState.isPlaying = false
@@ -447,5 +476,68 @@ describe('playing video sync with requestVideoFrameCallback', () => {
 
     expect(proxyElement.requestVideoFrameCallback).toHaveBeenCalled()
     expect(sourceElement.cancelVideoFrameCallback).toHaveBeenCalled()
+  })
+
+  it('keeps a premounted element paused at its in-point when it can play', async () => {
+    sequenceFrame.current = -1
+    playbackState.isPlaying = true
+    const element = createMockVideoElement()
+    acquireForClipMock.mockReturnValue(element)
+    render(VideoContent, {
+      item: {
+        id: 'clip-premounted',
+        type: 'video',
+        trackId: 'track-1',
+        from: 0,
+        durationInFrames: 90,
+        label: 'Premounted clip',
+        src: 'blob:test',
+        _poolClipId: 'group-origin-premounted',
+      },
+      muted: false,
+      safeTrimBefore: 300,
+      playbackRate: 1,
+      sourceFps: 30,
+      audioEqStages: [],
+    })
+    await waitFor(() => expect(acquireForClipMock).toHaveBeenCalled())
+
+    element.dispatchEvent(new Event('canplay'))
+    expect(element.play).not.toHaveBeenCalled()
+    expect(element.currentTime).toBeCloseTo(10)
+
+    playFrames([0])
+    expect(element.play).toHaveBeenCalledTimes(1)
+    expect(element.currentTime).toBeCloseTo(10)
+  })
+
+  it('seeks a premounted element when playback jumps past its first frame', async () => {
+    sequenceFrame.current = -1
+    playbackState.isPlaying = true
+    const element = createMockVideoElement()
+    acquireForClipMock.mockReturnValue(element)
+    render(VideoContent, {
+      item: {
+        id: 'clip-jumped',
+        type: 'video',
+        trackId: 'track-1',
+        from: 0,
+        durationInFrames: 90,
+        label: 'Jumped clip',
+        src: 'blob:test',
+        _poolClipId: 'group-origin-jumped',
+      },
+      muted: false,
+      safeTrimBefore: 300,
+      playbackRate: 1,
+      sourceFps: 30,
+      audioEqStages: [],
+    })
+    await waitFor(() => expect(acquireForClipMock).toHaveBeenCalled())
+    expect(element.currentTime).toBeCloseTo(10)
+
+    playFrames([30])
+    expect(element.currentTime).toBeCloseTo(11)
+    expect(element.play).toHaveBeenCalledTimes(1)
   })
 })

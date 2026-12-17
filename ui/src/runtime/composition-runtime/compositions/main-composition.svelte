@@ -32,6 +32,10 @@
   // DOM element/decoder. Well within the pool's element cap (40) since it adds at
   // most ~1 extra mounted element per video track.
   const VIDEO_CLIP_PREMOUNT_SECONDS = 2
+  // Text, shapes and images mount hidden this far ahead of their first frame,
+  // so the frame they appear on doesn't wait for their layout, fonts or image
+  // decode (an <img> mounted on that frame could paint blank).
+  const STILL_ITEM_PREMOUNT_SECONDS = 1
 
   /** The playback props both audio backends take for a segment. */
   function segmentAudioProps(
@@ -324,7 +328,8 @@
 <!--
   Render function for video items. Uses CSS visibility for hidden tracks to
   avoid DOM changes, and ItemEffectWrapper for per-item adjustment effects (no
-  DOM restructuring).
+  DOM restructuring). A visible track inherits visibility rather than setting
+  it, so the group's Sequence still hides a premounted clip.
 -->
 {#snippet renderVideoItem(item: StableVideoSequenceItem)}
   <!--
@@ -333,7 +338,7 @@
     group.minFrom to item.from, so sequenceFrom = item.from - offset = group.minFrom.
   -->
   <AbsoluteFill
-    style="z-index: {item.zIndex}; visibility: {item.trackVisible ? 'visible' : 'hidden'};"
+    style="z-index: {item.zIndex}; visibility: {item.trackVisible ? 'inherit' : 'hidden'};"
   >
     <ItemEffectWrapper
       itemTrackOrder={item.trackOrder}
@@ -475,7 +480,13 @@
                   {#each track.items as item (item.id)}
                     {@const hasLinkedAudio =
                       item.type === 'composition' && hasLinkedAudioCompanion(audioItems, item)}
-                    <Sequence from={item.from} durationInFrames={item.durationInFrames}>
+                    <Sequence
+                      from={item.from}
+                      durationInFrames={item.durationInFrames}
+                      premountFor={item.type === 'text' || item.type === 'shape' || item.type === 'image'
+                        ? Math.round(fps * STILL_ITEM_PREMOUNT_SECONDS)
+                        : 0}
+                    >
                       <ItemEffectWrapper
                         itemTrackOrder={trackOrder}
                         adjustmentLayers={visibleAdjustmentLayers}

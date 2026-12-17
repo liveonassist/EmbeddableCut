@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   getVideoSyncTargetContext,
   isVideoSyncTargetDiscontinuity,
+  planActivatedVideoSync,
   planLayoutVideoSync,
   planPausedVideoFrameSync,
   planPlayingVideoDriftCorrection,
@@ -265,6 +266,17 @@ describe('isVideoSyncTargetDiscontinuity', () => {
         nominalRate: 1,
       }),
     ).toBe(true)
+  })
+})
+
+describe('planActivatedVideoSync', () => {
+  it('plays a premounted clip reached a few frames late, and seeks one jumped into', () => {
+    expect(planActivatedVideoSync({ canSeek: true, currentTime: 10, targetTime: 10.1 })).toEqual({
+      seekTo: null,
+    })
+    expect(planActivatedVideoSync({ canSeek: true, currentTime: 10, targetTime: 11 })).toEqual({
+      seekTo: 11,
+    })
   })
 })
 

@@ -21,6 +21,7 @@
   import {
     getVideoSyncTargetContext,
     isVideoSyncTargetDiscontinuity,
+    planActivatedVideoSync,
     planLayoutVideoSync,
     planPausedVideoFrameSync,
     planPlayingVideoDriftCorrection,
@@ -219,6 +220,7 @@
   let wasSettled = false
   let clockSeeks = $state(0)
   let clockSeekCount = 0
+  let wasPremounted = false
   const syncTick = $derived(
     playbackSettled ? `seek ${clockSeeks}, premounted ${isPremountedFrame}` : frame,
   )
@@ -390,10 +392,13 @@
     const initialReverseSourceEnd = reverseSourceEndRef.current
     const initialFps = fpsRef.current
     const initialSequenceFrameOffset = sequenceFrameOffsetRef.current
+    // A premounted element waits paused at its first frame, so the cut only
+    // has to play it.
+    const initialIsPremounted = initialFrame - initialSequenceFrameOffset < 0
     const initialTargetTime = getVideoTargetTimeSeconds(
       initialSafeTrimBefore,
       initialSourceFps,
-      initialFrame,
+      initialIsPremounted ? initialSequenceFrameOffset : initialFrame,
       initialPlaybackRate,
       initialFps,
       initialSequenceFrameOffset,
@@ -404,7 +409,11 @@
     const currentlyPlaying = usePlaybackStore.getState().isPlaying
     const isNearTarget = Math.abs(element.currentTime - clampedInitial) < 0.2
     const isContinuousPlayback =
-      !initialRequiresVisualSeek && currentlyPlaying && isNearTarget && element.readyState >= 2
+      !initialRequiresVisualSeek &&
+      !initialIsPremounted &&
+      currentlyPlaying &&
+      isNearTarget &&
+      element.readyState >= 2
 
     elementRef.current = element
     acquiredElement = element
@@ -430,7 +439,7 @@
       // This eliminates ~16-50ms of effect scheduling + readyState gate delay.
       element.playbackRate = initialMediaPlaybackRate
       element.currentTime = clampedInitial
-      if (element.readyState >= 2) {
+      if (element.readyState >= 2 && !initialIsPremounted) {
         element.play().catch(() => {})
       }
       needsInitialSyncRef.current = false
@@ -473,6 +482,8 @@
     }
     const handleCanPlay = () => {
       videoLog.debug(`[${shortId}] canplay:`, element.readyState)
+      // A premounted element waits paused at its in-point for the cut.
+      if (untrack(() => isPremountedFrame)) return
       if (usePlaybackStore.getState().isPlaying && element.paused && element.readyState >= 2) {
         syncCanPlayTarget()
         applyCanPlayTransport()
@@ -622,8 +633,9 @@
         clearTimeout(stallTimerId)
         stallTimerId = null
       }
-      if (element.parentElement) {
-        element.parentElement.removeChild(element)
+      // A clip that took the element since shows it in its own container.
+      if (container && element.parentElement === container) {
+        container.removeChild(element)
       }
 
       // Release back to pool
@@ -802,6 +814,8 @@
       videoDuration: video.duration || Infinity,
       currentTime: video.currentTime,
     })
+    const leavesPremount = wasPremounted && !syncContext.isPremounted
+    wasPremounted = syncContext.isPremounted
 
     if (currentTargetTime > syncContext.videoDuration - 1) {
       videoLog.debug(`[${shortId}] NEAR END:`, {
@@ -898,6 +912,21 @@
       }
       if (initialSyncPlan.shouldMarkInitialSyncComplete) {
         needsInitialSyncRef.current = false
+      }
+      const activationPlan = leavesPremount
+        ? planActivatedVideoSync({
+            canSeek: syncContext.canSeek,
+            currentTime: video.currentTime,
+            targetTime: syncContext.clampedTargetTime,
+          })
+        : null
+      if (activationPlan?.seekTo != null) {
+        try {
+          video.currentTime = activationPlan.seekTo
+          lastSyncTimeRef.current = Date.now()
+        } catch {
+          // Seek failed - video may not be ready yet
+        }
       }
 
       // Drift correction: only run from this effect when rVFC is NOT available.

@@ -230,6 +230,8 @@ export function planPausedVideoFrameSync(input: {
 // keyframe/GOP decode and amplify an overloaded pipeline.
 const LARGE_DRIFT_SECONDS = 0.2
 const MAX_LARGE_DRIFT_RATE_CORRECTION = 0.15
+// Further than this from where playback should be, the target jumped.
+const MIN_TARGET_DISCONTINUITY_SECONDS = 0.5
 
 export function isVideoSyncTargetDiscontinuity(input: {
   previousTargetTime: number | null
@@ -242,7 +244,30 @@ export function isVideoSyncTargetDiscontinuity(input: {
   const expectedAdvance =
     (Math.max(0, input.elapsedMs) / 1000) * Math.max(0, Math.abs(input.nominalRate))
   const actualAdvance = input.targetTime - input.previousTargetTime
-  return Math.abs(actualAdvance - expectedAdvance) > Math.max(0.5, expectedAdvance * 2)
+  return (
+    Math.abs(actualAdvance - expectedAdvance) >
+    Math.max(MIN_TARGET_DISCONTINUITY_SECONDS, expectedAdvance * 2)
+  )
+}
+
+/**
+ * A premounted element waits at its clip's first frame, so a cut reached by
+ * playing only plays it, even a few frames late. A seek during playback that
+ * lands further into the clip leaves it behind by the jump, which the frame
+ * callback, with no earlier target to compare, would only rate-correct.
+ */
+export function planActivatedVideoSync(input: {
+  canSeek: boolean
+  currentTime: number
+  targetTime: number
+}): { seekTo: number | null } {
+  return {
+    seekTo:
+      input.canSeek &&
+      Math.abs(input.currentTime - input.targetTime) > MIN_TARGET_DISCONTINUITY_SECONDS
+        ? input.targetTime
+        : null,
+  }
 }
 
 export function shouldUpdateVideoPlaybackRate(

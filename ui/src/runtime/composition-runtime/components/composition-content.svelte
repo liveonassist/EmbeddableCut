@@ -149,6 +149,10 @@
   import { useCompositionSpace } from '../contexts/composition-space-context'
   import CompositionSpaceProvider from '../contexts/composition-space-provider.svelte'
   import { useNestedMediaResolutionMode } from '../contexts/nested-media-resolution-context'
+  import {
+    setCompoundInstancePath,
+    useCompoundInstancePath,
+  } from '../contexts/compound-instance-context'
   import { clearMixerLiveGain } from '@/shared/state/mixer-live-gain'
   import { appendResolvedAudioEqSources } from '@/shared/utils/audio-eq'
   import ItemContent from './item-content.svelte'
@@ -195,6 +199,13 @@
   const crossfadeFadeOutFrames = $derived(props.crossfadeFadeOutFrames)
 
   const itemId = $derived(item.id)
+  const parentInstancePath = useCompoundInstancePath()
+  const instancePath = $derived(`${parentInstancePath.current}${item.originId ?? item.id}/`)
+  setCompoundInstancePath({
+    get current() {
+      return instancePath
+    },
+  })
   const compositionId = $derived(item.compositionId)
   const subCompState = useStoreSelector(useCompositionsStore, (s) =>
     s.compositions.find((c) => c.id === compositionId),
@@ -511,9 +522,10 @@
 {/snippet}
 
 {#snippet renderVideoItem(videoItem: StableVideoSequenceItem)}
+  <!-- Inherits visibility when shown, so a premounted clip's Sequence still hides it. -->
   <AbsoluteFill
     style="z-index: {videoItem.zIndex}; visibility: {videoItem.trackVisible
-      ? 'visible'
+      ? 'inherit'
       : 'hidden'};"
   >
     <ItemContent

@@ -21,6 +21,21 @@ interface EnsureReadyLanesOptions {
 
 const VIDEO_POOL_ABORT_PREFIX = 'VIDEO_POOL_ABORT:'
 
+/**
+ * How many clips may wait premounted ahead of their cuts, each holding an
+ * element that buffers its source. Without a cap, dense cuts mounted one for
+ * every clip in the premount window: 60 for one-frame clips over two seconds
+ * at 30 fps. 16, with the clips showing, stays well under the 40 elements
+ * the preview's warm set allows (`SOURCE_WARM_HARD_CAP_ELEMENTS`).
+ */
+export const MAX_PREMOUNTED_CLIPS = 16
+
+interface PremountRequest {
+  cutFrame: number
+  onGrant: (granted: boolean) => void
+  granted: boolean
+}
+
 function createVideoPoolAbortError(reason: string): Error {
   const error = new Error(`${VIDEO_POOL_ABORT_PREFIX}${reason}`)
   error.name = 'AbortError'
@@ -514,6 +529,7 @@ export class VideoSourcePool {
   private sources: Map<string, SourceController> = new Map()
   private clipToSource: Map<string, string> = new Map()
   private pendingReleaseTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
+  private premountRequests = new Set<PremountRequest>()
 
   // Callbacks
   private onElementReady?: (sourceUrl: string, element: HTMLVideoElement) => void
@@ -605,6 +621,24 @@ export class VideoSourcePool {
     this.releaseClipNow(clipId)
   }
 
+  /**
+   * Asks to premount a clip: to mount its element ahead of its cut, paused at
+   * its first frame. The nearest `MAX_PREMOUNTED_CLIPS` cuts may: every cut
+   * premounted lies ahead of the playhead, so the earliest frames are the
+   * nearest (a compound clip's cuts count in the frames of the timeline it
+   * plays in). `onGrant` hears whether this one may, and again when a nearer
+   * cut takes its place or a place frees; one that may not mounts at its cut.
+   * Returns the release.
+   */
+  requestPremount(cutFrame: number, onGrant: (granted: boolean) => void): () => void {
+    const request: PremountRequest = { cutFrame, onGrant, granted: false }
+    this.premountRequests.add(request)
+    this.allotPremounts()
+    return () => {
+      if (this.premountRequests.delete(request)) this.allotPremounts()
+    }
+  }
+
   async ensureReadyLanes(
     sourceUrl: string,
     minTotalLanes: number,
@@ -689,6 +723,17 @@ export class VideoSourcePool {
     }
     this.sources.clear()
     this.clipToSource.clear()
+    this.premountRequests.clear()
+  }
+
+  private allotPremounts(): void {
+    const nearestFirst = [...this.premountRequests].sort((a, b) => a.cutFrame - b.cutFrame)
+    nearestFirst.forEach((request, index) => {
+      const granted = index < MAX_PREMOUNTED_CLIPS
+      if (request.granted === granted) return
+      request.granted = granted
+      request.onGrant(granted)
+    })
   }
 
   private cancelPendingRelease(clipId: string): void {

@@ -46,6 +46,7 @@
   import { buildTransitionShadowWarmupRequests } from '@/runtime/composition-runtime/utils/transition-shadow-warmup'
   import { useVideoConfig } from '../../hooks/use-player-compat.svelte'
   import { useTransitionParticipantSync } from '../../hooks/use-transition-participant-sync.svelte'
+  import { useCompoundInstancePath } from '../../contexts/compound-instance-context'
   import HiddenShadowVideoBridge from './hidden-shadow-video-bridge.svelte'
   import ProResDecoderPrewarm from './prores-decoder-prewarm.svelte'
   import type { StableVideoSequenceItem } from './types'
@@ -64,10 +65,9 @@
   const sequenceContext = useSequenceContext()
   const localFrame = $derived(sequenceContext?.localFrame ?? 0)
 
-  // CRITICAL: Don't render during premount phase (localFrame < 0)
-  // Premount is for keeping the tree mounted, not for showing content.
-  // Without this check, clips with gaps would show their start frame
-  // before the playhead actually reaches them.
+  // During premount (localFrame < 0) the Sequence hides the group, and the
+  // first clip's video waits paused at its in-point (NativePreviewVideo's
+  // premount sync), so the cut starts it without a seek.
   const isPremounted = $derived(localFrame < 0)
 
   // Convert to global frame for comparison with item.from (which is global)
@@ -86,10 +86,31 @@
     return mediaById[upcoming.mediaId]?.videoCodecSupported === false ? upcoming.src : null
   })
 
-  // Find the active item ID for current frame
-  // During premount, don't find any active item - we shouldn't render.
+  const pool = useVideoSourcePool()
+
+  // The first clip premounts while the pool holds a place for its cut, which
+  // goes to the nearest cuts; without one it mounts at the cut. A clip the
+  // browser can't decode asks for none: the ProRes prewarm below warms it.
+  let premountGranted = $state(false)
+  $effect(() => {
+    if (!isPremounted || prewarmSrc) return
+    const release = pool.requestPremount(sequenceContext?.from ?? group.minFrom, (granted) => {
+      premountGranted = granted
+    })
+    return () => {
+      release()
+      premountGranted = false
+    }
+  })
+
+  // Find the active item ID for current frame: the first clip while
+  // premounted, if it may be.
   const rawActiveItemIndex = $derived(
-    isPremounted ? -1 : findActiveVideoItemIndex(group.items, globalFrame),
+    isPremounted
+      ? premountGranted
+        ? 0
+        : -1
+      : findActiveVideoItemIndex(group.items, globalFrame),
   )
 
   // Stabilize active index during same-origin transitions.
@@ -112,7 +133,7 @@
 
   const videoConfig = useVideoConfig()
   const fps = $derived(videoConfig.fps)
-  const pool = useVideoSourcePool()
+  const compoundInstancePath = useCompoundInstancePath()
 
   const transitionWarmupClipIds = $derived.by(() => {
     if (isPremounted || activeItemIndex < 0 || group.items.length <= 1) return ''
@@ -199,7 +220,9 @@
       _sequenceFrameOffset: itemOffset,
       // Keep a stable pool identity across split boundaries so preview video
       // playback does not release/reacquire the element on item.id changes.
-      _poolClipId: `group-${group.originKey}`,
+      // Placements of one compound clip show the same ids, and one premounting
+      // while another plays must not take its element.
+      _poolClipId: `group-${compoundInstancePath.current}${group.originKey}`,
       _sharedTransitionSync: activeTransitionClipIds.has(activeItem.id),
     }
   })

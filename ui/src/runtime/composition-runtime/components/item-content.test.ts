@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { render, screen } from '@testing-library/svelte'
-import type { CompositionItem, ControllerItem } from '@/types/timeline'
+import type { CompositionItem, ControllerItem, ImageItem } from '@/types/timeline'
 import ItemContentHarness from './item-content.harness.svelte'
 
 vi.mock('@/runtime/composition-runtime/deps/player', async (importOriginal) => ({
@@ -11,6 +11,30 @@ vi.mock('@/runtime/composition-runtime/deps/player', async (importOriginal) => (
 }))
 
 describe('ItemContent', () => {
+  it('decodes a still image as soon as it mounts, ahead of its first frame', () => {
+    // jsdom has no HTMLImageElement.decode.
+    const decode = vi.fn(() => Promise.resolve())
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      configurable: true,
+      value: decode,
+    })
+    const image: ImageItem = {
+      id: 'image-1',
+      type: 'image',
+      trackId: 'track-1',
+      from: 0,
+      durationInFrames: 30,
+      label: 'still.png',
+      src: 'blob:still',
+    }
+
+    const { container } = render(ItemContentHarness, { item: image })
+
+    expect(container.querySelector('img')).toHaveAttribute('src', 'blob:still')
+    expect(decode).toHaveBeenCalledTimes(1)
+    delete (HTMLImageElement.prototype as Partial<HTMLImageElement>).decode
+  })
+
   it('accepts a Null Object controller without rendering pixels', () => {
     const controller: ControllerItem = {
       id: 'null-1',

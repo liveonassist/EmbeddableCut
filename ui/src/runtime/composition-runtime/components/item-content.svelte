@@ -403,6 +403,13 @@
     }
   })
 
+  // Images mount hidden ahead of their first frame; decode them then rather
+  // than at first paint. Reads the src, so a new source decodes again.
+  function decodeImage(img: HTMLImageElement) {
+    if (!image?.src) return
+    img.decode?.().catch(() => undefined)
+  }
+
   // The image branch: animated images (GIF and WebP) play through the GIF
   // player, synced frame by frame to the timeline rather than relying on the
   // browser's auto-animation via <img>.
@@ -548,7 +555,12 @@
         />
       {:else}
         <!-- Regular static images - use native img element -->
-        <img src={image.src} alt="" style="width: 100%; height: 100%; object-fit: fill;" />
+        <img
+          src={image.src}
+          alt=""
+          style="width: 100%; height: 100%; object-fit: fill;"
+          {@attach decodeImage}
+        />
       {/if}
     </ItemVisualWrapper>
   {/if}

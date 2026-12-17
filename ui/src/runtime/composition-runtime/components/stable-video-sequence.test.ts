@@ -9,7 +9,13 @@ const ensureReadyLanesMock = vi.fn(() => Promise.resolve())
 vi.mock('@/runtime/composition-runtime/deps/player', async () => ({
   Sequence: (await import('./stable-video-sequence-stubs.harness.svelte')).default,
   useSequenceContext: () => sequenceContextValue,
-  useVideoSourcePool: () => ({ ensureReadyLanes: ensureReadyLanesMock }),
+  useVideoSourcePool: () => ({
+    ensureReadyLanes: ensureReadyLanesMock,
+    requestPremount: (_cutFrame: number, onGrant: (granted: boolean) => void) => {
+      onGrant(true)
+      return () => {}
+    },
+  }),
 }))
 
 vi.mock('../hooks/use-player-compat.svelte', () => ({
@@ -338,6 +344,21 @@ describe('StableVideoSequence', () => {
     vi.mocked(useTransitionParticipantSync).mockClear()
     setMediaLibraryItems([])
     sequenceContextValue.localFrame = 28
+  })
+
+  it('mounts the first clip while premounted, so its <video> seeks to the in-point ahead of the cut', () => {
+    sequenceContextValue.localFrame = -1
+    const renderItem = vi.fn((_item: { id: string }) => {})
+
+    render(StableVideoSequenceHarness, {
+      items: [makeTransitionVideoItem({ from: 360, durationInFrames: 180 })],
+      onRenderItem: renderItem,
+    })
+
+    expect(screen.getByTestId('render-left')).toBeInTheDocument()
+    expect(renderItem).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'left', _sequenceFrameOffset: 0 }),
+    )
   })
 
   it('uses a lightweight hidden bridge for shadow participants instead of renderItem', () => {

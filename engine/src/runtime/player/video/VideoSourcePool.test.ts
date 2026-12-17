@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { VideoSourcePool } from './VideoSourcePool'
+import { MAX_PREMOUNTED_CLIPS, VideoSourcePool } from './VideoSourcePool'
 
 type MutableVideoElement = HTMLVideoElement & {
   __setReadyState: (value: number) => void
@@ -154,6 +154,30 @@ describe('VideoSourcePool', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     expect(pool.getStats()).toEqual({ sourceCount: 1, totalElements: 2, activeClips: 2 })
     expect(videoMocks.createdVideos[2]!.getAttribute('src')).toBe('')
+  })
+
+  it('premounts the nearest cuts within its budget, displacing farther ones', () => {
+    const pool = new VideoSourcePool()
+    const premounted = new Set<number>()
+    const releases = new Map<number, () => void>()
+    // The farthest cuts ask first, so each nearer one has to displace one.
+    for (let cutFrame = MAX_PREMOUNTED_CLIPS + 1; cutFrame >= 1; cutFrame -= 1) {
+      const release = pool.requestPremount(cutFrame, (granted) =>
+        granted ? premounted.add(cutFrame) : premounted.delete(cutFrame),
+      )
+      releases.set(cutFrame, release)
+    }
+
+    expect([...premounted].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: MAX_PREMOUNTED_CLIPS }, (_, index) => index + 1),
+    )
+
+    // The nearest cut is reached: its place goes to the cut waiting.
+    releases.get(1)!()
+    premounted.delete(1)
+    expect([...premounted].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: MAX_PREMOUNTED_CLIPS }, (_, index) => index + 2),
+    )
   })
 
   it('disposes idle overflow elements created beyond the fixed lane pool', () => {
