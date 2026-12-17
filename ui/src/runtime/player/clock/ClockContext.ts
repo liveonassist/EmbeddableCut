@@ -4,7 +4,7 @@ export { default as ClockProvider } from './ClockProvider.svelte'
 export {
   useClock,
   useClockFrame,
-  useClockFrameSelector,
+  useClockFrameRange,
   useClockIsPlaying,
   useClockPlaybackRate,
 } from './clock-hooks.svelte'

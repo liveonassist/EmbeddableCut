@@ -10,7 +10,7 @@
 -->
 <script lang="ts">
   import type { Snippet } from 'svelte'
-  import { useClockFrameSelector } from '../clock'
+  import { useClockFrameRange } from '../clock'
   import { setSequenceContext, useSequenceContext } from './sequence-context'
 
   interface SequenceProps {
@@ -60,13 +60,13 @@
   const premountStart = $derived(absoluteFrom - premountFor)
 
   // Keep one stable value while outside the mount range and one while
-  // premounted. Active sequences still receive every frame. This prevents
-  // inactive timeline items from fanning every Clock tick into component work.
-  const relevantFrame = useClockFrameSelector((frame: number): number | null => {
-    if (frame < premountStart || frame >= endFrame) return null
-    if (frame < absoluteFrom) return absoluteFrom - 1
-    return frame
-  })
+  // premounted. Active sequences still receive every frame; the clock wakes
+  // the others only when the playhead crosses one of their bounds.
+  const relevantFrame = useClockFrameRange(() => ({
+    premountStart,
+    from: absoluteFrom,
+    end: endFrame,
+  }))
 
   // Calculate visibility using absolute frame positions
   const isVisible = $derived(relevantFrame.current !== null && relevantFrame.current >= absoluteFrom)

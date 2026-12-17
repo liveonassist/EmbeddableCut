@@ -6,7 +6,11 @@ import {
   parseFontSizePx,
   type TextMeasurer,
 } from '@/shared/typography/text-measurer'
-import { resolveTextStyle } from '@/shared/typography/text-style'
+import {
+  resolveSpanStyles,
+  resolveTextStyle,
+  type ResolvedTextStyle,
+} from '@/shared/typography/text-style'
 
 export interface TextLayoutPreviewProperties {
   text?: string
@@ -91,6 +95,72 @@ function applyPreviewProperties(
   }
 }
 
+const TEXT_PREVIEW_LAYOUT_KEYS: ReadonlyArray<keyof TextLayoutPreviewProperties> = [
+  'text',
+  'textSpans',
+  'fontSize',
+  'letterSpacing',
+  'lineHeight',
+  'textPadding',
+  'backgroundRadius',
+  'textShadow',
+  'stroke',
+]
+
+/** Whether a properties preview changes anything text expansion measures. */
+export function hasTextLayoutPreview(previewProperties: object | undefined): boolean {
+  return (
+    !!previewProperties &&
+    TEXT_PREVIEW_LAYOUT_KEYS.some((key) =>
+      Object.prototype.hasOwnProperty.call(previewProperties, key),
+    )
+  )
+}
+
+// Wrapped content height by everything layoutTextBlock measures with, so a
+// text box re-laid out at the same width and style (every frame of a playing
+// keyframed box, and the preview and export resolving the same item) doesn't
+// measure every word again.
+const MAX_CACHED_CONTENT_HEIGHTS = 256
+const contentHeights = new Map<string, number>()
+let clearsOnFontLoad = false
+
+/** A height measured before its web font loaded measured the fallback font. */
+function clearContentHeightsOnFontLoad(): void {
+  if (clearsOnFontLoad) return
+  clearsOnFontLoad = true
+  const fonts =
+    typeof document !== 'undefined' ? document.fonts : (globalThis as { fonts?: FontFaceSet }).fonts
+  fonts?.addEventListener?.('loadingdone', () => contentHeights.clear())
+}
+
+function measureContentHeight(item: TextItem, width: number, style: ResolvedTextStyle): number {
+  clearContentHeightsOnFontLoad()
+  const key = JSON.stringify([
+    width,
+    style.textPadding,
+    style.lineHeight,
+    item.spanLayout === 'inline',
+    resolveSpanStyles(item).map((span) => [
+      span.text,
+      span.cssFont,
+      span.fontSize,
+      span.letterSpacing,
+    ]),
+  ])
+  const cached = contentHeights.get(key)
+  if (cached !== undefined) return cached
+
+  // boxHeight is irrelevant to content height (vertical-align only shifts the
+  // block, never its size), so pass 0 and read the wrapped content height.
+  const height = layoutTextBlock(item, width, 0, getHeightMeasurer()).totalHeight
+  if (contentHeights.size >= MAX_CACHED_CONTENT_HEIGHTS) {
+    contentHeights.delete(contentHeights.keys().next().value!)
+  }
+  contentHeights.set(key, height)
+  return height
+}
+
 function getTextRequiredHeight(
   item: TextItem,
   width: number,
@@ -98,16 +168,14 @@ function getTextRequiredHeight(
 ): number {
   const merged = applyPreviewProperties(item, previewProperties)
   const style = resolveTextStyle(merged)
-  // boxHeight is irrelevant to content height (vertical-align only shifts the
-  // block, never its size), so pass 0 and read the wrapped content height.
-  const layout = layoutTextBlock(merged, width, 0, getHeightMeasurer())
+  const contentHeight = measureContentHeight(merged, width, style)
 
   const strokePad = (style.stroke?.width ?? 0) * 2
   const shadowPad = style.textShadow
     ? Math.abs(style.textShadow.offsetY) + style.textShadow.blur
     : 0
 
-  return layout.totalHeight + style.textPadding * 2 + strokePad + shadowPad * 2
+  return contentHeight + style.textPadding * 2 + strokePad + shadowPad * 2
 }
 
 /**

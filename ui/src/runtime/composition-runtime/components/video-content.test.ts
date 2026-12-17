@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+import { flushSync } from 'svelte'
 import { act, render, waitFor } from '@testing-library/svelte'
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { shouldIssueCoalescedReverseVideoSeek } from '@/runtime/composition-runtime/utils/video-sync-plan'
 import { VideoContent } from './video-content'
+import { sequenceFrame } from './video-content.test-state.svelte'
 
 const testState = vi.hoisted(() => ({
   preloadSourceMock: vi.fn(() => Promise.resolve()),
@@ -27,6 +29,10 @@ const testState = vi.hoisted(() => ({
     activeGizmo: null,
     preview: null as Record<string, unknown> | null,
   },
+  clock: Object.assign(new EventTarget(), {
+    currentFrame: 0,
+    onFrameChange: () => () => {},
+  }),
 }))
 
 testState.pool = {
@@ -56,10 +62,11 @@ function createStoreHook<TState extends object>(state: TState) {
   return hook
 }
 
-function createMockVideoElement(): HTMLVideoElement {
+function createMockVideoElement(): HTMLVideoElement & { readonly currentTimeReads: number } {
   const element = document.createElement('video')
   let currentTimeValue = 0
   let pausedValue = true
+  let currentTimeReads = 0
 
   Object.defineProperty(element, 'readyState', {
     configurable: true,
@@ -75,7 +82,10 @@ function createMockVideoElement(): HTMLVideoElement {
   })
   Object.defineProperty(element, 'currentTime', {
     configurable: true,
-    get: () => currentTimeValue,
+    get: () => {
+      currentTimeReads++
+      return currentTimeValue
+    },
     set: (value: number) => {
       currentTimeValue = value
     },
@@ -91,21 +101,38 @@ function createMockVideoElement(): HTMLVideoElement {
   element.pause = vi.fn(() => {
     pausedValue = true
   })
+  element.requestVideoFrameCallback = vi.fn(() => 1)
+  element.cancelVideoFrameCallback = vi.fn()
+  Object.defineProperty(element, 'currentTimeReads', {
+    get: () => currentTimeReads,
+  })
 
-  return element
+  return element as HTMLVideoElement & { readonly currentTimeReads: number }
 }
 
-vi.mock('@/runtime/composition-runtime/deps/player', () => ({
-  useSequenceContext: () => ({ localFrame: 0, from: 0, durationInFrames: 120, parentFrom: 0 }),
-  useVideoSourcePool: () => testState.pool!,
-  useClock: () => ({
-    currentFrame: 0,
-    onFrameChange: () => () => {},
-  }),
-  useClockPlaybackRate: () => ({ current: 1 }),
-  interpolate: () => 0,
-  isVideoPoolAbortError: () => false,
+vi.mock('./video-content/video-content-shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./video-content/video-content-shared')>()),
+  supportsRVFC: true,
 }))
+
+vi.mock('@/runtime/composition-runtime/deps/player', async () => {
+  const { sequenceFrame } = await import('./video-content.test-state.svelte')
+  return {
+    useSequenceContext: () => ({
+      get localFrame() {
+        return sequenceFrame.current
+      },
+      from: 0,
+      durationInFrames: 120,
+      parentFrom: 0,
+    }),
+    useVideoSourcePool: () => testState.pool!,
+    useClock: () => testState.clock,
+    useClockPlaybackRate: () => ({ current: 1 }),
+    interpolate: () => 0,
+    isVideoPoolAbortError: () => false,
+  }
+})
 
 vi.mock('@/runtime/composition-runtime/deps/stores', () => ({
   usePlaybackStore: createStoreHook(testState.playbackState),
@@ -157,6 +184,7 @@ describe('VideoContent pooled handoff', () => {
     playbackState.muted = false
     gizmoState.activeGizmo = null
     gizmoState.preview = null
+    sequenceFrame.current = 0
   })
 
   it('keeps the acquired pool element when only itemId changes on the same pool lane', async () => {
@@ -334,5 +362,90 @@ describe('coalesced reverse video seeking', () => {
         targetTime: 6,
       }),
     ).toBe(false)
+  })
+})
+
+describe('playing video sync with requestVideoFrameCallback', () => {
+  function playFrames(frames: number[]) {
+    for (const frame of frames) {
+      sequenceFrame.current = frame
+      flushSync()
+    }
+  }
+
+  it('leaves frames to the callback once the element plays, until a seek or a pause', async () => {
+    sequenceFrame.current = 0
+    playbackState.isPlaying = true
+    const element = createMockVideoElement()
+    acquireForClipMock.mockReturnValue(element)
+    render(VideoContent, {
+      item: {
+        id: 'clip-playing',
+        type: 'video',
+        trackId: 'track-1',
+        from: 0,
+        durationInFrames: 90,
+        label: 'Playing clip',
+        src: 'blob:test',
+        _poolClipId: 'group-origin-playing',
+      },
+      muted: false,
+      safeTrimBefore: 0,
+      playbackRate: 1,
+      sourceFps: 30,
+      audioEqStages: [],
+    })
+    await waitFor(() => expect(element.paused).toBe(false))
+    playFrames([1, 2])
+
+    const settledReads = element.currentTimeReads
+    playFrames([3, 4, 5, 6])
+    expect(element.currentTimeReads).toBe(settledReads)
+
+    testState.clock.dispatchEvent(new Event('seek'))
+    playFrames([40])
+    expect(element.currentTimeReads).toBeGreaterThan(settledReads)
+
+    // Paused under it, the element is played again on the next frame.
+    element.pause()
+    element.dispatchEvent(new Event('pause'))
+    vi.mocked(element.play).mockClear()
+    playFrames([41])
+    expect(element.play).toHaveBeenCalledTimes(1)
+  })
+
+  it('moves the frame callback to an element that replaces the source on the same lane', async () => {
+    sequenceFrame.current = 0
+    playbackState.isPlaying = true
+    const sourceElement = createMockVideoElement()
+    const proxyElement = createMockVideoElement()
+    acquireForClipMock.mockClear()
+    acquireForClipMock.mockReturnValueOnce(sourceElement).mockReturnValueOnce(proxyElement)
+    const props = (src: string) => ({
+      item: {
+        id: 'clip-renewed',
+        type: 'video' as const,
+        trackId: 'track-1',
+        from: 0,
+        durationInFrames: 90,
+        label: 'Renewed clip',
+        src,
+        _poolClipId: 'group-origin-renewed',
+      },
+      muted: false,
+      safeTrimBefore: 0,
+      playbackRate: 1,
+      sourceFps: 30,
+      audioEqStages: [],
+    })
+    const { rerender } = render(VideoContent, props('blob:source'))
+    await waitFor(() => expect(sourceElement.requestVideoFrameCallback).toHaveBeenCalled())
+
+    await rerender(props('blob:proxy'))
+    await waitFor(() => expect(acquireForClipMock).toHaveBeenCalledTimes(2))
+    flushSync()
+
+    expect(proxyElement.requestVideoFrameCallback).toHaveBeenCalled()
+    expect(sourceElement.cancelVideoFrameCallback).toHaveBeenCalled()
   })
 })

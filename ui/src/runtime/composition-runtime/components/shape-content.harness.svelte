@@ -9,11 +9,13 @@
   import { KeyframesProvider } from '../contexts/keyframes-context'
   import ShapeContent from './shape-content.svelte'
 
-  // Test harness: ShapeContent under the contexts a test provides.
+  // Test harness: ShapeContent under the contexts a test provides; `frame`
+  // moves the sequence's local frame.
   let {
     item,
     visualSize,
     sequence,
+    frame,
     keyframes,
     items,
     canvas,
@@ -21,6 +23,7 @@
     item: ShapeItem
     visualSize?: { width: number; height: number }
     sequence?: SequenceContextValue
+    frame?: number
     keyframes?: ItemKeyframes[]
     items?: TimelineItem[]
     canvas?: CanvasSettings
@@ -31,7 +34,17 @@
       return visualSize ?? null
     },
   })
-  setSequenceContext(untrack(() => sequence) ?? null)
+  const initialSequence = untrack(() => sequence)
+  setSequenceContext(
+    initialSequence
+      ? {
+          ...initialSequence,
+          get localFrame() {
+            return frame ?? initialSequence.localFrame
+          },
+        }
+      : null,
+  )
 </script>
 
 {#if keyframes}

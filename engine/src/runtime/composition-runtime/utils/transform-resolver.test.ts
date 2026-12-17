@@ -21,7 +21,8 @@ describe('toTransformStyle', () => {
       { flipHorizontal: true },
     )
 
-    expect(style.transform).toBe('rotate(45deg) scale(-1, 1)')
+    expect(style).toMatchObject({ left: 0, top: 0, width: 320, height: 180 })
+    expect(style.transform).toBe('translate(800px, 450px) rotate(45deg) scale(-1, 1)')
     expect(style.transformOrigin).toBe('160px 90px')
   })
 
@@ -42,7 +43,7 @@ describe('toTransformStyle', () => {
       { flipVertical: true },
     )
 
-    expect(style.transform).toBe('scale(1, -1)')
+    expect(style.transform).toBe('translate(800px, 450px) scale(1, -1)')
   })
 
   it('uses explicit anchor values for transform origin', () => {

@@ -20,6 +20,100 @@ interface UseThrottledFrameOptions {
 }
 
 /**
+ * One playback-store subscription for every reader with the same options:
+ * the keyframe toggles and panel sections each held their own, all run on
+ * every store write of every frame.
+ */
+class SharedThrottledFrame {
+  frame = $state.raw(0)
+  /** Counts updates, so a reader can tell whether one came since it mounted. */
+  updates = $state(0)
+  private readers = 0
+  private unsubscribe: (() => void) | null = null
+
+  constructor(
+    private readonly updateDuringPlayback: boolean,
+    private readonly updateDuringScrub: boolean,
+    private readonly throttleMs: number,
+  ) {}
+
+  private setFrame(frame: number) {
+    this.frame = frame
+    this.updates = untrack(() => this.updates) + 1
+  }
+
+  acquire(): () => void {
+    this.readers += 1
+    if (this.readers === 1) this.subscribe()
+    return () => {
+      this.readers -= 1
+      if (this.readers > 0) return
+      this.unsubscribe?.()
+      this.unsubscribe = null
+    }
+  }
+
+  private subscribe() {
+    let wasPlaying = usePlaybackStore.getState().isPlaying
+    let lastUpdateTime = 0
+
+    this.unsubscribe = usePlaybackStore.subscribe((state, previousState) => {
+      const isPlaying = state.isPlaying
+      const currentFrame = state.currentFrame
+
+      // Always update when playback stops (sync to final frame)
+      if (wasPlaying && !isPlaying) {
+        this.setFrame(currentFrame)
+        wasPlaying = isPlaying
+        return
+      }
+
+      wasPlaying = isPlaying
+
+      // When paused, update immediately (scrubbing)
+      if (!isPlaying) {
+        if (!this.updateDuringScrub && state.previewFrame !== null) {
+          return
+        }
+        this.setFrame(currentFrame)
+        if (!this.updateDuringScrub && previousState.previewFrame !== null) {
+          lastUpdateTime = performance.now()
+        }
+        return
+      }
+
+      // During playback - skip updates unless explicitly enabled
+      if (!this.updateDuringPlayback) {
+        return
+      }
+
+      // Throttled updates during playback
+      const now = performance.now()
+      if (now - lastUpdateTime >= this.throttleMs) {
+        this.setFrame(currentFrame)
+        lastUpdateTime = now
+      }
+    })
+  }
+}
+
+const sharedFrames = new Map<string, SharedThrottledFrame>()
+
+function getSharedFrame(
+  updateDuringPlayback: boolean,
+  updateDuringScrub: boolean,
+  throttleMs: number,
+): SharedThrottledFrame {
+  const key = `${updateDuringPlayback}:${updateDuringScrub}:${throttleMs}`
+  let shared = sharedFrames.get(key)
+  if (!shared) {
+    shared = new SharedThrottledFrame(updateDuringPlayback, updateDuringScrub, throttleMs)
+    sharedFrames.set(key, shared)
+  }
+  return shared
+}
+
+/**
  * Returns currentFrame that only updates when paused (default).
  *
  * Updates when:
@@ -38,64 +132,20 @@ export function useThrottledFrame(options: () => UseThrottledFrameOptions = () =
     throttleMs = 100,
   } = $derived(options())
 
-  // Local state that triggers re-renders
-  let frame = $state.raw(usePlaybackStore.getState().currentFrame)
-  const setFrame = (next: typeof frame | ((prev: typeof frame) => typeof frame)) => {
-    frame =
-      typeof next === 'function'
-        ? (next as (prev: typeof frame) => typeof frame)(untrack(() => frame))
-        : next
-  }
+  const shared = $derived(getSharedFrame(updateDuringPlayback, updateDuringScrub, throttleMs))
+  // Until the shared frame updates, a reader shows the frame it mounted at,
+  // as one with its own subscription did.
+  const mounted = $derived.by(() => ({
+    frame: usePlaybackStore.getState().currentFrame,
+    updates: untrack(() => shared.updates),
+  }))
+  untrack(() => mounted)
 
-  // Refs for tracking state without re-renders
-  const lastUpdateTimeRef = { current: 0 }
-  $effect(() => {
-    let wasPlaying = usePlaybackStore.getState().isPlaying
+  // `updates` moves on every paused store write, a hover included; readers
+  // re-run only when the frame they see changes.
+  const frame = $derived(shared.updates > mounted.updates ? shared.frame : mounted.frame)
 
-    const unsubscribe = usePlaybackStore.subscribe((state, previousState) => {
-      const isPlaying = state.isPlaying
-      const currentFrame = state.currentFrame
-
-      // Always update when playback stops (sync to final frame)
-      if (wasPlaying && !isPlaying) {
-        setFrame(currentFrame)
-        wasPlaying = isPlaying
-        return
-      }
-
-      wasPlaying = isPlaying
-
-      // When paused, update immediately (scrubbing)
-      if (!isPlaying) {
-        if (!updateDuringScrub && state.previewFrame !== null) {
-          return
-        }
-        setFrame(currentFrame)
-        if (!updateDuringScrub && previousState.previewFrame !== null) {
-          lastUpdateTimeRef.current = performance.now()
-        }
-        return
-      }
-
-      // During playback - skip updates unless explicitly enabled
-      if (!updateDuringPlayback) {
-        return
-      }
-
-      // Throttled updates during playback
-      const now = performance.now()
-      const timeSinceLastUpdate = now - lastUpdateTimeRef.current
-
-      if (timeSinceLastUpdate >= throttleMs) {
-        setFrame(currentFrame)
-        lastUpdateTimeRef.current = now
-      }
-    })
-
-    return () => {
-      unsubscribe()
-    }
-  })
+  $effect(() => shared.acquire())
 
   return {
     get current() {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { select } from '$lib/store.svelte'
+import { shallow } from '$lib/store.svelte'
 import { useVideoConfig } from '../../hooks/use-player-compat.svelte'
 import { interpolate, useSequenceContext } from '@/runtime/composition-runtime/deps/player'
 import {
@@ -8,7 +8,7 @@ import {
   useItemGizmoPreview,
   type ItemPropertiesPreview,
 } from '@/runtime/composition-runtime/deps/stores'
-import { useMaskEditorStore } from '@/runtime/composition-runtime/deps/stores'
+import { useMaskEditorStore, useMediaLibraryStore } from '@/runtime/composition-runtime/deps/stores'
 import type { TimelineItem } from '@/types/timeline'
 import type { ResolvedTransform, CanvasSettings, CropSettings } from '@/types/transform'
 import {
@@ -29,8 +29,13 @@ import {
   resolveItemTransformAtFrame,
   resolveItemTransformAtRelativeFrame,
 } from '@/runtime/composition-runtime/utils/frame-scene'
+import { hasFrameDependentProperties } from '@/runtime/composition-runtime/utils/frame-dependence'
 import { applyPreviewPathVerticesToShape } from '@/runtime/composition-runtime/utils/preview-path-override'
-import { expandTextTransformToFitContent } from '@/runtime/composition-runtime/utils/text-layout'
+import {
+  expandTextTransformToFitContent,
+  hasTextLayoutPreview,
+} from '@/runtime/composition-runtime/utils/text-layout'
+import { trackFontLoads } from '../../hooks/track-font-loads.svelte'
 import {
   resolveAnimatedCrop,
   resolveAnimatedTextItem,
@@ -40,6 +45,8 @@ import {
   type ItemTransformDependencyPlan,
   useLiveTransformDependencySignature,
 } from '../../contexts/live-item-transform-context.svelte'
+
+type ItemPreviews = ReturnType<typeof useGizmoStore.getState>['preview']
 
 /**
  * Consolidated visual state for an item.
@@ -112,9 +119,7 @@ export function useItemVisualState(
   const scaleX = $derived(compositionSpace.current?.scaleX ?? 1)
   const scaleY = $derived(compositionSpace.current?.scaleY ?? 1)
   const uniformScale = $derived(compositionSpace.current?.scale ?? 1)
-  // Get local frame from Sequence context (0-based within this Sequence)
   const sequenceContext = useSequenceContext()
-  const frame = $derived(sequenceContext?.localFrame ?? 0)
   const logicalCanvas = $derived<CanvasSettings>({
     width: projectWidth,
     height: projectHeight,
@@ -130,13 +135,16 @@ export function useItemVisualState(
   // localFrame is relative to the shared Sequence's `from` (group.minFrom),
   // but keyframes are stored relative to item.from.
   // _sequenceFrameOffset = item.from - group.minFrom, so:
-  // relativeFrame = frame - _sequenceFrameOffset = frame - (item.from - group.minFrom)
-  const relativeFrame = $derived(frame - (item._sequenceFrameOffset ?? 0))
+  // relativeFrame = localFrame - _sequenceFrameOffset = localFrame - (item.from - group.minFrom)
+  const sequenceFrameOffset = $derived(item._sequenceFrameOffset ?? 0)
   // During overlay playback the GPU overlay composites the visible frames, so
   // freeze the (occluded) per-item visual derivation at the last frame before
   // playback. Mount/visibility and video sync keep using the live frame.
-  const visualFrameState = useVisualFreezeFrame(() => relativeFrame)
-  const visualFrame = $derived(visualFrameState.current)
+  // Read straight from the sequence: every derived between the clock and the
+  // fade is one more node each animated item updates per frame.
+  const visualFrame = useVisualFreezeFrame(
+    () => (sequenceContext?.localFrame ?? 0) - sequenceFrameOffset,
+  )
 
   // === GRANULAR SELECTORS ===
   // Using individual selectors to avoid creating new object references
@@ -167,7 +175,27 @@ export function useItemVisualState(
       : null,
   )
   const exactDependencyWorldPreview = $derived(exactDependencyWorldPreviewState.current)
-  const allItemPreviewsState = select(useGizmoStore, (state) => state.preview)
+  // The previews of the items this one's transform and masks read, so a live
+  // edit to another item leaves it alone. Without a dependency plan, or with
+  // expressions (which may read any item), that is the whole map.
+  const previewItemIds = $derived.by((): string[] | null => {
+    const plan = options().transformDependencyPlan
+    if (!plan || plan.hasExpressionDependencies) return null
+    return [item.id, ...plan.sourceItemIds, ...masks.map((mask) => mask.shape.id)]
+  })
+  let previousItemPreviews: NonNullable<ItemPreviews> = {}
+  const allItemPreviewsState = useStoreSelector(useGizmoStore, (state): ItemPreviews => {
+    const ids = previewItemIds
+    if (!ids) return state.preview
+    const previews: NonNullable<ItemPreviews> = {}
+    for (const id of ids) {
+      const preview = state.preview?.[id]
+      if (preview) previews[id] = preview
+    }
+    if (shallow(previousItemPreviews, previews)) return previousItemPreviews
+    previousItemPreviews = previews
+    return previews
+  })
   const allItemPreviews = $derived(allItemPreviewsState.current)
 
   const itemKeyframesState = useRuntimeItemKeyframes(() => itemId)
@@ -178,6 +206,66 @@ export function useItemVisualState(
     () => keyframesContext?.getItemKeyframes,
   )
   const liveTransformDependencySignature = $derived(liveTransformDependencySignatureState.current)
+  // An item with nothing animated in its own properties or its transform
+  // ancestors resolves the same at every frame, so it reads a fixed frame and
+  // stays idle during playback.
+  const frameDependent = $derived.by(() => {
+    if (hasFrameDependentProperties(item, itemKeyframes)) return true
+    const plan = options().transformDependencyPlan
+    if (!plan) return !!item.transformParent
+    if (plan.hasExpressionDependencies) return true
+    if (!keyframesContext) return false
+    for (const sourceId of plan.sourceItemIds) {
+      const source = keyframesContext.getItem(sourceId)
+      if (
+        source &&
+        hasFrameDependentProperties(source, keyframesContext.getItemKeyframes(sourceId))
+      ) {
+        return true
+      }
+    }
+    return false
+  })
+  const transformFrame = $derived(frameDependent ? visualFrame.current : 0)
+  // A text item this one's transform depends on is measured, so its box can
+  // change when a web font loads, even with nothing animated.
+  const hasTextSource = $derived.by(() => {
+    const plan = options().transformDependencyPlan
+    if (!plan || !keyframesContext) return false
+    for (const sourceId of plan.sourceItemIds) {
+      if (keyframesContext.getItem(sourceId)?.type === 'text') return true
+    }
+    return false
+  })
+  // getSourceDimensions falls back to the media library. Track the entry so
+  // an item held at a fixed frame still follows metadata that arrives late.
+  // The transform resolvers read the dimensions themselves; the crop uses
+  // these.
+  const mediaEntryState = useStoreSelector(useMediaLibraryStore, (state) =>
+    item.mediaId ? state.mediaById[item.mediaId] : undefined,
+  )
+  const sourceDimensions = $derived.by(() => {
+    void mediaEntryState.current
+    return getSourceDimensions(item)
+  })
+  // The items this one's transform depends on are sized from the same
+  // metadata, so a video parent probed late moves and scales it too.
+  const sourceMediaIds = $derived.by((): string[] => {
+    const plan = options().transformDependencyPlan
+    if (!plan || !keyframesContext) return []
+    const mediaIds: string[] = []
+    for (const sourceId of plan.sourceItemIds) {
+      const mediaId = keyframesContext.getItem(sourceId)?.mediaId
+      if (mediaId) mediaIds.push(mediaId)
+    }
+    return mediaIds
+  })
+  const sourceMediaSizesState = useStoreSelector(useMediaLibraryStore, (state) =>
+    sourceMediaIds
+      .map((mediaId) => `${state.mediaById[mediaId]?.width}x${state.mediaById[mediaId]?.height}`)
+      .join(),
+  )
+
   const exactDependencyLocalPreview = $derived.by(() => {
     if (
       exactDependencyPreviewItemId === null ||
@@ -205,7 +293,7 @@ export function useItemVisualState(
     const parentWorld = parent
       ? resolveItemTransformAtFrame(parent, {
           canvas: logicalCanvas,
-          frame: item.from + visualFrame,
+          frame: item.from + transformFrame,
           keyframes: keyframesContext.getItemKeyframes(parent.id),
           getItem: keyframesContext.getItem,
           getKeyframes: keyframesContext.getItemKeyframes,
@@ -232,21 +320,18 @@ export function useItemVisualState(
   const previewMaskVertices = $derived(previewMaskVerticesState.current)
 
   // === TRANSFORM COMPUTATION ===
-  const transformState = $derived.by(() => {
+  // Each value below returns its previous object when nothing in it changed,
+  // so the styles and effects reading it don't re-run.
+  const resolvedTransform = $derived.by((): ResolvedTransform => {
     void liveTransformDependencySignature
+    void sourceDimensions
+    void sourceMediaSizesState.current
     // Check if this item has an active single-item gizmo preview
     const isGizmoPreviewActive = activeGizmo?.itemId === item.id && previewTransform !== null
 
     // Check if this item has an active unified preview transform
     const unifiedPreviewTransform = itemPreview?.transform
     const isUnifiedPreviewActive = unifiedPreviewTransform !== undefined
-
-    // Check for item properties preview (fades)
-    const propertiesPreview = itemPreview?.properties
-    const sourceDimensions = getSourceDimensions(item)
-    const resolvedAnimatedCrop = sourceDimensions
-      ? resolveAnimatedCrop(item.crop, itemKeyframes ?? undefined, visualFrame, sourceDimensions)
-      : item.crop
 
     // Priority: Unified preview (group/properties) > Single gizmo preview > Keyframe animation > Base
     const rootPreviewTransform = isUnifiedPreviewActive
@@ -263,7 +348,7 @@ export function useItemVisualState(
     let resolved = keyframesContext
       ? resolveItemTransformAtFrame(item, {
           canvas: logicalCanvas,
-          frame: item.from + visualFrame,
+          frame: item.from + transformFrame,
           keyframes: itemKeyframes,
           previewTransform: rootPreviewTransform,
           getItem: keyframesContext.getItem,
@@ -272,7 +357,7 @@ export function useItemVisualState(
         })
       : resolveItemTransformAtRelativeFrame(item, {
           canvas: logicalCanvas,
-          relativeFrame: visualFrame,
+          relativeFrame: transformFrame,
           keyframes: itemKeyframes,
           previewTransform: rootPreviewTransform,
         })
@@ -287,91 +372,138 @@ export function useItemVisualState(
       resolved = applyTransformOverride(resolved, previewTransform)
     }
 
-    if (item.type === 'text' && !hasCornerPin(item.cornerPin)) {
+    // Text is measured, so it re-fits when a web font finishes loading.
+    if (item.type === 'text' || hasTextSource) trackFontLoads()
+    // The frame-scene resolvers above already fit text to its local box.
+    // Fit again only where the box or the measured properties can differ
+    // from theirs: a parent scaled the world box, the gizmo preview replaced
+    // it, or the properties preview changes what is measured.
+    if (
+      item.type === 'text' &&
+      !hasCornerPin(item.cornerPin) &&
+      (item.transformParent ||
+        isGizmoPreviewActive ||
+        hasTextLayoutPreview(itemPreview?.properties))
+    ) {
+      trackFontLoads()
       resolved = expandTextTransformToFitContent(
-        resolveAnimatedTextItem(item, itemKeyframes ?? undefined, visualFrame, logicalCanvas),
+        resolveAnimatedTextItem(item, itemKeyframes ?? undefined, transformFrame, logicalCanvas),
         resolved,
-        propertiesPreview,
+        itemPreview?.properties,
       )
     }
 
-    // Calculate fade opacity based on fadeIn/fadeOut (in seconds)
-    const fadeInSeconds = propertiesPreview?.fadeIn ?? item.fadeIn ?? 0
-    const fadeOutSeconds = propertiesPreview?.fadeOut ?? item.fadeOut ?? 0
-    const fadeInFrames = Math.min(fadeInSeconds * fps, item.durationInFrames)
-    const fadeOutFrames = Math.min(fadeOutSeconds * fps, item.durationInFrames)
+    return resolved
+  })
+  // Deduplicated in a derived of its own: one that re-runs and returns the
+  // value it had keeps its old write version, and Svelte then re-runs it on
+  // every later invalidation, so only this comparison repeats, not the resolve.
+  let previousTransform: ResolvedTransform | undefined
+  const transform = $derived.by((): ResolvedTransform => {
+    const next = resolvedTransform
+    if (previousTransform && shallow(previousTransform, next)) return previousTransform
+    previousTransform = next
+    return next
+  })
 
-    let computedFadeOpacity = 1
+  let previousCrop: CropSettings | undefined
+  const animatedCrop = $derived.by((): CropSettings | undefined => {
+    if (!sourceDimensions) {
+      previousCrop = item.crop
+      return item.crop
+    }
+    const crop = resolveAnimatedCrop(
+      item.crop,
+      itemKeyframes ?? undefined,
+      transformFrame,
+      sourceDimensions,
+    )
+    if (previousCrop && crop && shallow(previousCrop, crop)) return previousCrop
+    previousCrop = crop
+    return crop
+  })
+
+  const fadeInFrames = $derived(
+    Math.min((itemPreview?.properties?.fadeIn ?? item.fadeIn ?? 0) * fps, item.durationInFrames),
+  )
+  const fadeOutFrames = $derived(
+    Math.min((itemPreview?.properties?.fadeOut ?? item.fadeOut ?? 0) * fps, item.durationInFrames),
+  )
+  const hasFades = $derived(fadeInFrames > 0 || fadeOutFrames > 0)
+
+  // Fades read the live frame, but only the opacity leaves here: outside the
+  // fade windows it holds still and nothing downstream re-runs.
+  const fadeOpacity = $derived.by(() => {
     const hasFadeIn = fadeInFrames > 0
     const hasFadeOut = fadeOutFrames > 0
+    if (!hasFadeIn && !hasFadeOut) return 1
 
-    if (hasFadeIn || hasFadeOut) {
-      const fadeOutStart = item.durationInFrames - fadeOutFrames
-
-      if (hasFadeIn && hasFadeOut) {
-        if (fadeInFrames >= fadeOutStart) {
-          // Fades overlap - crossfade
-          const midPoint = item.durationInFrames / 2
-          const peakOpacity = Math.min(1, midPoint / Math.max(fadeInFrames, 1))
-          computedFadeOpacity = interpolate(
-            visualFrame,
-            [0, midPoint, item.durationInFrames],
-            [0, peakOpacity, 0],
-            { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
-          )
-        } else {
-          // Normal case - distinct fade in/out regions
-          computedFadeOpacity = interpolate(
-            visualFrame,
-            [0, fadeInFrames, fadeOutStart, item.durationInFrames],
-            [0, 1, 1, 0],
-            { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
-          )
-        }
-      } else if (hasFadeIn) {
-        computedFadeOpacity = interpolate(visualFrame, [0, fadeInFrames], [0, 1], {
-          extrapolateLeft: 'clamp',
-          extrapolateRight: 'clamp',
-        })
-      } else {
-        computedFadeOpacity = interpolate(
-          visualFrame,
-          [fadeOutStart, item.durationInFrames],
-          [1, 0],
-          { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+    const fadeOutStart = item.durationInFrames - fadeOutFrames
+    if (hasFadeIn && hasFadeOut) {
+      if (fadeInFrames >= fadeOutStart) {
+        // Fades overlap - crossfade
+        const midPoint = item.durationInFrames / 2
+        const peakOpacity = Math.min(1, midPoint / Math.max(fadeInFrames, 1))
+        return interpolate(
+          visualFrame.current,
+          [0, midPoint, item.durationInFrames],
+          [0, peakOpacity, 0],
+          {
+            extrapolateLeft: 'clamp',
+            extrapolateRight: 'clamp',
+          },
         )
       }
+      // Normal case - distinct fade in/out regions
+      return interpolate(
+        visualFrame.current,
+        [0, fadeInFrames, fadeOutStart, item.durationInFrames],
+        [0, 1, 1, 0],
+        { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+      )
     }
+    if (hasFadeIn) {
+      return interpolate(visualFrame.current, [0, fadeInFrames], [0, 1], {
+        extrapolateLeft: 'clamp',
+        extrapolateRight: 'clamp',
+      })
+    }
+    return interpolate(visualFrame.current, [fadeOutStart, item.durationInFrames], [1, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    })
+  })
 
-    // Combine transform opacity with fade opacity
-    const computedFinalOpacity = resolved.opacity * computedFadeOpacity
+  // Combine transform opacity with fade opacity
+  const finalOpacity = $derived(transform.opacity * fadeOpacity)
 
-    // Get CSS style with combined opacity
+  let previousTransformStyle: CSSProperties | undefined
+  const transformStyle = $derived.by((): CSSProperties => {
     const scaledResolved: ResolvedTransform = {
-      ...resolved,
-      x: resolved.x * scaleX,
-      y: resolved.y * scaleY,
-      width: resolved.width * scaleX,
-      height: resolved.height * scaleY,
-      anchorX: resolved.anchorX * scaleX,
-      anchorY: resolved.anchorY * scaleY,
-      cornerRadius: resolved.cornerRadius * uniformScale,
-      opacity: computedFinalOpacity,
+      ...transform,
+      x: transform.x * scaleX,
+      y: transform.y * scaleY,
+      width: transform.width * scaleX,
+      height: transform.height * scaleY,
+      anchorX: transform.anchorX * scaleX,
+      anchorY: transform.anchorY * scaleY,
+      cornerRadius: transform.cornerRadius * uniformScale,
+      opacity: finalOpacity,
     }
     const previewTransformFlags = itemPreview?.transform
     const style = toTransformStyle(scaledResolved, renderCanvas, {
       ...item.transform,
       flipHorizontal: previewTransformFlags?.flipHorizontal ?? item.transform?.flipHorizontal,
       flipVertical: previewTransformFlags?.flipVertical ?? item.transform?.flipVertical,
-    })
-
-    return {
-      transform: resolved,
-      transformStyle: style as CSSProperties,
-      fadeOpacity: computedFadeOpacity,
-      finalOpacity: computedFinalOpacity,
-      animatedCrop: resolvedAnimatedCrop,
+    }) as CSSProperties
+    // A layer of its own only for what changes while it plays or is dragged:
+    // one per item cost compositor memory for every still title and shape.
+    if (frameDependent || hasFades || activeGizmo) style.willChange = 'transform'
+    if (previousTransformStyle && shallow(previousTransformStyle, style)) {
+      return previousTransformStyle
     }
+    previousTransformStyle = style
+    return style
   })
 
   // === EFFECTS COMPUTATION ===
@@ -520,19 +652,19 @@ export function useItemVisualState(
 
   return {
     get transform() {
-      return transformState.transform
+      return transform
     },
     get transformStyle() {
-      return transformState.transformStyle
+      return transformStyle
     },
     get fadeOpacity() {
-      return transformState.fadeOpacity
+      return fadeOpacity
     },
     get finalOpacity() {
-      return transformState.finalOpacity
+      return finalOpacity
     },
     get animatedCrop() {
-      return transformState.animatedCrop
+      return animatedCrop
     },
     cssFilter: '',
     scanlinesEffect: null,

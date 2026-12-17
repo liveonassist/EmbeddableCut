@@ -139,7 +139,7 @@
   import { useBlobUrlVersion } from '@/infrastructure/browser/use-blob-url-version.svelte'
   import { VideoConfigProvider } from '@/runtime/composition-runtime/deps/player'
   import { useGizmoStore } from '@/runtime/composition-runtime/deps/stores'
-  import { hasKeyframeAnimation } from '@/runtime/composition-runtime/deps/keyframes'
+  import { hasFrameDependentProperties } from '@/runtime/composition-runtime/utils/frame-dependence'
   import { useVideoConfig } from '../hooks/use-player-compat.svelte'
   import { KeyframesProvider } from '../contexts/keyframes-context'
   import { inheritDuckingTrack } from '../contexts/audio-ducking-context.svelte'
@@ -279,13 +279,9 @@
 
   const itemKeyframes = useRuntimeItemKeyframes(() => itemId)
   const keyframesContext = useKeyframesContext()
-  const hasAnimatedKeyframes = $derived(
-    !!(itemKeyframes.current && hasKeyframeAnimation(itemKeyframes.current)),
-  )
   const hasAnimatedTransform = $derived(
-    hasAnimatedKeyframes ||
-      !!item.transformParent?.parentItemId ||
-      !!item.motionModifiers?.some((modifier) => modifier.enabled),
+    hasFrameDependentProperties(item, itemKeyframes.current) ||
+      !!item.transformParent?.parentItemId,
   )
 
   const sequenceContext = useSequenceContext()

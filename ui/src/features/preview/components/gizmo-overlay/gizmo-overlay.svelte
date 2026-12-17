@@ -92,6 +92,7 @@
   import { MARQUEE_CANDIDATE_ATTRIBUTE, updateMarqueeCandidateElements } from '@/features/preview/utils/marquee-candidate-preview'
   import { getPositionLinkOwner } from '@/features/preview/utils/position-link-ownership'
   import LiveSnapGuides from './live-snap-guides.svelte'
+  import { crossesClipBoundary } from './clip-boundaries'
   import { Portal } from 'bits-ui'
   import { portalTarget } from '$lib/context'
   let { itemsSnapshot, containerRect, playerSize, projectSize, zoom, hitArea, overlayPadding = 100 }: GizmoOverlayProps = $props()
@@ -256,20 +257,9 @@
       } else {
         // During playback, only update when crossing a clip boundary
         // Read items on-demand for fresh clip edges (avoids re-subscribing on items change)
-        const currentItems = useItemsStore.getState().items
-        const minFrame = Math.min(prevFrame, currentFrame)
-        const maxFrame = Math.max(prevFrame, currentFrame)
-
-        for (const item of currentItems) {
-          const start = item.from
-          const end = item.from + item.durationInFrames
-          // Check if we crossed this item's start or end
-          if ((start > minFrame && start <= maxFrame) || (end > minFrame && end <= maxFrame)) {
-            // Crossed a clip boundary - update frozen frame
-            frozenFrameRef.current = currentFrame
-            setForceUpdate((n) => n + 1)
-            break
-          }
+        if (crossesClipBoundary(useItemsStore.getState().items, prevFrame, currentFrame)) {
+          frozenFrameRef.current = currentFrame
+          setForceUpdate((n) => n + 1)
         }
       }
 

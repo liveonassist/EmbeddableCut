@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-import { getContext, setContext } from 'svelte'
+import { getContext, setContext, untrack } from 'svelte'
 import type { Clock } from '@/runtime/player/clock/Clock'
+import {
+  FrameRangeSchedule,
+  type FrameRangeEntry,
+} from '@/runtime/player/clock/frame-range-schedule'
 
 /**
  * A Clock's transport state as runes, shared by every reader under one
@@ -13,6 +17,7 @@ export class ClockState {
   frame = $state(0)
   isPlaying = $state(false)
   playbackRate = $state(1)
+  readonly ranges = new FrameRangeSchedule()
   private readonly unsubscribe: () => void
 
   constructor(clock: Clock) {
@@ -21,8 +26,14 @@ export class ClockState {
     this.isPlaying = clock.isPlaying
     this.playbackRate = clock.playbackRate
 
+    // A plain copy: reading `frame` here would subscribe whatever effect
+    // happened to move the clock.
+    let lastFrame = clock.currentFrame
     const syncFrame = () => {
-      this.frame = clock.currentFrame
+      const next = clock.currentFrame
+      this.frame = next
+      this.ranges.advance(lastFrame, next)
+      lastFrame = next
     }
     const syncPlaying = () => {
       this.isPlaying = clock.isPlaying
@@ -91,6 +102,59 @@ export function useClockFrameSelector<T>(selector: (frame: number) => T): {
 } {
   const state = useClockState('useClockFrameSelector')
   const selected = $derived(selector(state.frame))
+  return {
+    get current() {
+      return selected
+    },
+  }
+}
+
+export interface ClockFrameRange {
+  /** First frame the reader is mounted for. */
+  premountStart: number
+  /** First frame the reader is active for. */
+  from: number
+  /** Frame after the last active one. */
+  end: number
+}
+
+/**
+ * The clock frame while it is inside `[from, end)`, `from - 1` while it is in
+ * `[premountStart, from)`, and null outside. Unlike `useClockFrameSelector`,
+ * a reader outside its active range doesn't re-run on frame changes at all:
+ * the clock tells it when the playhead crosses one of its bounds, so a
+ * timeline of thousands of sequences costs only the active ones per frame.
+ */
+export function useClockFrameRange(range: () => ClockFrameRange): {
+  readonly current: number | null
+} {
+  const state = useClockState('useClockFrameRange')
+  let crossings = $state(0)
+  let crossingCount = 0
+  const entry: FrameRangeEntry & { boundaries: number[] } = {
+    boundaries: [Number.NaN, Number.NaN, Number.NaN],
+    notify: () => {
+      crossings = ++crossingCount
+    },
+  }
+  state.ranges.add(entry)
+  $effect(() => () => state.ranges.delete(entry))
+
+  const selected = $derived.by((): number | null => {
+    void crossings
+    const { premountStart, from, end } = range()
+    const boundaries = entry.boundaries
+    if (boundaries[0] !== premountStart || boundaries[1] !== from || boundaries[2] !== end) {
+      boundaries[0] = premountStart
+      boundaries[1] = from
+      boundaries[2] = end
+      state.ranges.invalidate()
+    }
+    const frame = untrack(() => state.frame)
+    if (frame < premountStart || frame >= end) return null
+    if (frame < from) return from - 1
+    return state.frame
+  })
   return {
     get current() {
       return selected

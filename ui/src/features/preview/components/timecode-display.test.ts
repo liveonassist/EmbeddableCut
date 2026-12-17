@@ -39,6 +39,24 @@ describe('TimecodeDisplay', () => {
     resetPlaybackStore()
   })
 
+  it('rewrites the time only when the shown frame changes', () => {
+    render(TimecodeDisplay, { props: { fps: 30, totalFrames: 1000 } })
+    const currentTime = screen.getByRole('button').querySelector('span')!
+    const observer = new MutationObserver(() => undefined)
+    observer.observe(currentTime, { childList: true, characterData: true, subtree: true })
+
+    usePlaybackStore.setState({ volume: 0.5 })
+    usePlaybackStore.setState({ frameUpdateEpoch: 1 })
+    flushSync()
+    expect(observer.takeRecords()).toHaveLength(0)
+
+    usePlaybackStore.setState({ currentFrame: 13 })
+    flushSync()
+    expect(observer.takeRecords().length).toBeGreaterThan(0)
+    expect(currentTime).toHaveTextContent('00:00:13')
+    observer.disconnect()
+  })
+
   it('keeps the same reserved width when toggling between SMPTE and frames', async () => {
     render(TimecodeDisplay, { props: { fps: 30, totalFrames: 1000 } })
 

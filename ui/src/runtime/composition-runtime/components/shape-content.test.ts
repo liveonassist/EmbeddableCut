@@ -5,7 +5,7 @@ import { cleanup, render } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import type { ShapeItem } from '@/types/timeline'
 import ShapeContent from './shape-content.harness.svelte'
-import { useGizmoStore } from '@/runtime/composition-runtime/deps/stores'
+import { useGizmoStore, usePlaybackStore } from '@/runtime/composition-runtime/deps/stores'
 
 const shape: ShapeItem = {
   id: 'shape-1',
@@ -29,6 +29,42 @@ describe('ShapeContent', () => {
   afterEach(() => {
     cleanup()
     useGizmoStore.getState().clearPreview()
+    usePlaybackStore.setState({ compositionVisualFrozen: false })
+  })
+
+  it('holds its keyframed frame while the composition visuals are frozen', async () => {
+    const item = { ...shape, strokeColor: '#ffffff', strokeWidth: 4 }
+    const { container, rerender } = render(ShapeContent, {
+      item,
+      sequence: { from: 0, parentFrom: 0, localFrame: 0, durationInFrames: 120 },
+      frame: 50,
+      keyframes: [
+        {
+          itemId: item.id,
+          properties: [
+            {
+              property: 'trimPathEnd',
+              keyframes: [
+                { id: 'trim-from', frame: 0, value: 0, easing: 'linear' },
+                { id: 'trim-to', frame: 100, value: 100, easing: 'linear' },
+              ],
+            },
+          ],
+        },
+      ],
+      items: [item],
+      canvas: { width: 1920, height: 1080, fps: 30 },
+    })
+    const dashes = () => container.querySelector('path')?.getAttribute('stroke-dasharray')
+    expect(dashes()).toBe('50 50')
+
+    act(() => usePlaybackStore.setState({ compositionVisualFrozen: true }))
+    await rerender({ frame: 80 })
+    flushSync()
+    expect(dashes()).toBe('50 50')
+
+    act(() => usePlaybackStore.setState({ compositionVisualFrozen: false }))
+    expect(dashes()).toBe('80 20')
   })
 
   it('draws with the evaluated visual dimensions instead of the static item transform', () => {

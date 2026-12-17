@@ -4,11 +4,13 @@ import { flushSync } from 'svelte'
 import { cleanup, render, screen } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import type { ItemKeyframes } from '@/types/keyframe'
-import type { ControllerItem, ShapeItem, TimelineItem } from '@/types/timeline'
+import type { MediaMetadata } from '@/types/storage'
+import type { ControllerItem, ShapeItem, TimelineItem, VideoItem } from '@/types/timeline'
 import type { ResolvedTransform } from '@/types/transform'
 import { createTransformParentBinding } from '@/shared/utils/transform-parenting'
-import { useGizmoStore } from '@/runtime/composition-runtime/deps/stores'
+import { useGizmoStore, useMediaLibraryStore } from '@/runtime/composition-runtime/deps/stores'
 import type { LiveItemTransformSource } from '../../contexts/live-item-transform-context.svelte'
+import type { CSSProperties } from '../../../style-object'
 import VisualStateHarness from './use-item-visual-state.harness.svelte'
 
 function resolvedTransform(overrides: Partial<ResolvedTransform> = {}): ResolvedTransform {
@@ -67,6 +69,48 @@ describe('useItemVisualState parenting', () => {
     useGizmoStore.getState().cancelInteraction()
     useGizmoStore.getState().clearPreview()
     useGizmoStore.getState().setSnappingEnabled(true)
+    useMediaLibraryStore.setState({ mediaItems: [], mediaById: {} })
+  })
+
+  it('re-fits a still child to a video parent whose dimensions arrive late', () => {
+    // Until its media is probed, the video is sized as if it filled the canvas.
+    const video: VideoItem = {
+      id: 'video-1',
+      type: 'video',
+      trackId: 'video-track',
+      from: 0,
+      durationInFrames: 120,
+      label: 'Video',
+      src: 'blob:video',
+      mediaId: 'media-1',
+    }
+    const parentWorld = resolvedTransform({ width: 1920, height: 1080, anchorX: 960, anchorY: 540 })
+    const overlay: ShapeItem = {
+      ...child,
+      transformParent: createTransformParentBinding({
+        childLocal: resolvedTransform(),
+        childWorld: resolvedTransform(),
+        parentItemId: video.id,
+        parentWorld,
+      }),
+    }
+    const styles: CSSProperties[] = []
+    render(VisualStateHarness, {
+      id: 'parenting-late-media',
+      item: overlay,
+      items: [video, overlay],
+      keyframes: [],
+      plan: 'planned',
+      onStyle: (style: CSSProperties) => styles.push(style),
+    })
+    expect(styles.at(-1)?.width).toBe(100)
+
+    const media = { id: 'media-1', width: 960, height: 1080 } as MediaMetadata
+    act(() =>
+      useMediaLibraryStore.setState({ mediaItems: [media], mediaById: { [media.id]: media } }),
+    )
+
+    expect(styles.at(-1)?.width).toBe(50)
   })
 
   it('moves a child during its parent Null pointer drag before mouseup', () => {

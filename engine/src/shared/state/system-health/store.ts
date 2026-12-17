@@ -12,6 +12,9 @@ import type { EnvironmentSelfTestResult, SystemHealthSnapshot } from './types'
 const STALL_WINDOW_MS = 60_000
 const EVICTION_WINDOW_MS = 60_000
 const LONG_TASK_WINDOW_MS = 60_000
+// Playback reports every frame; the snapshot reads the GPU, memory and network
+// and re-renders the health pill, which needs nothing near that often.
+const PLAYBACK_SNAPSHOT_INTERVAL_MS = 250
 
 interface SystemHealthInternalState {
   snapshot: SystemHealthSnapshot
@@ -295,6 +298,16 @@ export const useSystemHealthStore = create<SystemHealthInternalState & SystemHea
         userQuality: sample.userQuality,
         adaptiveDowngrades: sample.adaptiveDowngrades,
         stallTimestamps,
+      }
+      const snapshot = get().snapshot
+      const due =
+        sample.stalled ||
+        sample.effectiveQuality !== prev.effectiveQuality ||
+        sample.userQuality !== prev.userQuality ||
+        Math.abs(nowMs - snapshot.updatedAt) >= PLAYBACK_SNAPSHOT_INTERVAL_MS
+      if (!due) {
+        set({ playback: nextPlayback })
+        return
       }
       set((state) => ({
         playback: nextPlayback,

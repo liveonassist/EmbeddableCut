@@ -29,11 +29,15 @@
   import { resolveSpanStyles, resolveTextStyle } from '@/shared/typography/text-style'
   import { loadFont } from '@/runtime/composition-runtime/utils/fonts'
   import { useSequenceContext } from '@/runtime/composition-runtime/deps/player'
-  import { resolveAnimatedTextItem } from '@/runtime/composition-runtime/deps/keyframes'
+  import {
+    hasKeyframeAnimation,
+    resolveAnimatedTextItem,
+  } from '@/runtime/composition-runtime/deps/keyframes'
   import { useCompositionSpace } from '../contexts/composition-space-context'
   import { useItemKeyframesFromContext } from '../contexts/keyframes-context'
   import { useVideoConfig } from '../hooks/use-player-compat.svelte'
   import { useStoreSelector } from '../../use-sync-external-store.svelte'
+  import { useVisualFreezeFrame } from './hooks/use-visual-freeze-frame.svelte'
   import { styleToString } from '../../style-object'
 
   let { item }: { item: TextItem & { _sequenceFrameOffset?: number } } = $props()
@@ -45,9 +49,12 @@
   const contextKeyframes = useItemKeyframesFromContext(() => itemId)
   const storeKeyframes = useStoreSelector(useKeyframesStore, (s) => s.keyframesByItemId[itemId])
   const itemKeyframes = $derived(contextKeyframes.current ?? storeKeyframes.current)
-  const relativeFrame = $derived(
-    (sequenceContext?.localFrame ?? 0) - (item._sequenceFrameOffset ?? 0),
+  // Behind the GPU overlay this holds still like the item's transform, and
+  // text with no keyframes reads no frame at all.
+  const visualFrame = useVisualFreezeFrame(
+    () => (sequenceContext?.localFrame ?? 0) - (item._sequenceFrameOffset ?? 0),
   )
+  const textFrame = $derived(hasKeyframeAnimation(itemKeyframes) ? visualFrame.current : 0)
   const scaleX = $derived(compositionSpace.current?.scaleX ?? 1)
   const scaleY = $derived(compositionSpace.current?.scaleY ?? 1)
   const scale = $derived(compositionSpace.current?.scale ?? 1)
@@ -57,7 +64,7 @@
     fps: videoConfig.fps,
   })
   const resolvedItem = $derived(
-    resolveAnimatedTextItem(item, itemKeyframes, relativeFrame, logicalCanvas),
+    resolveAnimatedTextItem(item, itemKeyframes, textFrame, logicalCanvas),
   )
 
   // Read preview values from unified preview system

@@ -320,9 +320,18 @@
     startTransform: typeof visualState.transform
   } | null = null
   let acknowledgedHandoff: number | null = null
+  let presentedTranslateNode: HTMLDivElement | null = null
+
+  // Runs on every gizmo store change for every mounted item, so it touches
+  // the style only when there is a translate to set or to clear.
+  function clearPresentedTranslate() {
+    presentedTranslateNode?.style.removeProperty('translate')
+    presentedTranslateNode = null
+  }
 
   function syncGizmoPresentation(gizmoState: ReturnType<typeof useGizmoStore.getState>) {
     const transformNode = transformNodeElement
+    if (presentedTranslateNode !== transformNode) clearPresentedTranslate()
     if (!transformNode) return
 
     const activeGizmo = gizmoState.activeGizmo
@@ -354,7 +363,7 @@
         acknowledgedHandoff === presentation.interactionId)
     ) {
       presentationInteraction = null
-      transformNode.style.removeProperty('translate')
+      clearPresentedTranslate()
       return
     }
     const interactionId = presentation.interactionId
@@ -380,7 +389,7 @@
     })
     if (!translation) {
       presentationInteraction = null
-      transformNode.style.removeProperty('translate')
+      clearPresentedTranslate()
       return
     }
 
@@ -391,7 +400,7 @@
     ) {
       acknowledgedHandoff = interactionId
       presentationInteraction = null
-      transformNode.style.removeProperty('translate')
+      clearPresentedTranslate()
       requestAnimationFrame(() =>
         useGizmoStore.getState().completePresentationHandoff(interactionId),
       )
@@ -399,6 +408,7 @@
     }
 
     transformNode.style.setProperty('translate', `${translation.x}px ${translation.y}px`)
+    presentedTranslateNode = transformNode
   }
 
   const isPlaying = select(usePlaybackStore, (playback) => playback.isPlaying)

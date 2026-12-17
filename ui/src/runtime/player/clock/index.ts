@@ -4,7 +4,7 @@
 export {
   useClock,
   useClockFrame,
-  useClockFrameSelector,
+  useClockFrameRange,
   useClockIsPlaying,
   useClockPlaybackRate,
 } from './ClockContext'

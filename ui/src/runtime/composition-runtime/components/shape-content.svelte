@@ -8,12 +8,16 @@
   import { useItemGizmoPreview, useKeyframesStore } from '@/runtime/composition-runtime/deps/stores'
   import type { ShapeItem } from '@/types/timeline'
   import { useSequenceContext } from '@/runtime/composition-runtime/deps/player'
-  import { resolveAnimatedShapeItem } from '@/runtime/composition-runtime/deps/keyframes'
+  import {
+    hasKeyframeAnimation,
+    resolveAnimatedShapeItem,
+  } from '@/runtime/composition-runtime/deps/keyframes'
   import { useCompositionSpace } from '../contexts/composition-space-context'
   import { useItemVisualTransform } from '../contexts/item-visual-transform-context'
   import { useItemKeyframesFromContext } from '../contexts/keyframes-context'
   import { useKeyframesContext } from '../contexts/keyframes-context-core'
   import { useStoreSelector } from '../../use-sync-external-store.svelte'
+  import { useVisualFreezeFrame } from './hooks/use-visual-freeze-frame.svelte'
   import ShapeGeometry from './shape-content-geometry.svelte'
   import { resolveShapePaint, resolveShapeRenderProps } from './shape-content-props'
   import {
@@ -33,12 +37,16 @@
   const itemId = $derived(item.id)
   const contextKeyframes = useItemKeyframesFromContext(() => itemId)
   const storeKeyframes = useStoreSelector(useKeyframesStore, (s) => s.keyframesByItemId[itemId])
-  const relativeFrame = $derived(resolveShapeRelativeFrame(item, sequenceContext))
+  const itemKeyframes = $derived(contextKeyframes.current ?? storeKeyframes.current)
+  // Behind the GPU overlay this holds still like the item's transform, and a
+  // shape with no keyframes reads no frame at all.
+  const visualFrame = useVisualFreezeFrame(() => resolveShapeRelativeFrame(item, sequenceContext))
+  const relativeFrame = $derived(hasKeyframeAnimation(itemKeyframes) ? visualFrame.current : 0)
   const resolvedItem = $derived.by(() => {
     const canvas = keyframesContext?.canvas
     return resolveAnimatedShapeItem(
       item,
-      contextKeyframes.current ?? storeKeyframes.current,
+      itemKeyframes,
       relativeFrame,
       canvas && keyframesContext
         ? {

@@ -333,9 +333,7 @@
     group.minFrom to item.from, so sequenceFrom = item.from - offset = group.minFrom.
   -->
   <AbsoluteFill
-    style="z-index: {item.zIndex}; visibility: {item.trackVisible
-      ? 'visible'
-      : 'hidden'}; transform: translateZ(0); backface-visibility: hidden;"
+    style="z-index: {item.zIndex}; visibility: {item.trackVisible ? 'visible' : 'hidden'};"
   >
     <ItemEffectWrapper
       itemTrackOrder={item.trackOrder}

@@ -14,8 +14,13 @@ import type {
 import { useMediaLibraryStore } from '@/runtime/composition-runtime/deps/media-library-store'
 import type * as CSS from 'csstype'
 
-function buildCssTransform(rotation: number, transform?: TransformProperties): string | undefined {
-  const transforms: string[] = []
+function buildCssTransform(
+  left: number,
+  top: number,
+  rotation: number,
+  transform?: TransformProperties,
+): string {
+  const transforms = [`translate(${left}px, ${top}px)`]
 
   if (rotation !== 0) {
     transforms.push(`rotate(${rotation}deg)`)
@@ -27,7 +32,7 @@ function buildCssTransform(rotation: number, transform?: TransformProperties): s
     transforms.push(`scale(${scaleX}, ${scaleY})`)
   }
 
-  return transforms.length > 0 ? transforms.join(' ') : undefined
+  return transforms.join(' ')
 }
 
 /**
@@ -121,6 +126,11 @@ export function getSourceDimensions(item: TimelineItem): SourceDimensions | unde
 /**
  * Convert resolved transform to CSS properties for Composition rendering.
  * Positions relative to canvas center, rotates around item center.
+ *
+ * Position goes through `transform` rather than `left`/`top`, so an item
+ * moving over frames isn't laid out again. The translate comes first, so
+ * rotation and flips still turn around the anchor (`transform-origin` is in
+ * the element's own box).
  */
 export function toTransformStyle(
   resolved: ResolvedTransform,
@@ -141,15 +151,14 @@ export function toTransformStyle(
 
   return {
     position: 'absolute',
-    left,
-    top,
+    left: 0,
+    top: 0,
     width: resolved.width,
     height: resolved.height,
     // Rotate/flip around center (matches canvas/export item transforms)
-    transform: buildCssTransform(rotation, transform),
+    transform: buildCssTransform(left, top, rotation, transform),
     transformOrigin: `${resolved.anchorX}px ${resolved.anchorY}px`,
     opacity: resolved.opacity,
     borderRadius: resolved.cornerRadius > 0 ? resolved.cornerRadius : undefined,
-    willChange: 'transform', // Hint for GPU acceleration
   }
 }

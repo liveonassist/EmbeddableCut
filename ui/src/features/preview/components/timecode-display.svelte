@@ -56,12 +56,33 @@
 
   // Subscribe to the resolved visible preview frame and update DOM directly
   // (no React re-renders during playback/scrub).
+  // Both stores notify several times per frame while playing; write the text
+  // only when the frame or its format changed.
+  let shown: {
+    element: HTMLSpanElement
+    frame: number
+    showFrames: boolean
+    fps: number
+    totalFrames: number
+  } | null = null
   $effect(() => {
     const updateDisplay = (frame: number) => {
-      if (!currentTimeRef.current) return
-      currentTimeRef.current.textContent = showFramesRef.current
-        ? formatFrameNumber(frame)
-        : formatTimecodeCompact(frame, fpsRef.current)
+      const element = currentTimeRef.current
+      if (!element) return
+      const showFrames = showFramesRef.current
+      const fps = fpsRef.current
+      const totalFrames = totalFramesRef.current
+      if (
+        shown?.element === element &&
+        shown.frame === frame &&
+        shown.showFrames === showFrames &&
+        shown.fps === fps &&
+        shown.totalFrames === totalFrames
+      ) {
+        return
+      }
+      shown = { element, frame, showFrames, fps, totalFrames }
+      element.textContent = showFrames ? formatFrameNumber(frame) : formatTimecodeCompact(frame, fps)
     }
 
     // Initial update
@@ -87,6 +108,13 @@
     currentTimeRef.current.textContent = showFrames
       ? formatFrameNumber(frame)
       : formatTimecodeCompact(frame, fps)
+    shown = {
+      element: currentTimeRef.current,
+      frame,
+      showFrames,
+      fps,
+      totalFrames: totalFramesRef.current,
+    }
   })
 </script>
 

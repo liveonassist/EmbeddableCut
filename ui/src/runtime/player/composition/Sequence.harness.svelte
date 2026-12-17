@@ -7,14 +7,19 @@
   import SequenceProbe from './Sequence.probe.svelte'
 
   let {
+    from = 100,
     onClock,
     onFrame,
-  }: { onClock: (clock: Clock) => void; onFrame: (localFrame: number) => void } = $props()
+  }: {
+    from?: number
+    onClock: (clock: Clock) => void
+    onFrame: (localFrame: number) => void
+  } = $props()
 </script>
 
 <ClockBridgeProvider fps={30} durationInFrames={200}>
   <ClockProbe {onClock} />
-  <Sequence from={100} durationInFrames={20} premountFor={25}>
+  <Sequence {from} durationInFrames={20} premountFor={25}>
     <SequenceProbe {onFrame} />
   </Sequence>
 </ClockBridgeProvider>

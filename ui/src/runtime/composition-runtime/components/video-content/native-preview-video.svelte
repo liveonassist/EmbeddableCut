@@ -91,6 +91,9 @@
   const pool = useVideoSourcePool()
   let containerElement = $state<HTMLDivElement | null>(null)
   const elementRef: { current: HTMLVideoElement | null } = { current: null }
+  // The acquired element as state, for the frame callback: a new proxy or a
+  // renewed URL replaces the element on the same lane.
+  let acquiredElement = $state<HTMLVideoElement | null>(null)
   const preWarmTimerRef: { current: number | null } = { current: null }
   const preWarmInFlightRef = { current: false }
   const itemIdRef = { current: untrack(() => itemId) }
@@ -201,6 +204,37 @@
   const isPlayingState = useIsPlaying()
   const isPlaying = $derived(isPlayingState.current)
 
+  // When premounted, frame will be negative. In shared Sequences, local frame
+  // is offset by _sequenceFrameOffset.
+  const isPremountedFrame = $derived(frame - sequenceFrameOffset < 0)
+
+  // While requestVideoFrameCallback corrects drift in forward playback, the
+  // sync effects below have nothing to do per frame once the element plays in
+  // step. They mark that state settled, and are then woken only when the clip
+  // leaves premount, the clock seeks, the element pauses on its own or one of
+  // their other inputs changes. Until then, and in every other mode, every
+  // frame wakes them, which is what retries the initial seek and play() while
+  // the element loads.
+  let playbackSettled = $state(false)
+  let wasSettled = false
+  let clockSeeks = $state(0)
+  let clockSeekCount = 0
+  const syncTick = $derived(
+    playbackSettled ? `seek ${clockSeeks}, premounted ${isPremountedFrame}` : frame,
+  )
+  const settle = (next: boolean) => {
+    if (wasSettled === next) return
+    wasSettled = next
+    playbackSettled = next
+  }
+  $effect(() => {
+    const onSeek = () => {
+      clockSeeks = ++clockSeekCount
+    }
+    clock.addEventListener('seek', onSeek)
+    return () => clock.removeEventListener('seek', onSeek)
+  })
+
   // Calculate target time in the source video
   // safeTrimBefore is in SOURCE frames (where playback starts in the source)
   // frame is in TIMELINE frames (current position within the Sequence)
@@ -217,7 +251,7 @@
       reverseSourceEnd,
     ),
   )
-  const frameRef = { current: untrack(() => frame) }
+  const readFrame = () => untrack(() => frame)
 
   // React assigned these refs during render, ahead of every effect.
   $effect.pre(() => {
@@ -236,7 +270,6 @@
     reverseSourceEndRef.current = reverseSourceEnd
     fpsRef.current = fps
     sequenceFrameOffsetRef.current = sequenceFrameOffset
-    frameRef.current = frame
   })
 
   const shortId = $derived(poolClipId?.slice(0, 8) ?? 'no-id')
@@ -250,6 +283,7 @@
     void itemId
     needsInitialSyncRef.current = true
     lastSyncTimeRef.current = 0
+    settle(false)
   })
 
   const syncRegisteredVideoElement = (nextItemId: string, nextElement: HTMLVideoElement | null) => {
@@ -305,6 +339,7 @@
     // initial sync already happened.
     needsInitialSyncRef.current = true
     lastSyncTimeRef.current = 0
+    settle(false)
 
     videoLog.debug(`[${shortId}] acquiring element for:`, src)
 
@@ -347,7 +382,7 @@
     // to avoid a decode restart stutter.
     const initialSafeTrimBefore = safeTrimBeforeRef.current
     const initialSourceFps = sourceFpsRef.current
-    const initialFrame = frameRef.current
+    const initialFrame = readFrame()
     const initialPlaybackRate = playbackRateRef.current
     const initialMediaPlaybackRate = mediaPlaybackRateRef.current
     const initialIsReversed = isReversedRef.current
@@ -372,6 +407,7 @@
       !initialRequiresVisualSeek && currentlyPlaying && isNearTarget && element.readyState >= 2
 
     elementRef.current = element
+    acquiredElement = element
     syncRegisteredVideoElement(itemIdRef.current, element)
     applyVideoElementAudioState(element, audioVolumeRef.current, audioEqStagesRef.current, audioOutputRef.current)
 
@@ -408,7 +444,7 @@
       const liveTargetTime = getVideoTargetTimeSeconds(
         safeTrimBeforeRef.current,
         sourceFpsRef.current,
-        frameRef.current,
+        readFrame(),
         playbackRateRef.current,
         fpsRef.current,
         sequenceFrameOffsetRef.current,
@@ -477,11 +513,15 @@
         element.currentTime = element.duration - 0.05
       }
     }
+    // Whoever paused it (a stall, the transition session, the pool), frame
+    // ticks go back to retrying play().
+    const handlePause = () => settle(false)
 
     element.addEventListener('canplay', handleCanPlay)
     element.addEventListener('seeked', handleSeeked)
     element.addEventListener('error', handleError)
     element.addEventListener('ended', handleEnded)
+    element.addEventListener('pause', handlePause)
 
     // Mount element into container
     if (container && element.parentElement !== container) {
@@ -565,6 +605,7 @@
       element.removeEventListener('seeked', handleSeeked)
       element.removeEventListener('error', handleError)
       element.removeEventListener('ended', handleEnded)
+      element.removeEventListener('pause', handlePause)
 
       // Pause and remove from DOM
       element.pause()
@@ -589,6 +630,7 @@
       clearRegisteredVideoElement()
       pool.releaseClip(releaseClipId, { delayMs: POOL_RELEASE_STICKY_MS })
       elementRef.current = null
+      acquiredElement = null
 
       videoLog.debug(`[${releaseShortId}] released`)
     }
@@ -618,7 +660,7 @@
   // content during segment/transition boundary handoffs.
   $effect.pre(() => {
     void [
-      frame,
+      syncTick,
       isPlaying,
       isReversed,
       mediaPlaybackRate,
@@ -627,9 +669,10 @@
       safeTrimBefore,
       sharedTransitionSync,
       sourceFps,
-      targetTime,
       sequenceFrameOffset,
     ]
+    const currentFrame = untrack(() => frame)
+    const currentTargetTime = untrack(() => targetTime)
     const video = elementRef.current
     if (!video) return
 
@@ -644,11 +687,11 @@
     }
 
     const syncContext = getVideoSyncTargetContext({
-      frame,
+      frame: currentFrame,
       sequenceFrameOffset,
       safeTrimBefore,
       sourceFps,
-      targetTime,
+      targetTime: currentTargetTime,
       readyState: video.readyState,
       videoDuration: video.duration || Infinity,
       currentTime: video.currentTime,
@@ -702,7 +745,7 @@
   // Runtime playback control + drift correction
   $effect(() => {
     void [
-      frame,
+      syncTick,
       fps,
       isPlaying,
       isReversed,
@@ -713,11 +756,12 @@
       safeTrimBefore,
       sharedTransitionSync,
       sourceFps,
-      targetTime,
       sequenceFrameOffset,
       shortId,
       sequenceFrom,
     ]
+    const currentFrame = untrack(() => frame)
+    const currentTargetTime = untrack(() => targetTime)
     const video = elementRef.current
     if (!video) return
 
@@ -742,26 +786,29 @@
     // frame, producing black flashes.
     sequenceFromRef.current = sequenceFrom
 
-    // Detect if frame actually changed (for scrub detection)
-    const frameChanged = frame !== lastFrameRef.current
-    lastFrameRef.current = frame
+    // Detect if frame actually changed (for scrub detection). A settled run
+    // skipped the frames played since its last one; waking for a pause or a
+    // prop change, the playhead hasn't been scrubbed.
+    if (wasSettled) lastFrameRef.current = currentFrame
+    const frameChanged = currentFrame !== lastFrameRef.current
+    lastFrameRef.current = currentFrame
     const syncContext = getVideoSyncTargetContext({
-      frame,
+      frame: currentFrame,
       sequenceFrameOffset,
       safeTrimBefore,
       sourceFps,
-      targetTime,
+      targetTime: currentTargetTime,
       readyState: video.readyState,
       videoDuration: video.duration || Infinity,
       currentTime: video.currentTime,
     })
 
-    if (targetTime > syncContext.videoDuration - 1) {
+    if (currentTargetTime > syncContext.videoDuration - 1) {
       videoLog.debug(`[${shortId}] NEAR END:`, {
-        targetTime: targetTime.toFixed(2),
+        targetTime: currentTargetTime.toFixed(2),
         videoDuration: syncContext.videoDuration.toFixed(2),
         clampedTargetTime: syncContext.clampedTargetTime.toFixed(2),
-        frame,
+        frame: currentFrame,
         playbackRate,
         safeTrimBefore,
         fps,
@@ -792,6 +839,7 @@
           // Seek failed - video may not be ready yet
         }
       }
+      settle(false)
       return
     }
     reverseSeekInFlightRef.current = false
@@ -819,6 +867,7 @@
       if (premountPlan.seekTo !== null) {
         video.currentTime = premountPlan.seekTo
       }
+      settle(false)
       return
     }
 
@@ -882,7 +931,15 @@
           // Autoplay might be blocked - this is fine
         })
       }
+      settle(
+        supportsRVFC &&
+          !sharedTransitionSync &&
+          syncContext.canSeek &&
+          !needsInitialSyncRef.current &&
+          !video.paused,
+      )
     } else {
+      settle(false)
       // Pause video when not playing
       if (!video.paused) {
         video.pause()
@@ -953,7 +1010,7 @@
     const reversed = isReversed
     const reverseShuttle = isReverseShuttle
     const sharedSync = sharedTransitionSync
-    const video = elementRef.current
+    const video = acquiredElement
     if (
       !video ||
       !playing ||
@@ -975,8 +1032,7 @@
     let previousTargetTime: number | null = null
     let previousCallbackTimeMs = Date.now()
     const onVideoFrame = () => {
-      const v = elementRef.current
-      if (!v) return
+      const v = video
 
       // Read current clock frame imperatively (no reactive work needed)
       const globalFrame = clock.currentFrame
@@ -1059,9 +1115,8 @@
     applyVideoElementAudioState(video, volume, stages, output)
   })
 
-  // When premounted, frame will be negative. Hide the video until it's visible.
-  // In shared Sequences, local frame is offset by _sequenceFrameOffset.
-  const isVisible = $derived(frame - sequenceFrameOffset >= 0)
+  // Hide the video until it's visible.
+  const isVisible = $derived(!isPremountedFrame)
 </script>
 
 <!-- Guard: itemId is required for rendering -->
