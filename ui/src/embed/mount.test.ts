@@ -44,6 +44,24 @@ describe('mountEditor', () => {
     expect(document.documentElement.style.getPropertyValue('--primary')).toBe('')
   })
 
+  it('takes keyboard focus from the host only when asked, and scopes shortcuts to the editor', async () => {
+    const field = document.body.appendChild(document.createElement('input'))
+    const target = document.body.appendChild(document.createElement('div'))
+    field.focus()
+    mounted = await mountEditor(target)
+    await mounted.editor.createProject({ name: 'Shortcuts' })
+    await tick()
+    const nextFrame = { code: 'ArrowRight', key: 'ArrowRight', composed: true }
+    expect(document.activeElement).toBe(field)
+    mounted.focus()
+    const shadow = target.firstElementChild!.shadowRoot!
+    await fireEvent.keyDown(shadow.activeElement!, nextFrame)
+    expect(mounted.editor.frame).toBe(1)
+    field.focus()
+    await fireEvent.keyDown(field, nextFrame)
+    expect(mounted.editor.frame).toBe(1)
+  })
+
   it('opens the document it is given, and frees the page for the next editor on unmount', async () => {
     const target = document.createElement('div')
     document.body.append(target)

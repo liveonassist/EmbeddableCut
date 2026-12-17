@@ -96,8 +96,9 @@ Output:
 Behaviour:
   --gpu auto|hardware     hardware: fail unless frames compose on a hardware GPU
   --encoder <e>           auto (default): the best ffmpeg encoder here for the codec, NVENC or
-                          VA-API before x264/x265/SVT-AV1/libvpx; webcodecs: the browser's;
-                          or one by name (h264_nvenc, hevc_vaapi, libx264, ...)
+                          VA-API before x264/x265/SVT-AV1/libvpx; auto-fast: same but for H.264
+                          prefer WebCodecs over x264 and use x264 faster as the last resort;
+                          webcodecs: the browser's; or one by name (h264_nvenc, libx264, ...)
   --strict                Fail on any project validation warning
   --allow-missing-media   Render missing media as gaps, with a warning
   --timeout <s>           Give up after this long (default 1800)
@@ -336,7 +337,7 @@ async function renderOnce({
       extraMedia = [...read.extraMedia, ...embedded]
     }
     const job = prepareJob(args.workspace, jobArgs, harness.mediaUrlOf, extraMedia)
-    const videoEncoder = await videoEncoderFor(job.settings)
+    const videoEncoder = await videoEncoderFor(page, job.settings)
     reporter.info(
       `${job.project.name ?? job.project.id} -> ${job.settings.codec}/${job.settings.container} ` +
         `${job.settings.resolution.width}x${job.settings.resolution.height}@${job.settings.fps}` +
@@ -350,6 +351,7 @@ async function renderOnce({
       createOutput: harness.createOutput,
       createFrames: harness.createFrames,
       videoEncoder,
+      fastEncode: args.encoder === 'auto-fast',
       conform: {
         serveFile: harness.serveFile,
         dir: partialFilesOf(jobArgs.out).media,
@@ -486,7 +488,10 @@ async function main(argv) {
   const encoderChoices = new Map()
   const encoderFor = (codec) => {
     if (!encoderChoices.has(codec)) {
-      const choice = resolveEncoder(args.encoder ?? 'auto', codec)
+      const choice = resolveEncoder(
+        args.encoder === 'auto-fast' ? 'auto' : (args.encoder ?? 'auto'),
+        codec,
+      )
       choice.catch(() => {})
       encoderChoices.set(codec, choice)
     }
@@ -494,8 +499,18 @@ async function main(argv) {
   }
   const requestedCodec = CODEC_MAP[String(args.codec ?? 'h264').toLowerCase()]
   if (!args['audio-only'] && requestedCodec) encoderFor(requestedCodec)
-  const videoEncoderFor = (settings) =>
-    settings.mode === 'video' ? encoderFor(settings.codec) : null
+  const videoEncoderFor = async (page, settings) => {
+    if (settings.mode !== 'video') return null
+    const encoder = await encoderFor(settings.codec)
+    if (args.encoder !== 'auto-fast' || encoder !== 'libx264') return encoder
+    // Skip the raw frame pipe only when the page can encode the requested
+    // H.264 output. Otherwise the browser could silently switch codecs.
+    const supported = await page.evaluate(
+      (options) => window.embeddablecut.getSupportedCodecs(options),
+      { ...settings.resolution, bitrate: settings.videoBitrate },
+    )
+    return supported.includes(settings.codec) ? null : encoder
+  }
   let browser
   /** Why the render was stopped, as the error to end with, once it has been. */
   let stopped = null

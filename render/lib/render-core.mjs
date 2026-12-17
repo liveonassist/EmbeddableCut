@@ -494,7 +494,7 @@ async function renderToFile(
   page,
   job,
   payload,
-  { createOutput, createFrames, videoEncoder, attempt, assertCurrent },
+  { createOutput, createFrames, videoEncoder, fastEncode, attempt, assertCurrent },
 ) {
   const files = partialFilesOf(job.outPath, attempt)
   const output = await createOutput(files.rest)
@@ -502,6 +502,7 @@ async function renderToFile(
     videoEncoder && job.settings.mode === 'video'
       ? createVideoEncoder({
           name: videoEncoder,
+          fast: fastEncode,
           fps: job.settings.fps,
           bitrate: job.settings.videoBitrate,
           file: files.video,
@@ -576,6 +577,7 @@ export async function renderJob(
     createOutput,
     createFrames,
     videoEncoder = null,
+    fastEncode = false,
     conform = null,
     attempt = 1,
     abandoned = () => false,
@@ -667,6 +669,7 @@ export async function renderJob(
       createOutput,
       createFrames,
       videoEncoder,
+      fastEncode,
       attempt,
       assertCurrent,
     }))
