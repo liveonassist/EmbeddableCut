@@ -1000,9 +1000,11 @@ describe('renderTransitionToGpuTexture', () => {
       close: vi.fn(),
     } as unknown as VideoFrame
     const leftExtractor = {
+      getDimensions: () => ({ width: 1920, height: 1080 }),
       captureFrame: vi.fn().mockResolvedValue({ success: true, frame: leftFrame, sourceTime: 0 }),
     }
     const rightExtractor = {
+      getDimensions: () => ({ width: 1280, height: 720 }),
       captureFrame: vi.fn().mockResolvedValue({ success: true, frame: rightFrame, sourceTime: 0 }),
     }
     const { leftTexture, rightTexture, outputTexture, gpuTexturePool, canvasPool } =
@@ -1037,7 +1039,9 @@ describe('renderTransitionToGpuTexture', () => {
       keyframesMap: new Map(),
       adjustmentLayers: [],
       subCompRenderData: new Map(),
-      gpuPipeline: {} as ItemRenderContext['gpuPipeline'],
+      gpuPipeline: {
+        getDevice: () => ({ limits: { maxTextureDimension2D: 8192 } }),
+      } as unknown as ItemRenderContext['gpuPipeline'],
       gpuTransitionPipeline:
         gpuTransitionPipeline as unknown as ItemRenderContext['gpuTransitionPipeline'],
       gpuMediaPipeline: gpuMediaPipeline as unknown as ItemRenderContext['gpuMediaPipeline'],

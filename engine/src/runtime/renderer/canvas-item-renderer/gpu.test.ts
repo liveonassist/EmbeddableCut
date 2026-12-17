@@ -4,10 +4,16 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { ItemEffect } from '@/types/effects'
 import type { VideoItem } from '@/types/timeline'
+import type { ItemRenderContext } from './types'
 import { EffectsPipeline } from '@/infrastructure/gpu-effects/effects-pipeline'
 import { createGpuRenderPipelineMocks } from '@/infrastructure/gpu-test-helpers'
-import { createItemRenderContext, createItemTransform } from '../canvas-item-renderer-test-helpers'
-import { renderPreviewVideoGpuEffectsToCanvas } from './gpu'
+import {
+  createItemRenderContext,
+  createItemTransform,
+  createMockGpuTexture,
+  createMockGpuTexturePool,
+} from '../canvas-item-renderer-test-helpers'
+import { renderItemGpuEffectsToTexture, renderPreviewVideoGpuEffectsToCanvas } from './gpu'
 
 const fps = 30
 
@@ -158,5 +164,48 @@ describe('renderPreviewVideoGpuEffectsToCanvas', () => {
     const replaced = { ...clip, src: 'blob:replacement' }
     missing.add(clip.id)
     expect(renderFrame(13, [replaced])).toEqual([null])
+  })
+})
+
+describe('renderItemGpuEffectsToTexture', () => {
+  it('leaves an export’s video larger than the device’s textures to the 2D canvas', async () => {
+    const clip = { ...video('wide'), effects: [] }
+    const extractor = {
+      getDimensions: () => ({ width: 96, height: 48 }),
+      captureFrame: vi.fn(async () => ({
+        success: true,
+        frame: { width: 96, height: 48, close: vi.fn() } as unknown as ImageBitmap,
+        sourceTime: 0,
+      })),
+    }
+    const gpuMediaPipeline = {
+      renderTextureToTexture: vi.fn(() => true),
+      renderSourceToTexture: vi.fn(() => false),
+    }
+    const rctx = createItemRenderContext({
+      canvasSettings: { width: 32, height: 18, fps },
+      gpuPipeline: {
+        getDevice: () => ({ limits: { maxTextureDimension2D: 64 } }),
+      } as unknown as EffectsPipeline,
+      gpuMediaPipeline: gpuMediaPipeline as unknown as ItemRenderContext['gpuMediaPipeline'],
+      gpuMediaUploads: { uploadFrame: vi.fn() } as unknown as ItemRenderContext['gpuMediaUploads'],
+      useMediabunny: new Set([clip.id]),
+      videoExtractors: new Map([
+        [clip.id, extractor],
+      ]) as unknown as ItemRenderContext['videoExtractors'],
+    })
+
+    const rendered = await renderItemGpuEffectsToTexture(
+      clip,
+      createItemTransform({ width: 32, height: 18 }),
+      [],
+      10,
+      rctx,
+      createMockGpuTexture(32, 18),
+      createMockGpuTexturePool(),
+    )
+
+    expect(rendered).toBe(false)
+    expect(extractor.captureFrame).not.toHaveBeenCalled()
   })
 })

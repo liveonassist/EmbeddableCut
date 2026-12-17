@@ -1022,6 +1022,12 @@ async function resolveGpuVideoParticipantSource(
 
   const extractor = rctx.videoExtractors.get(item.id)
   if (!extractor) return null
+  // A source larger than the device's textures, as 12K footage or an
+  // ultrawide screen recording can be, goes through the 2D canvas, drawn at
+  // the output size. A capture here would draw it at full size for nothing.
+  const maxDimension = rctx.gpuPipeline?.getDevice().limits.maxTextureDimension2D
+  const { width, height } = extractor.getDimensions()
+  if (maxDimension && (width > maxDimension || height > maxDimension)) return null
   if (
     !canUseGpuVideoExtractorSource({
       supportsMediabunny: rctx.useMediabunny.has(item.id),

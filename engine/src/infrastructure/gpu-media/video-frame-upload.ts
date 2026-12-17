@@ -257,9 +257,12 @@ export class VideoFrameUploader {
 
   /**
    * Uploads `frame`, turned by `rotation` for display, into a texture from the
-   * pool. Null when it can't here; the frame stays the caller's to close.
+   * pool. Null when it can't here, as for a frame larger than the device's
+   * textures; the frame stays the caller's to close.
    */
   async upload(frame: VideoFrame, rotation: FrameRotation): Promise<UploadedVideoFrame | null> {
+    const maxDimension = this.device.limits.maxTextureDimension2D
+    if (frame.displayWidth > maxDimension || frame.displayHeight > maxDimension) return null
     if (!readsBack(this.device)) return rotation === 0 ? this.copyFrame(frame) : null
     const conversion = resolveConversion(frame)
     if (!conversion) return null
