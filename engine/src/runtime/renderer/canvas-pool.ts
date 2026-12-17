@@ -13,8 +13,8 @@ const log = createLogger('CanvasPool')
 export class CanvasPool {
   private available: OffscreenCanvas[] = []
   private inUse: Set<OffscreenCanvas> = new Set()
-  private width: number
-  private height: number
+  readonly width: number
+  readonly height: number
   private maxSize: number
   private peakInUse = 0
   private temporaryAllocations = 0
@@ -135,6 +135,28 @@ export class CanvasPool {
       peakInUse: this.peakInUse,
       temporaryAllocations: this.temporaryAllocations,
     }
+  }
+}
+
+/** A canvas from `pool`, acquired the first time it's asked for. */
+export class LazyPooledCanvas {
+  private acquired: { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null =
+    null
+
+  constructor(private readonly pool: CanvasPool) {}
+
+  get(): { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } {
+    return (this.acquired ??= this.pool.acquire())
+  }
+
+  /** The canvas, or null when it was never asked for. */
+  peek(): OffscreenCanvas | null {
+    return this.acquired?.canvas ?? null
+  }
+
+  release(): void {
+    if (this.acquired) this.pool.release(this.acquired.canvas)
+    this.acquired = null
   }
 }
 

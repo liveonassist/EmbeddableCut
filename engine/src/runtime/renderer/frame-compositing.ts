@@ -14,6 +14,7 @@ import type { CanvasPool } from './canvas-pool'
 import type { CanvasSettings } from './canvas-item-renderer'
 import type { GpuPipelineManager } from './gpu-pipeline-manager'
 import type { RenderedTaskResult } from './frame-mask-helpers'
+import type { LayerRenderOptions } from './frame-render-tasks'
 
 function getLog() {
   return createLogger('ClientRenderEngine')
@@ -28,8 +29,8 @@ export interface FrameCompositingDeps {
   renderTasks: FrameRenderTask<ActiveTransition>[]
   results: Array<RenderedTaskResult | null>
   activeMasks: PreparedMask[]
-  contentCanvas: OffscreenCanvas
-  contentCtx: OffscreenCanvasRenderingContext2D
+  /** The 2D canvas layers are drawn into when they aren't composed on the GPU, acquired on first use. */
+  content: () => { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D }
   canvasPool: CanvasPool
   getCurrentItem: <TItem extends TimelineItem>(item: TItem) => TItem
   getEffectiveBlendMode: (item: TimelineItem) => TimelineItem['blendMode']
@@ -47,12 +48,8 @@ export interface FrameCompositingDeps {
   renderItemWithEffects: (
     baseItem: TimelineItem,
     trackOrder: number,
-    deferred: boolean,
-    targetCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-    bakeMasks?: boolean,
-    preferGpuTextureOutput?: boolean,
-    allowDirectGpu?: boolean,
-  ) => Promise<RenderedTaskResult | null>
+    options: LayerRenderOptions,
+  ) => Promise<RenderedTaskResult>
 }
 
 type CompositeTask = FrameRenderTask<ActiveTransition>
@@ -179,6 +176,16 @@ function buildCompositeLayers(options: {
   } = options
   const w = canvasSettings.width
   const h = canvasSettings.height
+  // Layers on tracks under the same masks share one mask texture, which
+  // rasterizes and uploads a full frame.
+  const maskTexturesByScope = new Map<string, ReturnType<typeof renderMasksToGpuTexture>>()
+  const renderScopedMasksToGpuTexture: typeof renderMasksToGpuTexture = (masks) => {
+    const scope = masks.map((mask) => activeMasks.indexOf(mask)).join()
+    if (!maskTexturesByScope.has(scope)) {
+      maskTexturesByScope.set(scope, renderMasksToGpuTexture(masks))
+    }
+    return maskTexturesByScope.get(scope)!
+  }
   for (let i = 0; i < results.length; i++) {
     const task = renderTasks[i]!
     const input = resolveCompositeTaskInput({
@@ -187,7 +194,7 @@ function buildCompositeLayers(options: {
       activeMasks,
       getCurrentItem,
       applyTrackScopedMasks,
-      renderMasksToGpuTexture,
+      renderMasksToGpuTexture: renderScopedMasksToGpuTexture,
       layerMaskTextures: targets.layerMaskTextures,
     })
     if (!input) continue
@@ -234,44 +241,36 @@ async function compositeLayersToOutput(options: {
   w: number
   h: number
   outputCtx: GPUCanvasContext
-}): Promise<boolean> {
+}): Promise<GPUTexture | null> {
   const { compositor, layers, w, h, outputCtx } = options
-  if (layers.length === 0) return false
+  if (layers.length === 0) return null
   try {
     return compositor.compositeToCanvas(layers, w, h, outputCtx)
   } catch (error) {
     getLog().warn('GPU compositor failed - using Canvas2D blend fallback', {
       error,
     })
-    return false
+    return null
   }
 }
 
 async function resolveFallbackRenderSource(options: {
   task: CompositeTask
   result: RenderedTaskResult
-  contentCtx: OffscreenCanvasRenderingContext2D
   renderTransitionFallbackCanvas: FrameCompositingDeps['renderTransitionFallbackCanvas']
   renderItemWithEffects: FrameCompositingDeps['renderItemWithEffects']
 }): Promise<RenderedTaskResult | null> {
-  const { task, result, contentCtx, renderTransitionFallbackCanvas, renderItemWithEffects } =
-    options
+  const { task, result, renderTransitionFallbackCanvas, renderItemWithEffects } = options
   let fallbackResult = result
   if (!fallbackResult.source && task.type === 'transition') {
     fallbackResult = await renderTransitionFallbackCanvas(task)
   }
   if (!fallbackResult.source && task.type === 'item') {
-    const rerenderedFallback = await renderItemWithEffects(
-      task.item,
-      task.trackOrder,
-      true,
-      contentCtx,
-      true,
-      false,
-      false,
-    )
-    if (!rerenderedFallback) return null
-    fallbackResult = rerenderedFallback
+    fallbackResult = await renderItemWithEffects(task.item, task.trackOrder, {
+      bakeMasks: true,
+      gpuTexture: false,
+      directMedia: false,
+    })
   }
   if (!fallbackResult.source) return null
   return fallbackResult
@@ -304,7 +303,6 @@ async function drawSingleFallbackResult(options: {
   let fallbackResult = await resolveFallbackRenderSource({
     task,
     result,
-    contentCtx,
     renderTransitionFallbackCanvas,
     renderItemWithEffects,
   })
@@ -415,35 +413,36 @@ function drawCanvas2dCompositeLoop(options: {
   canvasPool: CanvasPool
   texturePool: GpuPipelineManager['texturePool']
 }): void {
-  const {
-    renderTasks,
-    results,
-    getCurrentItem,
-    getEffectiveBlendMode,
-    applyTrackScopedMasks,
-    contentCtx,
-    canvasPool,
-    texturePool,
-  } = options
+  const { renderTasks, results, contentCtx } = options
   // Canvas2D compositing fallback
   for (let i = 0; i < results.length; i++) {
-    const task = renderTasks[i]!
-    const result = applyTrackScopedMasks(
-      results[i] ?? null,
-      task.trackOrder,
-      hasCompositeTaskCornerPin(task, getCurrentItem),
-    )
-    if (!result) continue
-    drawCanvas2dTaskResult({
-      task,
-      result,
-      getCurrentItem,
-      getEffectiveBlendMode,
-      contentCtx,
-      canvasPool,
-      texturePool,
-    })
+    drawTaskResultToCanvas2d(renderTasks[i]!, results[i] ?? null, options, contentCtx)
   }
+}
+
+/**
+ * Draws one task's result into `contentCtx` as Canvas2D compositing does: its
+ * track's masks, then its blend mode. Releases the result's pooled canvases.
+ */
+export function drawTaskResultToCanvas2d(
+  task: CompositeTask,
+  stagedResult: RenderedTaskResult | null,
+  deps: {
+    getCurrentItem: FrameCompositingDeps['getCurrentItem']
+    getEffectiveBlendMode: FrameCompositingDeps['getEffectiveBlendMode']
+    applyTrackScopedMasks: FrameCompositingDeps['applyTrackScopedMasks']
+    canvasPool: CanvasPool
+    texturePool: GpuPipelineManager['texturePool']
+  },
+  contentCtx: OffscreenCanvasRenderingContext2D,
+): void {
+  const result = deps.applyTrackScopedMasks(
+    stagedResult,
+    task.trackOrder,
+    hasCompositeTaskCornerPin(task, deps.getCurrentItem),
+  )
+  if (!result) return
+  drawCanvas2dTaskResult({ task, result, ...deps, contentCtx })
 }
 
 function drawCanvas2dTaskResult(options: {
@@ -541,6 +540,13 @@ export function compositeFrameResultsToTexture(deps: GpuFrameCompositingDeps): G
   }
 }
 
+/** A frame's layers composited: the canvas to draw, and the GPU composite it shows, if any. */
+export interface FrameComposite {
+  canvas: OffscreenCanvas
+  /** The compositor's straight-alpha texture, overwritten by its next composite. */
+  texture: GPUTexture | null
+}
+
 /**
  * Composites all per-task render results in z-order and returns the canvas to
  * blit to the output. Uses the WebGPU blend-mode compositor when available
@@ -551,7 +557,7 @@ export function compositeFrameResultsToTexture(deps: GpuFrameCompositingDeps): G
  * NOTE: the WebGPU path is not exercised by the jsdom test suite — verify export
  * and preview output visually after changing this function.
  */
-export async function compositeFrameResults(deps: FrameCompositingDeps): Promise<OffscreenCanvas> {
+export async function compositeFrameResults(deps: FrameCompositingDeps): Promise<FrameComposite> {
   const {
     useGpuCompositor,
     gpu,
@@ -561,8 +567,7 @@ export async function compositeFrameResults(deps: FrameCompositingDeps): Promise
     renderTasks,
     results,
     activeMasks,
-    contentCanvas,
-    contentCtx,
+    content,
     canvasPool,
     getCurrentItem,
     getEffectiveBlendMode,
@@ -572,7 +577,8 @@ export async function compositeFrameResults(deps: FrameCompositingDeps): Promise
     renderItemWithEffects,
   } = deps
 
-  let finalCompositeSource: OffscreenCanvas = contentCanvas
+  let finalCompositeSource: OffscreenCanvas
+  let compositeTexture: GPUTexture | null = null
 
   // Composite all results in z-order (preserved by renderTasks ordering)
   if (useGpuCompositor && gpu.compositor && gpu.maskManager && gpuCompositeOutput) {
@@ -602,7 +608,7 @@ export async function compositeFrameResults(deps: FrameCompositingDeps): Promise
         maskManager: gpu.maskManager,
         targets,
       })
-      const compositedToGpuCanvas = await compositeLayersToOutput({
+      compositeTexture = await compositeLayersToOutput({
         compositor: gpu.compositor,
         layers: targets.layers,
         w,
@@ -610,7 +616,7 @@ export async function compositeFrameResults(deps: FrameCompositingDeps): Promise
         outputCtx: gpuCompositeOutput.ctx,
       })
 
-      if (compositedToGpuCanvas) {
+      if (compositeTexture) {
         // No wait for the queue: the caller's drawImage stalls for the GPU
         // itself, and awaiting onSubmittedWorkDone stalled every frame and
         // crossed a task boundary, where the browser may present and discard
@@ -620,9 +626,10 @@ export async function compositeFrameResults(deps: FrameCompositingDeps): Promise
         if (read) await read
         finalCompositeSource = gpuCompositeOutput.canvas
       } else {
+        finalCompositeSource = content().canvas
         await drawCompositeFallbackLoop({
           compositedResults: targets.compositedResults,
-          contentCtx,
+          contentCtx: content().ctx,
           canvasPool,
           maskSettings,
           getCurrentItem,
@@ -641,17 +648,18 @@ export async function compositeFrameResults(deps: FrameCompositingDeps): Promise
       })
     }
   } else {
+    finalCompositeSource = content().canvas
     drawCanvas2dCompositeLoop({
       renderTasks,
       results,
       getCurrentItem,
       getEffectiveBlendMode,
       applyTrackScopedMasks,
-      contentCtx,
+      contentCtx: content().ctx,
       canvasPool,
       texturePool: gpu.texturePool,
     })
   }
 
-  return finalCompositeSource
+  return { canvas: finalCompositeSource, texture: compositeTexture }
 }

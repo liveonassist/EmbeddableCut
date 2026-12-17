@@ -52,11 +52,12 @@ function installMockWebGpu() {
   const createBindGroup = vi.fn(() => ({}))
   const device = {
     createTexture: vi.fn(() => texture),
+    createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
     createSampler: vi.fn(() => ({})),
     createShaderModule: vi.fn(() => ({})),
     createBindGroupLayout: vi.fn(() => ({})),
     createPipelineLayout: vi.fn(() => ({})),
-    createRenderPipeline: vi.fn(() => ({})),
+    createRenderPipeline: vi.fn(() => ({ getBindGroupLayout: () => ({}) })),
     createBindGroup,
     createCommandEncoder: vi.fn(() => ({
       beginRenderPass: () => pass,
@@ -64,6 +65,7 @@ function installMockWebGpu() {
     })),
     queue: {
       copyExternalImageToTexture: vi.fn(),
+      writeBuffer: vi.fn(),
       submit: vi.fn(),
     },
   } as unknown as GPUDevice
@@ -75,6 +77,7 @@ function installMockWebGpu() {
     RENDER_ATTACHMENT: 4,
   })
   vi.stubGlobal('GPUShaderStage', { FRAGMENT: 1 })
+  vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2 })
   vi.stubGlobal('navigator', {
     gpu: { getPreferredCanvasFormat: () => 'rgba8unorm' },
     deviceMemory: 8,
@@ -157,17 +160,52 @@ describe('ScrubbingCache asynchronous RAM writes', () => {
 })
 
 describe('ScrubbingCache GPU lifecycle', () => {
-  it('reuses a cached blit bind group across repeated hits', () => {
+  it('reuses a cached blit bind group across repeated hits', async () => {
     const { device, createBindGroup } = installMockWebGpu()
     const cache = new ScrubbingCache()
     const source = {} as ImageBitmap
 
     cache.setGpuDevice(device, 64, 64)
     cache.putGpuFrame(12, source)
-    expect(cache.getGpuFrame(12)).not.toBeNull()
-    expect(cache.getGpuFrame(12)).not.toBeNull()
+    const draw = vi.fn()
+    expect(await cache.drawFrame(12, draw)).toBe(true)
+    expect(await cache.drawFrame(12, draw)).toBe(true)
 
+    expect(draw).toHaveBeenCalledTimes(2)
     expect(createBindGroup).toHaveBeenCalledTimes(1)
+  })
+
+  it('refills the textures of evicted and invalidated frames instead of making more', () => {
+    const { device, texture } = installMockWebGpu()
+    const cache = new ScrubbingCache(2)
+    const frame = { width: 64, height: 64 } as OffscreenCanvas
+
+    cache.setGpuDevice(device, 64, 64)
+    for (const index of [1, 2, 3, 4]) cache.cacheFrame(index, frame, true)
+    cache.invalidate({ frames: [4] })
+    cache.cacheFrame(5, frame, true)
+
+    expect(device.createTexture).toHaveBeenCalledTimes(2)
+    expect(texture.destroy).not.toHaveBeenCalled()
+    expect(cache.getStats().tier1Size).toBe(2)
+  })
+
+  it('keeps a frame composed on the GPU by drawing its composite, not uploading the canvas', async () => {
+    const { device } = installMockWebGpu()
+    const cache = new ScrubbingCache()
+    const canvas = { width: 64, height: 64 } as OffscreenCanvas
+    const composite = { createView: () => ({}), format: 'rgba8unorm' } as unknown as GPUTexture
+
+    cache.setGpuDevice(device, 64, 64)
+    cache.cacheFrame(7, canvas, true, { texture: composite, background: [0.2, 0.4, 0.6] })
+
+    expect(device.queue.copyExternalImageToTexture).not.toHaveBeenCalled()
+    expect(device.queue.writeBuffer).toHaveBeenCalledWith(
+      expect.anything(),
+      0,
+      new Float32Array([0.2, 0.4, 0.6, 1]),
+    )
+    expect(await cache.drawFrame(7, vi.fn())).toBe(true)
   })
 
   it('drops differently sized RAM frames when render dimensions change', () => {
@@ -276,7 +314,7 @@ describe('ScrubbingCache tier 2 video frames', () => {
 })
 
 describe('ScrubbingCache frame invalidation', () => {
-  it('invalidates only cached frames that overlap the requested ranges', () => {
+  it('invalidates only cached frames that overlap the requested ranges', async () => {
     const cache = new ScrubbingCache()
     const changedFrame = createMockFrame()
     const untouchedFrame = createMockFrame()
@@ -288,10 +326,12 @@ describe('ScrubbingCache frame invalidation', () => {
       ranges: [{ startFrame: 8, endFrame: 12 }],
     })
 
+    const draw = vi.fn()
     expect(changedFrame.close).toHaveBeenCalledTimes(1)
-    expect(cache.getFrame(10)).toBeNull()
+    expect(await cache.drawFrame(10, draw)).toBe(false)
     expect(untouchedFrame.close).not.toHaveBeenCalled()
-    expect(cache.getFrame(20)).toBe(untouchedFrame)
+    expect(await cache.drawFrame(20, draw)).toBe(true)
+    expect(draw).toHaveBeenCalledWith(untouchedFrame)
   })
 })
 

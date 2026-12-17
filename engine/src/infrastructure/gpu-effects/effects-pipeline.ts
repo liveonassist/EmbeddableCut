@@ -311,6 +311,12 @@ export class EffectsPipeline {
   private outputPool: { canvas: OffscreenCanvas; ctx: GPUCanvasContext; w: number; h: number }[] =
     []
   private batchIndex = 0
+  // EmbeddableCut: which draw each output canvas shows, and the outputs
+  // callers show again, which pooled output passes over until the batch ends.
+  // A pooled canvas belongs to a slot, not to the item drawn into it last.
+  private outputDraws = new WeakMap<OffscreenCanvas, number>()
+  private drawCount = 0
+  private heldOutputs = new Set<OffscreenCanvas>()
 
   private constructor(device: GPUDevice) {
     this.device = device
@@ -1152,6 +1158,7 @@ export class EffectsPipeline {
   beginBatch(): void {
     this.poolMode = true
     this.batchIndex = 0
+    this.heldOutputs.clear()
   }
 
   /**
@@ -1160,6 +1167,22 @@ export class EffectsPipeline {
   endBatch(): void {
     this.poolMode = false
     this.batchIndex = 0
+    this.heldOutputs.clear()
+  }
+
+  /** Identifies the draw `canvas`, an output of this pipeline, shows now. */
+  outputDraw(canvas: OffscreenCanvas): number | undefined {
+    return this.outputDraws.get(canvas)
+  }
+
+  /**
+   * Shows `canvas` again as `draw` left it, and keeps pooled output off it
+   * until the batch ends. False where it has been drawn over since.
+   */
+  holdOutput(canvas: OffscreenCanvas, draw: number | undefined): boolean {
+    if (draw === undefined || this.outputDraws.get(canvas) !== draw) return false
+    this.heldOutputs.add(canvas)
+    return true
   }
 
   isBatching(): boolean {
@@ -1175,8 +1198,10 @@ export class EffectsPipeline {
     h: number,
   ): { canvas: OffscreenCanvas; ctx: GPUCanvasContext } | null {
     let entry = this.outputPool[this.batchIndex]
+    while (entry && this.heldOutputs.has(entry.canvas)) entry = this.outputPool[++this.batchIndex]
     if (entry) {
       if (entry.w !== w || entry.h !== h) {
+        this.outputDraws.delete(entry.canvas)
         entry.canvas.width = w
         entry.canvas.height = h
         const ctx = this.configureCanvas(entry.canvas)
@@ -1280,6 +1305,7 @@ export class EffectsPipeline {
       bindGroup: blitBindGroup,
       encoder: commandEncoder,
     })
+    this.outputDraws.set(outCanvas, ++this.drawCount)
 
     return outCanvas
   }
@@ -1510,6 +1536,7 @@ export class EffectsPipeline {
       bindGroup: blitBindGroup,
       encoder: commandEncoder,
     })
+    this.outputDraws.set(outCanvas, ++this.drawCount)
 
     return outCanvas
   }
@@ -1626,6 +1653,7 @@ export class EffectsPipeline {
     this.poolMode = false
     this.outputPool = []
     this.batchIndex = 0
+    this.heldOutputs.clear()
     // `uniformBuffers` is indexed by effect position, so a skipped or
     // uniform-less effect leaves a hole. `for...of` yields `undefined` for
     // sparse holes (unlike `.forEach`), so guard before destroying.

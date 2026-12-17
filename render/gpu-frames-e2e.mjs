@@ -801,6 +801,187 @@ async function checkImageTextures(page, media, file) {
   )
 }
 
+/**
+ * Layers that can't change between frames are kept as textures through an
+ * export: a title and a still with effects that don't vary over time, not a
+ * shape whose grain moves every frame. A kept layer still shows what a 2D
+ * canvas draws, and the grain still moves.
+ */
+async function checkStaticEffectLayers(page, media, tempDir, label) {
+  const duration = 12
+  const layers = project({
+    tracks: [track('s1', 0), track('t1', 1), track('i1', 2), track('v1', 3)],
+    items: [
+      video('base', 'mandelbrot', 'v1'),
+      {
+        ...video('logo', 'logo', 'i1', {
+          transform: { x: -80, y: 40, width: 96, height: 64 },
+          effects: [gpuEffect('gpu-gaussian-blur', { radius: 4 })],
+        }),
+        type: 'image',
+      },
+      text('title', 't1', { effects: [gpuEffect('gpu-gaussian-blur', { radius: 3 })] }),
+      shape('noisy', 's1', {
+        fillColor: '#808080',
+        transform: { x: 100, y: 50, width: 80, height: 50 },
+        effects: [gpuEffect('gpu-grain', { amount: 0.5 })],
+      }),
+    ],
+  })
+
+  const counter = await page.evaluateHandle(() => {
+    const { createTexture } = GPUDevice.prototype
+    let created = 0
+    GPUDevice.prototype.createTexture = function (descriptor) {
+      if (descriptor.label === 'gpu-layer-cache') created++
+      return createTexture.call(this, descriptor)
+    }
+    return () => {
+      GPUDevice.prototype.createTexture = createTexture
+      return created
+    }
+  })
+  const exports = {}
+  let created
+  try {
+    for (const composeOn of ['gpu', 'canvas']) {
+      const file = path.join(tempDir, `${label.replace(/\W+/g, '-')}-layers-${composeOn}.mp4`)
+      fs.writeFileSync(
+        file,
+        await renderVideo(page, {
+          project: { ...layers, duration },
+          media,
+          composeOn,
+          width: WIDTH,
+          height: HEIGHT,
+        }),
+      )
+      exports[composeOn] = await decodeFrames(file, WIDTH, HEIGHT)
+      if (composeOn === 'gpu') created = await counter.evaluate((stop) => stop())
+    }
+  } finally {
+    await counter.dispose()
+  }
+  check(
+    'a title and a still whose effects don’t vary are kept, a grain layer isn’t',
+    created === 2,
+    `${created} layer textures for ${duration} frames`,
+  )
+
+  const toRgba = (rgb) =>
+    Array.from({ length: rgb.length / 3 }, (_, index) => [
+      rgb[index * 3],
+      rgb[index * 3 + 1],
+      rgb[index * 3 + 2],
+      255,
+    ]).flat()
+  const psnr = lumaPsnr(toRgba(exports.gpu[9]), toRgba(exports.canvas[9]))
+  check('kept layers match the 2D canvas', psnr >= 40, `luma PSNR ${psnr.toFixed(1)} dB at frame 9`)
+
+  let changed = 0
+  for (let y = 120; y < 160; y++) {
+    for (let x = 240; x < 280; x++) {
+      const index = (y * WIDTH + x) * 3
+      if (Math.abs(exports.gpu[3][index] - exports.gpu[9][index]) > 8) changed++
+    }
+  }
+  check(
+    'a layer whose effect varies changes each frame',
+    changed > 200,
+    `${changed} grain pixels changed`,
+  )
+}
+
+/**
+ * A layer whose effects change every frame isn't kept: under a brightness
+ * ramp on an adjustment layer, a title would otherwise be copied into the
+ * cache on every frame and never served from it.
+ */
+async function checkAnimatedAdjustment(page, media, tempDir, label) {
+  const duration = 12
+  const ramp = project({
+    tracks: [track('a1', 0), track('t1', 1), track('v1', 2)],
+    items: [
+      video('base', 'mandelbrot', 'v1'),
+      text('title', 't1'),
+      {
+        id: 'grade',
+        type: 'adjustment',
+        trackId: 'a1',
+        from: 0,
+        durationInFrames: SECONDS * FPS,
+        label: 'grade',
+        effects: [gpuEffect('gpu-brightness', { amount: 0 })],
+      },
+    ],
+    keyframes: [
+      {
+        itemId: 'grade',
+        properties: [
+          {
+            property: 'effect:gpu-brightness:gpu-brightness:amount',
+            keyframes: [
+              { id: 'dark', frame: 0, value: 0, easing: 'linear' },
+              { id: 'light', frame: SECONDS * FPS - 1, value: 0.4, easing: 'linear' },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+  const counter = await page.evaluateHandle(() => {
+    const { createTexture } = GPUDevice.prototype
+    let created = 0
+    GPUDevice.prototype.createTexture = function (descriptor) {
+      if (descriptor.label === 'gpu-layer-cache') created++
+      return createTexture.call(this, descriptor)
+    }
+    return () => {
+      GPUDevice.prototype.createTexture = createTexture
+      return created
+    }
+  })
+  let created
+  const frames = {}
+  try {
+    for (const composeOn of ['gpu', 'canvas']) {
+      const file = path.join(tempDir, `${label.replace(/\W+/g, '-')}-ramp-${composeOn}.mp4`)
+      fs.writeFileSync(
+        file,
+        await renderVideo(page, {
+          project: { ...ramp, duration },
+          media,
+          composeOn,
+          width: WIDTH,
+          height: HEIGHT,
+        }),
+      )
+      frames[composeOn] = await decodeFrames(file, WIDTH, HEIGHT)
+      if (composeOn === 'gpu') created = await counter.evaluate((stop) => stop())
+    }
+  } finally {
+    await counter.dispose()
+  }
+  check(
+    'a title under an animated adjustment isn’t copied into the layer cache',
+    created === 0,
+    `${created} layer textures for ${duration} frames`,
+  )
+  const toRgba = (rgb) =>
+    Array.from({ length: rgb.length / 3 }, (_, index) => [
+      rgb[index * 3],
+      rgb[index * 3 + 1],
+      rgb[index * 3 + 2],
+      255,
+    ]).flat()
+  const psnr = lumaPsnr(toRgba(frames.gpu[9]), toRgba(frames.canvas[9]))
+  check(
+    'a title under an animated adjustment matches the 2D canvas',
+    psnr >= 40,
+    `luma PSNR ${psnr.toFixed(1)} dB at frame 9`,
+  )
+}
+
 async function runAdapter(label, extraArgs, server, media, tempDir) {
   console.log(`\n${label}:`)
   const browser = await chromium.launch({
@@ -988,6 +1169,8 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
       media,
       path.join(tempDir, `${label.replace(/\W+/g, '-')}-slideshow.mp4`),
     )
+    await checkStaticEffectLayers(page, media, tempDir, label)
+    await checkAnimatedAdjustment(page, media, tempDir, label)
 
     // A shape moving by keyframes is drawn anew each frame, never cached.
     const moving = project({

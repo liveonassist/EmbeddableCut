@@ -102,7 +102,7 @@ export type RenderItemDelegate = (
 export interface ItemRenderContext {
   fps: number
   canvasSettings: CanvasSettings
-  canvasPool: Pick<CanvasPool, 'acquire' | 'release'>
+  canvasPool: Pick<CanvasPool, 'acquire' | 'release' | 'width' | 'height'>
   textMeasureCache: TextMeasurementCache
   renderMode: 'export' | 'preview'
   renderItem: RenderItemDelegate

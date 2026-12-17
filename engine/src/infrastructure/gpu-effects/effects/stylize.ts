@@ -4,6 +4,7 @@ export const vignette: GpuEffectDefinition = {
   id: 'gpu-vignette',
   name: 'Vignette',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'vignetteFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -141,6 +142,7 @@ export const sharpen: GpuEffectDefinition = {
   id: 'gpu-sharpen',
   name: 'Sharpen',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'sharpenFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -197,6 +199,7 @@ export const posterize: GpuEffectDefinition = {
   id: 'gpu-posterize',
   name: 'Posterize',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'posterizeFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -229,6 +232,7 @@ export const glow: GpuEffectDefinition = {
   id: 'gpu-glow',
   name: 'Glow',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'glowFragment',
   uniformSize: 32,
   shader: /* wgsl */ `
@@ -344,6 +348,7 @@ export const edgeDetect: GpuEffectDefinition = {
   id: 'gpu-edge-detect',
   name: 'Edge Detect',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'edgeDetectFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -649,6 +654,7 @@ export const crt: GpuEffectDefinition = {
   id: 'gpu-crt',
   name: 'CRT',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'crtFragment',
   uniformSize: 32,
   shader: /* wgsl */ `
@@ -796,6 +802,7 @@ export const halftone: GpuEffectDefinition = {
   id: 'gpu-halftone',
   name: 'Halftone',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'halftoneFragment',
   uniformSize: 80,
   shader: /* wgsl */ `
@@ -1414,6 +1421,7 @@ export const dither: GpuEffectDefinition = {
   id: 'gpu-dither',
   name: 'Dither',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'ditherFragment',
   uniformSize: 48,
   shader: /* wgsl */ `
@@ -1808,6 +1816,7 @@ export const ascii: GpuEffectDefinition = {
   id: 'gpu-ascii',
   name: 'ASCII',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'asciiFragment',
   uniformSize: 96,
   shader: /* wgsl */ `
@@ -2308,6 +2317,7 @@ export const threshold: GpuEffectDefinition = {
   id: 'gpu-threshold',
   name: 'Threshold',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'thresholdFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -2457,6 +2467,7 @@ export const ink: GpuEffectDefinition = {
   id: 'gpu-ink',
   name: 'Ink',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'inkFragment',
   uniformSize: 64,
   shader: /* wgsl */ `
@@ -2608,6 +2619,7 @@ export const pixelSort: GpuEffectDefinition = {
   id: 'gpu-pixel-sort',
   name: 'Pixel Sort (Streak)',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'pixelSortFragment',
   uniformSize: 32,
   shader: /* wgsl */ `
@@ -2751,6 +2763,7 @@ export const pixelSortHq: GpuEffectDefinition = {
   id: 'gpu-pixel-sort-hq',
   name: 'Pixel Sort',
   category: 'stylize',
+  timeInvariant: true,
   entryPoint: 'pixelSortHqMain',
   uniformSize: 32,
   compute: {

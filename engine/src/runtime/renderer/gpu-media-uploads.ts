@@ -41,12 +41,17 @@ export class GpuMediaUploads {
     return { ...uploaded, release: () => this.pool.release(uploaded.texture) }
   }
 
-  /** A still image's texture, uploaded on first use. Null for sources that can change (canvases, video). */
+  /**
+   * A still image's texture, uploaded on first use. Null for sources that can
+   * change (canvases, video) and images larger than the device's textures.
+   */
   imageTexture(source: unknown, width: number, height: number): MediaTexture | null {
     const still =
       (typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap) ||
       (typeof HTMLImageElement !== 'undefined' && source instanceof HTMLImageElement)
     if (!still || width < 1 || height < 1) return null
+    const maxDimension = this.device.limits.maxTextureDimension2D
+    if (width > maxDimension || height > maxDimension) return null
     const image = source as ImageBitmap | HTMLImageElement
     let texture = this.images.get(image)
     if (!texture) {

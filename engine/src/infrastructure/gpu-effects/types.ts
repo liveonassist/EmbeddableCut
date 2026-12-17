@@ -58,6 +58,12 @@ export interface GpuEffectDefinition {
   id: string
   name: string
   category: GpuEffectCategory
+  /**
+   * Its output depends only on its input and params, never on
+   * `timelineTimeSeconds`, so a layer that can't change otherwise can keep
+   * it. Unset counts as varying.
+   */
+  timeInvariant?: boolean
   shader: string
   entryPoint: string
   uniformSize: number

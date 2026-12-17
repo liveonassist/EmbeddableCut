@@ -541,18 +541,22 @@ export class CompositorPipeline {
     return { texture: inputTex, view: inputView }
   }
 
+  /**
+   * Composites `layers` onto a canvas. Returns the composite texture (straight
+   * alpha, overwritten by the next composite), or null when nothing was drawn.
+   */
   compositeToCanvas(
     layers: CompositeLayer[],
     width: number,
     height: number,
     outputCtx: GPUCanvasContext,
-  ): boolean {
-    if (!this.blitPipeline || !this.blitLayout) return false
+  ): GPUTexture | null {
+    if (!this.blitPipeline || !this.blitLayout) return null
 
     const commandEncoder = this.device.createCommandEncoder()
     const composited = this.compositeToTexture(layers, width, height, commandEncoder)
     if (!composited) {
-      return false
+      return null
     }
 
     const blitBindGroup =
@@ -579,7 +583,7 @@ export class CompositorPipeline {
       bindGroup: blitBindGroup,
       encoder: commandEncoder,
     })
-    return true
+    return composited.texture
   }
 
   getDevice(): GPUDevice {

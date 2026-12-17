@@ -12,6 +12,7 @@ import type {
   VideoItem,
 } from '@/types/timeline'
 import type { ActiveTransition } from './canvas-transitions'
+import type { CachedGifFrames } from '@/runtime/renderer/deps/timeline-gif-cache-contract'
 import type { GpuTextTextureCacheEntry, ItemRenderContext } from './canvas-item-renderer'
 import type { VideoFrameSource } from './shared-video-extractor'
 import { MAX_GPU_SHAPE_PATH_VERTICES } from '@/infrastructure/gpu-shapes'
@@ -627,7 +628,6 @@ describe('renderTransitionToGpuTexture', () => {
         height: 360,
         rotation: 15,
         opacity: 0.8,
-        flipHorizontal: true,
       },
     } as ImageItem
     const rightClip: ImageItem = {
@@ -635,10 +635,11 @@ describe('renderTransitionToGpuTexture', () => {
       id: 'right-image',
       src: 'right.png',
       label: 'Right image',
+      cornerPin: undefined,
       transform: {
         ...leftClip.transform,
         x: -10,
-        flipHorizontal: false,
+        flipHorizontal: true,
         flipVertical: true,
       },
     } as ImageItem
@@ -684,7 +685,7 @@ describe('renderTransitionToGpuTexture', () => {
       expect.objectContaining({
         opacity: 0.8,
         rotationRad: (15 * Math.PI) / 180,
-        flipX: true,
+        flipX: false,
         flipY: false,
         cornerPin: expect.objectContaining({
           originX: expect.any(Number),
@@ -700,7 +701,7 @@ describe('renderTransitionToGpuTexture', () => {
       { width: 1280, height: 720 },
       rightTexture,
       expect.objectContaining({
-        flipX: false,
+        flipX: true,
         flipY: true,
       }),
     )
@@ -717,6 +718,145 @@ describe('renderTransitionToGpuTexture', () => {
     )
     expect(gpuTexturePool.release).toHaveBeenCalledWith(leftTexture)
     expect(gpuTexturePool.release).toHaveBeenCalledWith(rightTexture)
+  })
+
+  it('draws a participant turned about an off-center anchor on a 2D canvas', async () => {
+    const leftClip = {
+      id: 'left-image',
+      type: 'image',
+      trackId: 'track-1',
+      from: 0,
+      durationInFrames: 60,
+      src: 'left.png',
+      label: 'Left image',
+      // Turned about its top-left corner, where the GPU would turn it about its center.
+      transform: { x: 0, y: 0, width: 640, height: 360, rotation: 30, opacity: 1 },
+    } as ImageItem
+    const rightClip = {
+      ...leftClip,
+      id: 'right-image',
+      src: 'right.png',
+      transform: { ...leftClip.transform, rotation: 0 },
+    } as ImageItem
+    const leftParticipantCanvas = { width: 1920, height: 1080 } as OffscreenCanvas
+    const { leftTexture, rightTexture, outputTexture, gpuTexturePool } =
+      createTransitionTextureHarness()
+    const canvasPool = {
+      acquire: vi.fn(() => ({ canvas: leftParticipantCanvas, ctx: createMockCtx() })),
+      release: vi.fn(),
+    }
+    const gpuPipeline = { applyEffectsToTexture: vi.fn().mockReturnValue(true) }
+    const gpuMediaPipeline = { renderSourceToTexture: vi.fn().mockReturnValue(true) }
+    const rctx = createExportImageTransitionRenderContext({
+      canvasPool: canvasPool as unknown as ItemRenderContext['canvasPool'],
+      imageItems: [{ id: leftClip.id }, { id: rightClip.id }],
+      gpuPipeline: gpuPipeline as unknown as ItemRenderContext['gpuPipeline'],
+      gpuTransitionPipeline: createGpuTransitionPipelineMocks()
+        .gpuTransitionPipeline as unknown as ItemRenderContext['gpuTransitionPipeline'],
+      gpuMediaPipeline: gpuMediaPipeline as unknown as ItemRenderContext['gpuMediaPipeline'],
+    })
+
+    const rendered = await renderTransitionToGpuTexture(
+      outputTexture,
+      createActiveTransition({
+        leftClip: { ...leftClip, transform: { ...leftClip.transform, anchorX: 0, anchorY: 0 } },
+        rightClip,
+        progress: 0.5,
+      }),
+      55,
+      rctx,
+      1,
+      gpuTexturePool,
+    )
+
+    expect(rendered).toBe(true)
+    expect(canvasPool.acquire).toHaveBeenCalledTimes(1)
+    expect(gpuPipeline.applyEffectsToTexture).toHaveBeenCalledWith(
+      leftParticipantCanvas,
+      [],
+      leftTexture,
+    )
+    expect(gpuMediaPipeline.renderSourceToTexture).toHaveBeenCalledTimes(1)
+    expect(gpuMediaPipeline.renderSourceToTexture).toHaveBeenCalledWith(
+      expect.anything(),
+      rightTexture,
+      expect.anything(),
+    )
+  })
+
+  it('draws an animated image participant at its own time, not its first frame', async () => {
+    const leftClip = {
+      id: 'left-gif',
+      type: 'image',
+      trackId: 'track-1',
+      from: 0,
+      durationInFrames: 60,
+      src: 'loop.gif',
+      label: 'loop.gif',
+      transform: { x: 0, y: 0, width: 1920, height: 1080, rotation: 0, opacity: 1 },
+    } as ImageItem
+    const rightClip = { ...leftClip, id: 'right-image', src: 'still.png', label: 'still.png' }
+    const firstFrame = { width: 1280, height: 720, name: 'first' } as unknown as ImageBitmap
+    const secondFrame = { width: 1280, height: 720, name: 'second' } as unknown as ImageBitmap
+    const { outputTexture, gpuTexturePool } = createTransitionTextureHarness()
+    const participantCtx = createMockCtx()
+    const canvasPool = {
+      width: 1920,
+      height: 1080,
+      acquire: vi.fn(() => ({
+        canvas: { width: 1920, height: 1080 } as OffscreenCanvas,
+        ctx: participantCtx,
+      })),
+      release: vi.fn(),
+    }
+    const gpuMediaPipeline = { renderSourceToTexture: vi.fn().mockReturnValue(true) }
+    const rctx = createExportImageTransitionRenderContext({
+      canvasPool: canvasPool as unknown as ItemRenderContext['canvasPool'],
+      imageItems: [{ id: leftClip.id }, { id: rightClip.id }],
+      gpuPipeline: {
+        applyEffectsToTexture: vi.fn().mockReturnValue(true),
+      } as unknown as ItemRenderContext['gpuPipeline'],
+      gpuTransitionPipeline: {
+        has: vi.fn().mockReturnValue(true),
+        renderTexturesToTexture: vi.fn().mockReturnValue(true),
+      } as unknown as ItemRenderContext['gpuTransitionPipeline'],
+      gpuMediaPipeline: gpuMediaPipeline as unknown as ItemRenderContext['gpuMediaPipeline'],
+    })
+    // Two frames of half a second: 0.33 s shows the first, 0.53 s the second.
+    rctx.gifFramesMap.set(leftClip.id, {
+      frames: [firstFrame, secondFrame],
+      durations: [500, 500],
+      cumulativeDelays: [0, 500, 1000],
+      totalDuration: 1000,
+      width: 1280,
+      height: 720,
+    } as unknown as CachedGifFrames)
+    const staticSource = rctx.imageElements.get(leftClip.id)!.source
+
+    for (const [frame, expected] of [
+      [10, firstFrame],
+      [16, secondFrame],
+    ] as const) {
+      participantCtx.drawImage = vi.fn()
+      const rendered = await renderTransitionToGpuTexture(
+        outputTexture,
+        createActiveTransition({ leftClip, rightClip, progress: 0.5 }),
+        frame,
+        rctx,
+        1,
+        gpuTexturePool,
+      )
+      expect(rendered).toBe(true)
+      expect(participantCtx.drawImage).toHaveBeenCalledWith(
+        expected,
+        expect.any(Number),
+        expect.any(Number),
+        expect.any(Number),
+        expect.any(Number),
+      )
+    }
+    const uploaded = gpuMediaPipeline.renderSourceToTexture.mock.calls.map(([source]) => source)
+    expect(uploaded).not.toContain(staticSource)
   })
 
   it('routes feathered crop and rounded corners through GPU media masks', async () => {
@@ -817,7 +957,7 @@ describe('renderTransitionToGpuTexture', () => {
     expect(gpuTransitionPipeline.renderToTexture).not.toHaveBeenCalled()
   })
 
-  it('routes mediabunny video participants through captured VideoFrames', async () => {
+  it('routes exported mediabunny video participants through captured VideoFrames', async () => {
     const leftClip: VideoItem = {
       id: 'left-video',
       type: 'video',
@@ -880,7 +1020,7 @@ describe('renderTransitionToGpuTexture', () => {
       canvasSettings: { width: 1920, height: 1080, fps: 30 },
       canvasPool: canvasPool as unknown as ItemRenderContext['canvasPool'],
       textMeasureCache: {} as ItemRenderContext['textMeasureCache'],
-      renderMode: 'preview',
+      renderMode: 'export',
       renderItem: vi.fn(),
       renderTransition: vi.fn(),
       videoExtractors: new Map([
@@ -947,6 +1087,165 @@ describe('renderTransitionToGpuTexture', () => {
       undefined,
       undefined,
     )
+  })
+
+  it('draws preview video participants without a current <video> frame through the 2D path', async () => {
+    const leftClip: VideoItem = {
+      id: 'left-video',
+      type: 'video',
+      trackId: 'track-1',
+      from: 0,
+      durationInFrames: 60,
+      src: 'left.mp4',
+      label: 'Left video',
+      sourceFps: 30,
+      sourceDuration: 10,
+      transform: { x: 0, y: 0, width: 1920, height: 1080, rotation: 0, opacity: 1 },
+    } as VideoItem
+    const rightClip = { ...leftClip, id: 'right-video', from: 60, src: 'right.mp4' } as VideoItem
+    const activeTransition = createActiveTransition({ leftClip, rightClip, progress: 0.6 })
+    const extractor = () => ({
+      captureFrame: vi.fn(),
+      drawFrame: vi.fn().mockResolvedValue(true),
+      getDuration: () => 10,
+      getDimensions: () => ({ width: 1920, height: 1080 }),
+    })
+    const leftExtractor = extractor()
+    const rightExtractor = extractor()
+    const { leftTexture, rightTexture, outputTexture, gpuTexturePool } =
+      createTransitionTextureHarness()
+    const canvasPool = {
+      acquire: vi.fn(() => ({
+        canvas: { width: 1920, height: 1080 } as OffscreenCanvas,
+        ctx: createMockCtx(),
+      })),
+      release: vi.fn(),
+    }
+    const applyEffectsToTexture = vi.fn().mockReturnValue(true)
+    const gpuTransitionPipeline = {
+      has: vi.fn().mockReturnValue(true),
+      renderTexturesToTexture: vi.fn().mockReturnValue(true),
+    }
+    const rctx: ItemRenderContext = {
+      ...createItemRenderContext(),
+      canvasSettings: { width: 1920, height: 1080, fps: 30 },
+      canvasPool: canvasPool as unknown as ItemRenderContext['canvasPool'],
+      renderMode: 'preview',
+      videoExtractors: new Map([
+        [leftClip.id, leftExtractor as unknown as VideoFrameSource],
+        [rightClip.id, rightExtractor as unknown as VideoFrameSource],
+      ]),
+      useMediabunny: new Set([leftClip.id, rightClip.id]),
+      gpuPipeline: { applyEffectsToTexture } as unknown as ItemRenderContext['gpuPipeline'],
+      gpuTransitionPipeline:
+        gpuTransitionPipeline as unknown as ItemRenderContext['gpuTransitionPipeline'],
+      gpuMediaPipeline: {
+        renderSourceToTexture: vi.fn(),
+      } as unknown as ItemRenderContext['gpuMediaPipeline'],
+    }
+
+    const rendered = await renderTransitionToGpuTexture(
+      outputTexture,
+      activeTransition,
+      55,
+      rctx,
+      1,
+      gpuTexturePool,
+    )
+
+    expect(rendered).toBe(true)
+    expect(leftExtractor.captureFrame).not.toHaveBeenCalled()
+    expect(rightExtractor.captureFrame).not.toHaveBeenCalled()
+    expect(leftExtractor.drawFrame).toHaveBeenCalled()
+    expect(rightExtractor.drawFrame).toHaveBeenCalled()
+    expect(applyEffectsToTexture).toHaveBeenCalledWith(expect.anything(), [], leftTexture)
+    expect(applyEffectsToTexture).toHaveBeenCalledWith(expect.anything(), [], rightTexture)
+  })
+
+  it.each([
+    ['reverse shuttle', { nonBlockingVideoFrameToleranceSeconds: 0.1 }],
+    ['a held scrub', { isActivePreviewFrameCurrent: () => true }],
+  ])('prefers the exact worker frame to a lagging <video> during %s', async (_mode, transport) => {
+    const leftClip: VideoItem = {
+      id: 'left-video',
+      type: 'video',
+      trackId: 'track-1',
+      from: 0,
+      durationInFrames: 60,
+      src: 'left.mp4',
+      label: 'Left video',
+      sourceFps: 30,
+      sourceDuration: 10,
+      transform: { x: 0, y: 0, width: 1920, height: 1080, rotation: 0, opacity: 1 },
+    } as VideoItem
+    const rightClip = { ...leftClip, id: 'right-video', from: 60, src: 'right.mp4' } as VideoItem
+    // Ready, but a few frames behind each target: within a transition's tolerance.
+    const lagging = {
+      readyState: 4,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      currentTime: 0,
+      playbackRate: 1,
+      dataset: {},
+    } as unknown as HTMLVideoElement
+    const workerFrames = new Map<string, ImageBitmap>()
+    const workerFrame = (src: string, time: number) => {
+      const key = `${src}@${Math.round(time * 30)}`
+      if (!workerFrames.has(key)) {
+        workerFrames.set(key, { width: 1920, height: 1080, key } as unknown as ImageBitmap)
+      }
+      return workerFrames.get(key)!
+    }
+    const participantCtx = createMockCtx()
+    const canvasPool = {
+      width: 1920,
+      height: 1080,
+      acquire: vi.fn(() => ({
+        canvas: { width: 1920, height: 1080 } as OffscreenCanvas,
+        ctx: participantCtx,
+      })),
+      release: vi.fn(),
+    }
+    const renderSourceToTexture = vi.fn().mockReturnValue(true)
+    const { outputTexture, gpuTexturePool } = createTransitionTextureHarness()
+    const rctx: ItemRenderContext = {
+      ...createItemRenderContext(),
+      canvasSettings: { width: 1920, height: 1080, fps: 30 },
+      canvasPool: canvasPool as unknown as ItemRenderContext['canvasPool'],
+      renderMode: 'preview',
+      previewRootTimelineFrame: 55,
+      domVideoElementProvider: () => lagging,
+      getResolvedVideoSource: (item) => item.src ?? null,
+      getCachedPredecodedBitmap: workerFrame,
+      useMediabunny: new Set([leftClip.id, rightClip.id]),
+      gpuPipeline: {
+        applyEffectsToTexture: vi.fn().mockReturnValue(true),
+      } as unknown as ItemRenderContext['gpuPipeline'],
+      gpuTransitionPipeline: {
+        has: vi.fn().mockReturnValue(true),
+        renderTexturesToTexture: vi.fn().mockReturnValue(true),
+      } as unknown as ItemRenderContext['gpuTransitionPipeline'],
+      gpuMediaPipeline: {
+        renderSourceToTexture,
+      } as unknown as ItemRenderContext['gpuMediaPipeline'],
+      ...transport,
+    }
+
+    const rendered = await renderTransitionToGpuTexture(
+      outputTexture,
+      createActiveTransition({ leftClip, rightClip, progress: 0.6 }),
+      55,
+      rctx,
+      1,
+      gpuTexturePool,
+    )
+
+    expect(rendered).toBe(true)
+    const uploaded = renderSourceToTexture.mock.calls.map(([source]) => source)
+    expect(uploaded).not.toContain(lagging)
+    const drawn = vi.mocked(participantCtx.drawImage).mock.calls.map(([source]) => source)
+    expect(drawn).toEqual(expect.arrayContaining([...workerFrames.values()]))
+    expect(workerFrames.size).toBe(2)
   })
 
   it('keeps GPU-eligible participants direct when the opposite side needs canvas rasterization', async () => {
@@ -1331,7 +1630,11 @@ describe('renderTransitionToGpuTexture', () => {
       progress: 0.5,
     })
     const leftTexture = { width: 1920, height: 1080, createView: vi.fn() } as unknown as GPUTexture
-    const rightTexture = { width: 1920, height: 1080, createView: vi.fn() } as unknown as GPUTexture
+    const rightTexture = {
+      width: 1920,
+      height: 1080,
+      createView: vi.fn(),
+    } as unknown as GPUTexture
     const outputTexture = { width: 1920, height: 1080 } as GPUTexture
     const canvases = Array.from({ length: 3 }, () => ({
       canvas: { width: 1920, height: 1080 } as OffscreenCanvas,
@@ -1410,6 +1713,90 @@ describe('renderTransitionToGpuTexture', () => {
       1080,
       undefined,
       undefined,
+    )
+  })
+
+  it('mirrors a flipped compound participant drawn on the GPU', async () => {
+    vi.stubGlobal('GPUTextureUsage', { COPY_DST: 2, RENDER_ATTACHMENT: 8, TEXTURE_BINDING: 4 })
+    const leftClip = {
+      id: 'left-image',
+      type: 'image',
+      trackId: 'track-1',
+      from: 0,
+      durationInFrames: 60,
+      src: 'left.png',
+      label: 'Left image',
+      transform: { x: 0, y: 0, width: 640, height: 360, rotation: 0, opacity: 1 },
+    } as ImageItem
+    const nestedImage = {
+      ...leftClip,
+      id: 'nested-image',
+      trackId: 'sub-track-1',
+      durationInFrames: 120,
+      src: 'nested.png',
+    } as ImageItem
+    const rightClip = createSubCompositionTransitionClip({
+      transform: {
+        x: 0,
+        y: 0,
+        width: 640,
+        height: 360,
+        rotation: 0,
+        opacity: 1,
+        flipHorizontal: true,
+      },
+    })
+    const { leftTexture, rightTexture, outputTexture, gpuTexturePool, canvasPool } =
+      createTransitionTextureHarness()
+    const subCompTexture = createDestroyableMockGpuTexture()
+    const device = { createTexture: vi.fn(() => subCompTexture) }
+    const { gpuMediaPipeline, gpuTransitionPipeline } = createGpuTransitionPipelineMocks()
+    const rctx = createItemRenderContext({
+      canvasSettings: { width: 1920, height: 1080, fps: 30 },
+      canvasPool: canvasPool as unknown as ItemRenderContext['canvasPool'],
+      renderMode: 'export',
+      imageElements: new Map([
+        [leftClip.id, createMockImageBitmapRecord()],
+        [nestedImage.id, createMockImageBitmapRecord(640, 360)],
+      ]),
+      subCompRenderData: new Map([
+        [
+          'sub-comp-1',
+          {
+            fps: 30,
+            durationInFrames: 120,
+            sortedTracks: [{ order: 0, visible: true, items: [nestedImage] }],
+            keyframesMap: new Map(),
+            adjustmentLayers: [],
+          },
+        ],
+      ]) as unknown as ItemRenderContext['subCompRenderData'],
+      gpuPipeline: { getDevice: () => device } as unknown as ItemRenderContext['gpuPipeline'],
+      gpuTransitionPipeline:
+        gpuTransitionPipeline as unknown as ItemRenderContext['gpuTransitionPipeline'],
+      gpuMediaPipeline: gpuMediaPipeline as unknown as ItemRenderContext['gpuMediaPipeline'],
+    })
+
+    const rendered = await renderTransitionToGpuTexture(
+      outputTexture,
+      createActiveTransition({ leftClip, rightClip, progress: 0.5 }),
+      55,
+      rctx,
+      1,
+      gpuTexturePool,
+    )
+
+    expect(rendered).toBe(true)
+    expect(canvasPool.acquire).not.toHaveBeenCalled()
+    expect(gpuMediaPipeline.renderSourceToTexture).toHaveBeenCalledWith(
+      expect.anything(),
+      leftTexture,
+      expect.objectContaining({ flipX: false }),
+    )
+    expect(gpuMediaPipeline.renderTextureToTexture).toHaveBeenCalledWith(
+      subCompTexture,
+      rightTexture,
+      expect.objectContaining({ flipX: true, flipY: false }),
     )
   })
 
@@ -1826,7 +2213,7 @@ describe('renderTransitionToGpuTexture', () => {
         sourceHeight: 360,
         destRect: { x: 0, y: 0, width: 640, height: 360 },
         clear: true,
-        blend: true,
+        blend: false,
       }),
     )
     expect(gpuShapePipeline.renderShapeToTexture).toHaveBeenCalledWith(
@@ -1883,7 +2270,7 @@ describe('renderTransitionToGpuTexture', () => {
         sourceHeight: 360,
         destRect: { x: 0, y: 0, width: 640, height: 360 },
         clear: true,
-        blend: true,
+        blend: false,
         maskTexture: combinedImageMaskTexture2,
       }),
     )
@@ -2146,7 +2533,7 @@ describe('renderTransitionToGpuTexture', () => {
       2,
       expect.objectContaining({ width: 640, height: 360 }),
       subCompTexture,
-      expect.objectContaining({ clear: true, blend: true }),
+      expect.objectContaining({ clear: true, blend: false }),
     )
     expect(gpuMediaPipeline.renderSourceToTexture).toHaveBeenNthCalledWith(
       3,
@@ -2188,6 +2575,118 @@ describe('renderTransitionToGpuTexture', () => {
       subCompTexture,
       rightTexture,
       expect.objectContaining({ sourceWidth: 640, sourceHeight: 360 }),
+    )
+  })
+
+  it('scales a compound’s masks with its children on a reduced-size canvas', async () => {
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_DST: 2,
+      COPY_SRC: 1,
+      RENDER_ATTACHMENT: 8,
+      TEXTURE_BINDING: 4,
+    })
+    vi.stubGlobal('Path2D', class {})
+    const leftClip = {
+      id: 'left-image',
+      type: 'image',
+      trackId: 'track-1',
+      from: 0,
+      durationInFrames: 60,
+      src: 'left.png',
+      label: 'Left image',
+      transform: { x: 0, y: 0, width: 1920, height: 1080, rotation: 0, opacity: 1 },
+    } as ImageItem
+    const nestedImage = {
+      ...leftClip,
+      id: 'nested-image',
+      trackId: 'sub-track-1',
+      durationInFrames: 120,
+      src: 'nested.png',
+    } as ImageItem
+    const mask = {
+      id: 'nested-mask',
+      type: 'shape',
+      trackId: 'sub-track-0',
+      from: 0,
+      durationInFrames: 120,
+      label: 'Rounded mask',
+      shapeType: 'rectangle',
+      isMask: true,
+      maskType: 'clip',
+      fillColor: '#ffffff',
+      cornerRadius: 40,
+      transform: { x: 300, y: 0, width: 400, height: 400, rotation: 0, opacity: 1 },
+    } as ShapeItem
+    const rightClip = createSubCompositionTransitionClip({
+      compositionWidth: 1920,
+      compositionHeight: 1080,
+      transform: { x: 0, y: 0, width: 1920, height: 1080, rotation: 0, opacity: 1 },
+    })
+    const { outputTexture, gpuTexturePool, canvasPool } = createTransitionTextureHarness()
+    const device = {
+      createTexture: vi.fn(({ size }: GPUTextureDescriptor) => {
+        const { width, height } = size as GPUExtent3DDict
+        return createDestroyableMockGpuTexture(width, height)
+      }),
+    }
+    const { gpuMediaPipeline, gpuShapePipeline, gpuTransitionPipeline } =
+      createGpuTransitionPipelineMocks()
+    const rctx = createItemRenderContext({
+      // The project at half size, as a preview panel renders it.
+      canvasSettings: { width: 960, height: 540, logicalWidth: 1920, logicalHeight: 1080, fps: 30 },
+      canvasPool: canvasPool as unknown as ItemRenderContext['canvasPool'],
+      renderMode: 'export',
+      imageElements: new Map([
+        [leftClip.id, createMockImageBitmapRecord(1920, 1080)],
+        [nestedImage.id, createMockImageBitmapRecord(1920, 1080)],
+      ]),
+      subCompRenderData: new Map([
+        [
+          'sub-comp-1',
+          {
+            fps: 30,
+            durationInFrames: 120,
+            sortedTracks: [
+              { order: 0, visible: true, items: [mask] },
+              { order: 1, visible: true, items: [nestedImage] },
+            ],
+            keyframesMap: new Map(),
+            adjustmentLayers: [],
+          },
+        ],
+      ]) as unknown as ItemRenderContext['subCompRenderData'],
+      gpuPipeline: { getDevice: () => device } as unknown as ItemRenderContext['gpuPipeline'],
+      gpuTransitionPipeline:
+        gpuTransitionPipeline as unknown as ItemRenderContext['gpuTransitionPipeline'],
+      gpuMediaPipeline: gpuMediaPipeline as unknown as ItemRenderContext['gpuMediaPipeline'],
+      gpuShapePipeline: gpuShapePipeline as unknown as ItemRenderContext['gpuShapePipeline'],
+    })
+
+    const rendered = await renderTransitionToGpuTexture(
+      outputTexture,
+      createActiveTransition({ leftClip, rightClip, progress: 0.5 }),
+      55,
+      rctx,
+      1,
+      gpuTexturePool,
+    )
+
+    expect(rendered).toBe(true)
+    expect(canvasPool.acquire).not.toHaveBeenCalled()
+    expect(gpuMediaPipeline.renderSourceToTexture).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ width: 960, height: 540 }),
+      expect.objectContaining({ destRect: { x: 0, y: 0, width: 960, height: 540 } }),
+    )
+    // Half the size and offset it has in the compound, as its image is drawn.
+    expect(gpuShapePipeline.renderShapeToTexture).toHaveBeenCalledWith(
+      expect.objectContaining({ width: 960, height: 540 }),
+      expect.objectContaining({
+        outputWidth: 960,
+        outputHeight: 540,
+        transformRect: { x: 530, y: 170, width: 200, height: 200 },
+        cornerRadius: 20,
+      }),
     )
   })
 
@@ -2484,7 +2983,11 @@ describe('renderTransitionToGpuTexture', () => {
     } as ShapeItem
     const activeTransition = createActiveTransition({ leftClip, rightClip, progress: 0.4 })
     const leftTexture = { width: 1920, height: 1080, createView: vi.fn() } as unknown as GPUTexture
-    const rightTexture = { width: 1920, height: 1080, createView: vi.fn() } as unknown as GPUTexture
+    const rightTexture = {
+      width: 1920,
+      height: 1080,
+      createView: vi.fn(),
+    } as unknown as GPUTexture
     const outputTexture = { width: 1920, height: 1080 } as GPUTexture
     const fallbackCanvas = { width: 1920, height: 1080 } as OffscreenCanvas
     const fallbackCtx = createMockCtx()

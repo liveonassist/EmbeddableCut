@@ -73,6 +73,11 @@ registerEffects(keyingEffects)
 
 const BUILT_IN_GPU_EFFECT_IDS = new Set(GPU_EFFECT_REGISTRY.keys())
 
+/** Whether the effect `id` gives the same output for the same input at every moment. */
+export function isTimeInvariantGpuEffect(id: string): boolean {
+  return GPU_EFFECT_REGISTRY.get(id)?.timeInvariant === true
+}
+
 /** Whether `id` names one of FreeCut's own effects rather than an extension's. */
 export function isBuiltInGpuEffect(id: string): boolean {
   return BUILT_IN_GPU_EFFECT_IDS.has(id)

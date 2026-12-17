@@ -4,6 +4,7 @@ export const chromaKey: GpuEffectDefinition = {
   id: 'gpu-chroma-key',
   name: 'Chroma Key',
   category: 'keying',
+  timeInvariant: true,
   entryPoint: 'chromaKeyFragment',
   uniformSize: 32,
   shader: /* wgsl */ `

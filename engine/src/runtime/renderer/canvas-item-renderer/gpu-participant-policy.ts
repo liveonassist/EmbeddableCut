@@ -9,16 +9,23 @@
  * and the captured-frame branch transfers a decoded frame's ownership.
  */
 
-import type { ShapeItem } from '@/types/timeline'
+import type { ShapeItem, TimelineItem, VideoItem } from '@/types/timeline'
 import type { ItemKeyframes } from '@/types/keyframe'
 import { resolveShapeLinearGradient } from '@/shared/graphics/shapes/linear-gradient'
+import { getHeldFrameRate } from '@/shared/timeline/clip-frame-rate'
+import { hasCornerPin } from '@/runtime/renderer/deps/composition-runtime-contract'
 import { resolveAnimatedShapeItem } from '@/runtime/renderer/deps/keyframes-contract'
 import { getLogicalCanvasSize, scaleShapeItemForCanvas } from '../canvas-render-scale'
 import {
   resolvePreviewDomVideoDrawDecision,
   type PreviewDomVideoDrawDecision,
 } from '../frame-source-policy'
-import type { CanvasSettings } from './types'
+import {
+  isFrameInsideSourceTimeRamp,
+  resolveVideoRenderSourceTimeSeconds,
+  type RenderTimelineSpan,
+} from '../render-span'
+import type { CanvasSettings, ItemRenderContext, ItemTransform } from './types'
 
 export type GpuShapeColor = [number, number, number, number]
 
@@ -194,6 +201,71 @@ export function resolveGpuDomVideoDrawDecision(input: {
 }
 
 /**
+ * The preview `<video>` element showing `item`'s frame now, or null where the
+ * 2D path would wait for it, decode the frame, or take a worker's decoded
+ * frame first: a held scrub's target, reverse shuttle, comparison renders.
+ * A transition's participants take the transition's wider drift, meant for
+ * forward playback, and its source-time ramps.
+ */
+export function resolveCurrentDomVideo(
+  item: VideoItem,
+  renderSpan: RenderTimelineSpan,
+  frame: number,
+  rctx: Pick<
+    ItemRenderContext,
+    | 'fps'
+    | 'domVideoElementProvider'
+    | 'isActivePreviewFrameCurrent'
+    | 'previewRootTimelineFrame'
+    | 'nonBlockingVideoFrameToleranceSeconds'
+    | 'allowPredecodedVideoFrames'
+  >,
+  inTransition: boolean,
+): HTMLVideoElement | null {
+  if (getHeldFrameRate(item, rctx.fps) !== null) return null
+  // There a ready but lagging element would win over the exact frame.
+  if (
+    rctx.allowPredecodedVideoFrames ||
+    rctx.nonBlockingVideoFrameToleranceSeconds !== undefined ||
+    rctx.isActivePreviewFrameCurrent?.(rctx.previewRootTimelineFrame ?? frame)
+  ) {
+    return null
+  }
+  const domVideo = rctx.domVideoElementProvider?.(item.id) ?? null
+  if (!domVideo) return null
+  const sourceTime = resolveVideoRenderSourceTimeSeconds(item, renderSpan, frame, rctx.fps)
+  if (inTransition) {
+    const decision = resolveGpuDomVideoDrawDecision({
+      domVideo,
+      sourceTimeRamp: renderSpan.sourceTimeRamp,
+      frame,
+      sourceTime,
+      itemSpeed: item.speed,
+    })
+    return decision.shouldDraw ? domVideo : null
+  }
+  // The rules `renderVideoItem` applies before it draws a `<video>`.
+  if (frame < renderSpan.from || frame >= renderSpan.from + renderSpan.durationInFrames) {
+    return null
+  }
+  const ramp = renderSpan.sourceTimeRamp
+  if (
+    ramp &&
+    isFrameInsideSourceTimeRamp(ramp, frame) &&
+    domVideo.dataset.transitionSourceRamp !== '1'
+  ) {
+    return null
+  }
+  const decision = resolvePreviewDomVideoDrawDecision({
+    domVideo,
+    sourceTime,
+    speed: item.speed ?? 1,
+    isRenderingTransition: false,
+  })
+  return decision.shouldDraw ? domVideo : null
+}
+
+/**
  * The extractor is only a legal fallback when the item is MediaBunny-backed and
  * that source has not been disabled for it.
  */
@@ -203,4 +275,25 @@ export function canUseGpuVideoExtractorSource(input: {
 }): boolean {
   if (!input.supportsMediabunny) return false
   return !input.mediabunnyDisabled
+}
+
+/**
+ * Whether the direct GPU path draws `item` placed by `transform` as a 2D
+ * canvas does. It turns and mirrors an item about its center, where a 2D
+ * canvas uses the anchor, and it mirrors only media and compositions. A 2D
+ * canvas mirrors a corner-pinned item after warping it; the GPU mirrors the
+ * source it warps, which moves an uneven pin to the other side.
+ */
+export function isGpuParticipantTransformSupported(
+  item: TimelineItem,
+  transform: ItemTransform,
+): boolean {
+  const flipped = item.transform?.flipHorizontal === true || item.transform?.flipVertical === true
+  if (flipped && (item.type === 'text' || item.type === 'shape')) return false
+  if (flipped && hasCornerPin(item.cornerPin)) return false
+  if (!flipped && transform.rotation % 360 === 0) return true
+  return (
+    (transform.anchorX ?? transform.width / 2) === transform.width / 2 &&
+    (transform.anchorY ?? transform.height / 2) === transform.height / 2
+  )
 }

@@ -4,6 +4,7 @@ export const gaussianBlur: GpuEffectDefinition = {
   id: 'gpu-gaussian-blur',
   name: 'Gaussian Blur',
   category: 'blur',
+  timeInvariant: true,
   entryPoint: 'gaussianBlurFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -62,6 +63,7 @@ export const boxBlur: GpuEffectDefinition = {
   id: 'gpu-box-blur',
   name: 'Box Blur',
   category: 'blur',
+  timeInvariant: true,
   entryPoint: 'boxBlurFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -105,6 +107,7 @@ export const motionBlur: GpuEffectDefinition = {
   id: 'gpu-motion-blur',
   name: 'Motion Blur',
   category: 'blur',
+  timeInvariant: true,
   entryPoint: 'motionBlurFragment',
   // Two vec4-aligned rows. The second row carries the hard radius bound so
   // corrupted/legacy project values cannot turn one layer into an unbounded
@@ -204,6 +207,7 @@ export const radialBlur: GpuEffectDefinition = {
   id: 'gpu-radial-blur',
   name: 'Radial Blur',
   category: 'blur',
+  timeInvariant: true,
   entryPoint: 'radialBlurFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -285,6 +289,7 @@ export const zoomBlur: GpuEffectDefinition = {
   id: 'gpu-zoom-blur',
   name: 'Zoom Blur',
   category: 'blur',
+  timeInvariant: true,
   entryPoint: 'zoomBlurFragment',
   uniformSize: 16,
   shader: /* wgsl */ `

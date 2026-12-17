@@ -24,7 +24,14 @@ export { renderItem } from './render-item'
 export {
   renderTransitionToCanvas,
   renderTransitionToGpuTexture,
+  resolveGpuTransitionId,
   resolveTransitionParticipantRenderState,
 } from './transition'
 
-export { renderItemGpuEffectsToTexture, renderPreviewVideoGpuEffectsToCanvas } from './gpu'
+export {
+  renderItemGpuEffectsToTexture,
+  renderPreviewVideoGpuEffectsToCanvas,
+  renderPreviewVideoGpuEffectsToTexture,
+} from './gpu'
+
+export { resolveCurrentDomVideo } from './gpu-participant-policy'

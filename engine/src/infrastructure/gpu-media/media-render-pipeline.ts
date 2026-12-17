@@ -222,6 +222,10 @@ export class MediaRenderPipeline {
     ) {
       return false
     }
+    // A panorama can be wider than any texture the device holds, though not
+    // than a 2D canvas, where the caller draws it instead.
+    const maxDimension = this.device.limits.maxTextureDimension2D
+    if (sourceWidth > maxDimension || sourceHeight > maxDimension) return false
 
     this.ensureInputTexture(sourceWidth, sourceHeight)
     if (!this.inputTexture || !this.inputView) return false

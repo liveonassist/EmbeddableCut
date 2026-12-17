@@ -13,6 +13,7 @@ export const lut3d: GpuEffectDefinition = {
   id: 'gpu-lut',
   name: 'LUT (.cube)',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'lutFragment',
   uniformSize: 16,
   shader: /* wgsl */ `

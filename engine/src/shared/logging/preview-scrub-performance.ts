@@ -19,6 +19,8 @@ export interface PreviewCompositionRenderSample {
   finalizeMs?: number
   taskCount?: number
   transitionCount?: number
+  /** The frame's layers were composited on the GPU. */
+  composedOnGpu?: boolean
   slowTasks?: Array<{
     id: string
     kind: string

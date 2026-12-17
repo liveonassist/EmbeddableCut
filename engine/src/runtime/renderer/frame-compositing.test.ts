@@ -50,8 +50,10 @@ describe('compositeFrameResults resource cleanup', () => {
       renderTasks: [{ type: 'item', item, trackOrder: 0 }],
       results: [{ source, poolCanvases: [pooledCanvas] }],
       activeMasks: [],
-      contentCanvas: {} as OffscreenCanvas,
-      contentCtx: {} as OffscreenCanvasRenderingContext2D,
+      content: () => ({
+        canvas: {} as OffscreenCanvas,
+        ctx: {} as OffscreenCanvasRenderingContext2D,
+      }),
       canvasPool: { release: releaseCanvas },
       getCurrentItem: <TItem extends TimelineItem>(candidate: TItem) => candidate,
       getEffectiveBlendMode: () => 'normal',

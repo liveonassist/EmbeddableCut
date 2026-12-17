@@ -34,6 +34,7 @@ import {
   renderGpuMediaParticipantToTexture,
   shouldLogTransitionGpuDiagnostics,
 } from './gpu'
+import { isGpuParticipantTransformSupported } from './gpu-participant-policy'
 import { renderItem } from './render-item'
 
 type RenderedTransitionParticipants = {
@@ -279,24 +280,30 @@ async function renderTransitionHybridTextureParticipants(
     poolTextures.push(leftTexture, rightTexture)
 
     rctx.isRenderingTransition = true
-    const leftOk = await renderTransitionParticipantToTexture(
-      leftParticipant,
-      frame,
-      rctx,
-      gpuTexturePool,
-      leftTexture,
-      poolCanvases,
-      trackMasks,
-    )
-    const rightOk = await renderTransitionParticipantToTexture(
-      rightParticipant,
-      frame,
-      rctx,
-      gpuTexturePool,
-      rightTexture,
-      poolCanvases,
-      trackMasks,
-    )
+    // Both sides at once, as the canvas path draws them: a cold frame waits
+    // for the slower decode, not the sum of both.
+    const sides = await Promise.allSettled([
+      renderTransitionParticipantToTexture(
+        leftParticipant,
+        frame,
+        rctx,
+        gpuTexturePool,
+        leftTexture,
+        poolCanvases,
+        trackMasks,
+      ),
+      renderTransitionParticipantToTexture(
+        rightParticipant,
+        frame,
+        rctx,
+        gpuTexturePool,
+        rightTexture,
+        poolCanvases,
+        trackMasks,
+      ),
+    ])
+    for (const side of sides) if (side.status === 'rejected') throw side.reason
+    const [leftOk, rightOk] = sides.map((side) => side.status === 'fulfilled' && side.value)
     if (!leftOk || !rightOk) {
       for (const texture of poolTextures) gpuTexturePool.release(texture)
       for (const canvas of poolCanvases) rctx.canvasPool.release(canvas)
@@ -397,6 +404,9 @@ function getTransitionParticipantCanvasReason(
   rctx: ItemRenderContext,
 ): string {
   const item = participant.item
+  if (!isGpuParticipantTransformSupported(item, participant.transform)) {
+    return 'transform-unsupported'
+  }
   if (item.type === 'text') return 'text-rasterization'
   if (item.type === 'composition') return 'sub-composition-rasterization'
   if (item.type === 'shape') {
@@ -433,10 +443,9 @@ export async function renderTransitionToGpuTexture(
   trackOrder: number,
   gpuTexturePool?: Pick<GpuTexturePool, 'acquire' | 'release'>,
 ): Promise<boolean> {
-  const renderer = transitionRegistry.getRenderer(activeTransition.transition.presentation)
-  const gpuTransitionId = renderer?.gpuTransitionId
+  const gpuTransitionId = resolveGpuTransitionId(activeTransition, rctx)
   const pipeline = rctx.gpuTransitionPipeline
-  if (!gpuTransitionId || !pipeline?.has(gpuTransitionId)) return false
+  if (!gpuTransitionId || !pipeline) return false
 
   if (gpuTexturePool) {
     const textureParticipants = await renderTransitionTextureParticipants(
@@ -483,6 +492,18 @@ export async function renderTransitionToGpuTexture(
   } finally {
     for (const canvas of participants.poolCanvases) rctx.canvasPool.release(canvas)
   }
+}
+
+/** The shader `activeTransition` renders with on the GPU, or null where only a 2D canvas draws it. */
+export function resolveGpuTransitionId(
+  activeTransition: ActiveTransition,
+  rctx: ItemRenderContext,
+): string | null {
+  const renderer = transitionRegistry.getRenderer(activeTransition.transition.presentation)
+  const gpuTransitionId = renderer?.gpuTransitionId
+  return gpuTransitionId && rctx.gpuTransitionPipeline?.has(gpuTransitionId)
+    ? gpuTransitionId
+    : null
 }
 
 export function resolveTransitionParticipantRenderState<TItem extends TimelineItem>(

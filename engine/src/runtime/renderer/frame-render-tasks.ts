@@ -13,7 +13,10 @@ import {
   renderEffectsFromMaskedSource,
   type AdjustmentLayerWithTrackOrder,
 } from './canvas-effects'
-import { hasCornerPin } from '@/runtime/renderer/deps/composition-runtime-contract'
+import {
+  applyPreviewPathVerticesToItem,
+  hasCornerPin,
+} from '@/runtime/renderer/deps/composition-runtime-contract'
 import type { CanvasPool } from './canvas-pool'
 import type { MaskCanvasSettings, PreparedMask } from './canvas-masks'
 import type { ActiveTransition } from './canvas-transitions'
@@ -21,6 +24,7 @@ import {
   renderItem,
   renderItemGpuEffectsToTexture,
   renderPreviewVideoGpuEffectsToCanvas,
+  renderPreviewVideoGpuEffectsToTexture,
   renderTransitionToCanvas,
   type CanvasSettings,
   type ItemRenderContext,
@@ -81,33 +85,28 @@ export interface FrameItemRenderDeps {
   getLiveItemSnapshot?: (itemId: string) => TimelineItem | undefined
 }
 
-/**
- * Renders one timeline item with its transform, preview overrides, masks, and
- * effects (direct-GPU, preview-GPU, or pooled Canvas2D paths). When `deferred`
- * is true the rendered surface/texture is returned for later compositing;
- * otherwise it is drawn straight to `targetCtx`. Extracted verbatim from
- * `renderFrame`; mutates `deps.itemRenderContext.gpuPipeline` lazily.
- */
-export async function renderItemWithEffects(
+/** An item as a frame draws it: live, animated, with its effects and the masks over its track. */
+export interface PreparedFrameItem {
+  item: TimelineItem
+  transform: ReturnType<typeof getAnimatedTransform>
+  trackOrder: number
+  /** Enabled effects, the adjustment layers' above the item's own. */
+  effects: ItemEffect[]
+  masks: PreparedMask[]
+}
+
+/** Resolves what `renderPreparedItem` draws for `baseItem` at the deps' frame. */
+export function prepareFrameItem(
   baseItem: TimelineItem,
   trackOrder: number,
-  deferred: boolean,
-  targetCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   deps: FrameItemRenderDeps,
-  bakeMasks = true,
-  preferGpuTextureOutput = false,
-  allowDirectGpu = true,
-): Promise<RenderedTaskResult | null> {
+): PreparedFrameItem {
   const {
     frame,
     canvasSettings,
-    maskSettings,
     renderMode,
     activeMasks,
     adjustmentLayers,
-    gpu,
-    itemRenderContext,
-    canvasPool,
     getCurrentItem,
     getCurrentKeyframes,
     getPreviewCornerPinOverride,
@@ -120,13 +119,17 @@ export async function renderItemWithEffects(
   const itemKeyframes = getCurrentKeyframes(item.id)
   const transform = getAnimatedTransform(item, itemKeyframes, frame, canvasSettings)
 
-  // Apply corner pin preview override during interactive drag
+  // Apply corner pin and path preview overrides during interactive drag
   let effectiveItem = item
   if (renderMode === 'preview') {
     const cornerPinOverride = getPreviewCornerPinOverride?.(item.id)
     if (cornerPinOverride !== undefined) {
       effectiveItem = { ...item, cornerPin: cornerPinOverride }
     }
+    effectiveItem = applyPreviewPathVerticesToItem(
+      effectiveItem,
+      deps.itemRenderContext.getPreviewPathVerticesOverride,
+    )
   }
 
   // Get effects (preview override → item effects + adjustment layer effects)
@@ -146,11 +149,49 @@ export async function renderItemWithEffects(
     renderMode === 'preview' ? getLiveItemSnapshot : undefined,
     getCurrentKeyframes,
   )
-  const combinedEffects = combineEffects(itemEffects, adjEffects)
-  const applicableMasks = activeMasks.filter((mask) =>
-    doesMaskAffectTrack(mask.trackOrder, trackOrder),
-  )
-  const renderMasks = bakeMasks ? applicableMasks : []
+  return {
+    item: effectiveItem,
+    transform,
+    trackOrder,
+    effects: combineEffects(itemEffects, adjEffects),
+    masks: activeMasks.filter((mask) => doesMaskAffectTrack(mask.trackOrder, trackOrder)),
+  }
+}
+
+/** How `renderPreparedItem` renders a layer for the frame to composite. */
+export interface LayerRenderOptions {
+  /** Draw the masks over the item's track into the layer, rather than leave them to the compositor. */
+  bakeMasks: boolean
+  /** The layer may come back as a texture, its GPU effects run texture to texture. */
+  gpuTexture: boolean
+  /** With `gpuTexture`, video and images may go to the GPU without a 2D canvas. */
+  directMedia: boolean
+}
+
+/**
+ * Renders one timeline item with its transform, preview overrides, masks, and
+ * effects (direct-GPU, preview-GPU, or pooled Canvas2D paths), as a canvas or
+ * texture for the frame to composite. Mutates
+ * `deps.itemRenderContext.gpuPipeline` lazily.
+ */
+export function renderItemWithEffects(
+  baseItem: TimelineItem,
+  trackOrder: number,
+  deps: FrameItemRenderDeps,
+  options: LayerRenderOptions,
+): Promise<RenderedTaskResult> {
+  return renderPreparedItem(prepareFrameItem(baseItem, trackOrder, deps), deps, options)
+}
+
+/** `renderItemWithEffects` for an item already prepared. */
+export async function renderPreparedItem(
+  prepared: PreparedFrameItem,
+  deps: FrameItemRenderDeps,
+  { bakeMasks, gpuTexture, directMedia }: LayerRenderOptions,
+): Promise<RenderedTaskResult> {
+  const { frame, canvasSettings, maskSettings, gpu, itemRenderContext, canvasPool } = deps
+  const { item: effectiveItem, transform, effects: combinedEffects } = prepared
+  const renderMasks = bakeMasks ? prepared.masks : []
 
   // NOTE: The HTMLVideoElement importExternalTexture path stays disabled because
   // textureSampleBaseClampToEdge produces subtly different edge pixel values
@@ -170,7 +211,19 @@ export async function renderItemWithEffects(
   // otherwise freeze on effect clips while non-effect clips kept updating.
   // Outside playback (no provider) this returns null and the mediabunny path runs
   // exactly as before, and export (renderMode !== 'preview') is unaffected.
-  if (renderMasks.length === 0 && combinedEffects.length > 0) {
+  if (renderMasks.length === 0 && combinedEffects.length > 0 && gpuTexture) {
+    const directGpuTexture = gpu.texturePool
+      ? renderPreviewVideoGpuEffectsToTexture(
+          effectiveItem,
+          transform,
+          combinedEffects,
+          frame,
+          itemRenderContext,
+          gpu.texturePool,
+        )
+      : null
+    if (directGpuTexture) return { gpuTexture: directGpuTexture, poolCanvases: [] }
+  } else if (renderMasks.length === 0 && combinedEffects.length > 0) {
     const directGpuCanvas = renderPreviewVideoGpuEffectsToCanvas(
       effectiveItem,
       transform,
@@ -178,18 +231,12 @@ export async function renderItemWithEffects(
       frame,
       itemRenderContext,
     )
-    if (directGpuCanvas) {
-      if (deferred) {
-        return { source: directGpuCanvas, poolCanvases: [] }
-      }
-      targetCtx.drawImage(directGpuCanvas, 0, 0)
-      return null
-    }
+    if (directGpuCanvas) return { source: directGpuCanvas, poolCanvases: [] }
   }
 
   const canRenderDirectGpuEffects =
-    allowDirectGpu &&
-    preferGpuTextureOutput &&
+    directMedia &&
+    gpuTexture &&
     gpu.texturePool &&
     itemRenderContext.gpuPipeline &&
     itemRenderContext.gpuMediaPipeline &&
@@ -241,8 +288,7 @@ export async function renderItemWithEffects(
   // canvas reads the result back only for the compositor to upload it again.
   const effectsPipeline = itemRenderContext.gpuPipeline
   if (
-    preferGpuTextureOutput &&
-    deferred &&
+    gpuTexture &&
     effectsPipeline &&
     gpu.texturePool &&
     renderMasks.length === 0 &&
@@ -277,19 +323,8 @@ export async function renderItemWithEffects(
       itemRenderContext.gpuPipeline,
     )
     canvasPool.release(itemCanvas)
-
-    if (deferred) {
-      return { source, poolCanvases }
-    }
-    targetCtx.drawImage(source, 0, 0)
-    for (const effectCanvas of poolCanvases) canvasPool.release(effectCanvas)
-    return null
+    return { source, poolCanvases }
   }
 
-  if (deferred) {
-    return { source: itemCanvas, poolCanvases: [itemCanvas] }
-  }
-  targetCtx.drawImage(itemCanvas, 0, 0)
-  canvasPool.release(itemCanvas)
-  return null
+  return { source: itemCanvas, poolCanvases: [itemCanvas] }
 }

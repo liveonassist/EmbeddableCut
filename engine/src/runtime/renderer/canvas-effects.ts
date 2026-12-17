@@ -34,7 +34,7 @@ export interface AdjustmentLayerWithTrackOrder {
  * compositing so effect bleed is trimmed to the same shape.
  */
 export async function renderEffectsFromMaskedSource(
-  canvasPool: Pick<CanvasPool, 'acquire'>,
+  canvasPool: Pick<CanvasPool, 'acquire' | 'width' | 'height'>,
   sourceCanvas: OffscreenCanvas,
   effects: ItemEffect[],
   masks: EffectSourceMask[],
@@ -56,18 +56,16 @@ export async function renderEffectsFromMaskedSource(
     return { source: effectSource, poolCanvases }
   }
 
-  const { canvas: effectCanvas, ctx: effectCtx } = canvasPool.acquire()
-
   // EmbeddableCut: a batching pipeline hands back its own output canvas, so
-  // copying the source into effectCanvas first is a wasted full-frame blit.
-  // The upload snapshots the source, so the caller may reuse it at once. A
-  // source of another size still goes through the copy, which pads or crops it.
+  // copying the source into a canvas of ours first is a wasted full-frame
+  // blit, and so is clearing one. The upload snapshots the source, so the
+  // caller may reuse it at once. A source of another size still goes through
+  // the copy, which pads or crops it.
   if (
     gpuPipeline?.isBatching() &&
-    effectSource.width === effectCanvas.width &&
-    effectSource.height === effectCanvas.height
+    effectSource.width === canvasPool.width &&
+    effectSource.height === canvasPool.height
   ) {
-    poolCanvases.push(effectCanvas)
     const gpuInstances = getGpuEffectInstances(effects, frame / canvas.fps)
     if (gpuInstances.length > 0) {
       try {
@@ -82,10 +80,13 @@ export async function renderEffectsFromMaskedSource(
         log.warn('GPU effects zero-copy path failed, skipping', error)
       }
     }
+    const { canvas: effectCanvas, ctx: effectCtx } = canvasPool.acquire()
+    poolCanvases.push(effectCanvas)
     effectCtx.drawImage(effectSource, 0, 0)
     return { source: effectCanvas, poolCanvases }
   }
 
+  const { canvas: effectCanvas, ctx: effectCtx } = canvasPool.acquire()
   const deferredGpuCanvas = await applyAllEffectsAsync(
     effectCtx,
     effectSource,
@@ -130,7 +131,10 @@ export interface EffectSourceMask {
 /**
  * Get GPU effects from an effects array and convert to GpuEffectInstance format.
  */
-export function getGpuEffectInstances(effects: ItemEffect[], timelineTimeSeconds = 0): GpuEffectInstance[] {
+export function getGpuEffectInstances(
+  effects: ItemEffect[],
+  timelineTimeSeconds = 0,
+): GpuEffectInstance[] {
   return effects
     .filter((e) => e.enabled && e.effect.type === 'gpu-effect')
     .map((e) => {

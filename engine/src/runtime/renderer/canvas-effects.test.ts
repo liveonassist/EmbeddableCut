@@ -134,6 +134,8 @@ describe('renderEffectsFromMaskedSource', () => {
     const maskedSourceCtx = createMock2dContext(maskedSourceCanvas)
     const effectCtx = createMock2dContext(effectCanvas)
     const canvasPool = {
+      width: 1920,
+      height: 1080,
       acquire: vi
         .fn()
         .mockReturnValueOnce({ canvas: maskedSourceCanvas, ctx: maskedSourceCtx })
@@ -171,7 +173,7 @@ describe('renderEffectsFromMaskedSource', () => {
     })
   })
 
-  it('uploads the source itself to a batching pipeline, without copying it first', async () => {
+  it('uploads the source itself to a batching pipeline, without a canvas of its own', async () => {
     const sourceCanvas = { width: 1920, height: 1080 } as OffscreenCanvas
     const effectCanvas = { width: 1920, height: 1080 } as OffscreenCanvas
     const gpuOutput = { width: 1920, height: 1080 } as OffscreenCanvas
@@ -181,8 +183,9 @@ describe('renderEffectsFromMaskedSource', () => {
       applyEffectsToCanvas: vi.fn(() => gpuOutput),
     } as unknown as EffectsPipeline
 
+    const acquire = vi.fn(() => ({ canvas: effectCanvas, ctx: effectCtx }))
     const result = await renderEffectsFromMaskedSource(
-      { acquire: () => ({ canvas: effectCanvas, ctx: effectCtx }) },
+      { width: 1920, height: 1080, acquire },
       sourceCanvas,
       [createGpuEffect('fx-1', 0.5)],
       [],
@@ -192,11 +195,10 @@ describe('renderEffectsFromMaskedSource', () => {
     )
 
     expect(pipeline.applyEffectsToCanvas).toHaveBeenCalledWith(sourceCanvas, expect.any(Array))
-    expect(effectCtx.drawImage).not.toHaveBeenCalled()
-    expect(result).toEqual({ source: gpuOutput, poolCanvases: [effectCanvas] })
+    expect(acquire).not.toHaveBeenCalled()
+    expect(result).toEqual({ source: gpuOutput, poolCanvases: [] })
   })
 })
-
 
 describe('GPU effect timeline context', () => {
   it('carries frame-rate-derived time without serializing it into authored params', () => {

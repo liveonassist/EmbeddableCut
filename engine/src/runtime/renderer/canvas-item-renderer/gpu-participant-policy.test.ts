@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, it } from 'vite-plus/test'
-import type { ShapeItem } from '@/types/timeline'
+import type { ShapeItem, TimelineItem, VideoItem } from '@/types/timeline'
 import type { ItemKeyframes } from '@/types/keyframe'
 import { resolveShapeLinearGradient } from '@/shared/graphics/shapes/linear-gradient'
 import { resolveAnimatedShapeItem } from '@/runtime/renderer/deps/keyframes-contract'
@@ -9,7 +9,9 @@ import { getLogicalCanvasSize, scaleShapeItemForCanvas } from '../canvas-render-
 import { resolvePreviewDomVideoDrawDecision } from '../frame-source-policy'
 import {
   canUseGpuVideoExtractorSource,
+  isGpuParticipantTransformSupported,
   parseGpuColor,
+  resolveCurrentDomVideo,
   resolveGpuDomVideoDrawDecision,
   resolveGpuShapeSourceItem,
   resolveGpuShapeStyle,
@@ -492,6 +494,84 @@ describe('resolveGpuDomVideoDrawDecision', () => {
   })
 })
 
+describe('resolveCurrentDomVideo', () => {
+  const clip = {
+    id: 'clip',
+    type: 'video',
+    trackId: 'v1',
+    from: 30,
+    durationInFrames: 60,
+    label: 'clip.mp4',
+    src: 'blob:clip',
+    sourceStart: 0,
+    sourceFps: 30,
+  } as VideoItem
+  const span = { from: 30, durationInFrames: 60 }
+  const context = (video: HTMLVideoElement, scrubTargetShown = false) => ({
+    fps: 30,
+    domVideoElementProvider: () => video,
+    isActivePreviewFrameCurrent: () => scrubTargetShown,
+    previewRootTimelineFrame: 60,
+  })
+
+  it('takes an item’s <video> only where the 2D path would draw it', () => {
+    // Frame 60 is 1 s into the clip.
+    const behind = makeDomVideo({ currentTime: 0.9 })
+    expect(resolveCurrentDomVideo(clip, span, 60, context(behind), false)).toBe(behind)
+    expect(
+      resolveCurrentDomVideo(clip, span, 60, context(makeDomVideo({ currentTime: 0.7 })), false),
+    ).toBeNull()
+    expect(
+      resolveCurrentDomVideo(
+        clip,
+        span,
+        60,
+        context(makeDomVideo({ currentTime: 1, readyState: 1 })),
+        false,
+      ),
+    ).toBeNull()
+    expect(
+      resolveCurrentDomVideo(
+        clip,
+        span,
+        95,
+        context(makeDomVideo({ currentTime: 65 / 30 })),
+        false,
+      ),
+    ).toBeNull()
+    const held = { ...clip, frameRate: 12 } as VideoItem
+    expect(
+      resolveCurrentDomVideo(held, span, 60, context(makeDomVideo({ currentTime: 1 })), false),
+    ).toBeNull()
+  })
+
+  it('leaves held scrubs and reverse shuttle to the frames renderVideoItem picks first', () => {
+    // A ready element 300 ms behind the target.
+    const lagging = makeDomVideo({ currentTime: 0.7 })
+    expect(resolveCurrentDomVideo(clip, span, 60, context(lagging), true)).toBe(lagging)
+    expect(resolveCurrentDomVideo(clip, span, 60, context(lagging, true), true)).toBeNull()
+    const reversing = { ...context(lagging), nonBlockingVideoFrameToleranceSeconds: 0.5 }
+    expect(resolveCurrentDomVideo(clip, span, 60, reversing, true)).toBeNull()
+    // Even an element on the target: the worker's frame comes first there.
+    const onTarget = makeDomVideo({ currentTime: 1 })
+    expect(resolveCurrentDomVideo(clip, span, 60, context(onTarget, true), false)).toBeNull()
+  })
+
+  it('keeps a transition’s wider drift and its ramps for participants', () => {
+    const drifted = makeDomVideo({ currentTime: 0.6 })
+    expect(resolveCurrentDomVideo(clip, span, 60, context(drifted), false)).toBeNull()
+    expect(resolveCurrentDomVideo(clip, span, 60, context(drifted), true)).toBe(drifted)
+
+    const ramped = {
+      ...span,
+      sourceTimeRamp: { anchor: 'start' as const, slope: 0, rampStart: 50, rampEnd: 70 },
+    }
+    const undriven = makeDomVideo({ currentTime: 1 })
+    expect(resolveCurrentDomVideo(clip, ramped, 60, context(undriven), false)).toBeNull()
+    expect(resolveCurrentDomVideo(clip, ramped, 60, context(undriven), true)).toBeNull()
+  })
+})
+
 describe('canUseGpuVideoExtractorSource', () => {
   it('matches the inline MediaBunny extractor gate', () => {
     for (const supportsMediabunny of [true, false]) {
@@ -501,5 +581,44 @@ describe('canUseGpuVideoExtractorSource', () => {
         )
       }
     }
+  })
+})
+
+describe('isGpuParticipantTransformSupported', () => {
+  const placed = { x: 0, y: 0, width: 200, height: 100, rotation: 0, opacity: 1, cornerRadius: 0 }
+  const item = (type: TimelineItem['type'], flipHorizontal = false) =>
+    ({ type, transform: { flipHorizontal } }) as TimelineItem
+
+  it('leaves to a 2D canvas what the GPU would turn or mirror about another point', () => {
+    const offCenter = { ...placed, anchorX: 0, anchorY: 0 }
+    expect(isGpuParticipantTransformSupported(item('video'), offCenter)).toBe(true)
+    expect(isGpuParticipantTransformSupported(item('video'), { ...placed, rotation: 30 })).toBe(
+      true,
+    )
+    expect(
+      isGpuParticipantTransformSupported(item('video'), { ...placed, anchorX: 100, rotation: 30 }),
+    ).toBe(true)
+    expect(isGpuParticipantTransformSupported(item('video'), { ...offCenter, rotation: 30 })).toBe(
+      false,
+    )
+    expect(isGpuParticipantTransformSupported(item('image', true), offCenter)).toBe(false)
+  })
+
+  it('mirrors media and compositions only', () => {
+    expect(isGpuParticipantTransformSupported(item('image', true), placed)).toBe(true)
+    expect(isGpuParticipantTransformSupported(item('composition', true), placed)).toBe(true)
+    expect(isGpuParticipantTransformSupported(item('text', true), placed)).toBe(false)
+    expect(isGpuParticipantTransformSupported(item('shape', true), placed)).toBe(false)
+  })
+
+  it('leaves a flipped, corner-pinned item to a 2D canvas, which mirrors the warp', () => {
+    const pinned = (type: TimelineItem['type'], flipHorizontal: boolean) =>
+      ({
+        ...item(type, flipHorizontal),
+        cornerPin: { topLeft: [40, 0], topRight: [0, 0], bottomRight: [0, 0], bottomLeft: [0, 0] },
+      }) as TimelineItem
+    expect(isGpuParticipantTransformSupported(pinned('image', false), placed)).toBe(true)
+    expect(isGpuParticipantTransformSupported(pinned('image', true), placed)).toBe(false)
+    expect(isGpuParticipantTransformSupported(pinned('composition', true), placed)).toBe(false)
   })
 })

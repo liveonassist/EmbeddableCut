@@ -56,14 +56,17 @@ export interface SubCompChildLayerWrite {
 
 /**
  * The write requests of a child layer pass, in render order: the first layer
- * clears the output texture and every later layer blends over what is already
- * there. Returned as a record the caller indexes, so the layer loop carries no
+ * replaces the cleared output texture and every later layer blends over what
+ * is already there. The texture holds straight alpha, as its readers expect:
+ * blending the first layer over transparent black would store it
+ * premultiplied, and a translucent child would be multiplied by its alpha
+ * twice. Returned as a record the caller indexes, so the layer loop carries no
  * index bookkeeping of its own.
  */
 export function resolveSubCompChildLayerWrites(layerCount: number): SubCompChildLayerWrite[] {
   return Array.from({ length: layerCount }, (_, index) => ({
     clear: index === 0,
-    blend: true,
+    blend: index > 0,
   }))
 }
 

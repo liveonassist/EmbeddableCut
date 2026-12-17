@@ -4,7 +4,13 @@ import { renderTransitionToCanvas, type ItemRenderContext } from './canvas-item-
 import type { CanvasPool } from './canvas-pool'
 import type { PreparedMask } from './canvas-masks'
 import type { ActiveTransition } from './canvas-transitions'
-import { renderTransitionFallbackCanvas } from './frame-render-tasks'
+import type { ShapeItem } from '@/types/timeline'
+import type { MaskVertex } from '@/types/masks'
+import {
+  prepareFrameItem,
+  renderTransitionFallbackCanvas,
+  type FrameItemRenderDeps,
+} from './frame-render-tasks'
 
 vi.mock('@/shared/utils/mask-scope', () => ({ doesMaskAffectTrack: vi.fn() }))
 vi.mock('./canvas-item-renderer', () => ({ renderTransitionToCanvas: vi.fn() }))
@@ -81,5 +87,46 @@ describe('renderTransitionFallbackCanvas', () => {
     expect(call?.[2]).toBe(42)
     expect(call?.[3]).toBe(ctx)
     expect(call?.[4]).toBe(2)
+  })
+})
+
+describe('prepareFrameItem', () => {
+  const vertex = (x: number, y: number): MaskVertex => ({
+    position: [x, y],
+    inHandle: [0, 0],
+    outHandle: [0, 0],
+  })
+  const path = {
+    id: 'path',
+    type: 'shape',
+    trackId: 's1',
+    from: 0,
+    durationInFrames: 30,
+    label: 'path',
+    shapeType: 'path',
+    fillColor: '#ffffff',
+    pathVertices: [vertex(0, 0), vertex(1, 0), vertex(1, 1)],
+  } as ShapeItem
+  const dragged = [vertex(0, 0), vertex(0.5, 0), vertex(1, 1)]
+  const deps = (renderMode: 'preview' | 'export'): FrameItemRenderDeps =>
+    ({
+      frame: 0,
+      canvasSettings: { width: 64, height: 36, fps: 30 },
+      renderMode,
+      activeMasks: [],
+      adjustmentLayers: [],
+      itemRenderContext: { getPreviewPathVerticesOverride: () => dragged },
+      getCurrentItem: <TItem>(item: TItem) => item,
+      getCurrentKeyframes: () => undefined,
+    }) as unknown as FrameItemRenderDeps
+
+  it('draws a path being dragged in a preview with its dragged vertices', () => {
+    // The item is what a kept layer's signature holds, so a drag redraws it.
+    expect((prepareFrameItem(path, 0, deps('preview')).item as ShapeItem).pathVertices).toBe(
+      dragged,
+    )
+    expect((prepareFrameItem(path, 0, deps('export')).item as ShapeItem).pathVertices).toBe(
+      path.pathVertices,
+    )
   })
 })

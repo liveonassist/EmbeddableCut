@@ -26,6 +26,7 @@ import {
 import { resolveAnimatedTextItem } from '@/runtime/renderer/deps/keyframes-contract'
 import type { GpuTexturePool } from '@/infrastructure/gpu-compositor'
 import type { GpuMediaRect, GpuMediaRenderParams } from '@/infrastructure/gpu-media'
+import { canImportExternalFrames } from '@/infrastructure/gpu-media/external-image-upload'
 import { isTextMotionActive } from '@/shared/typography/text-motion'
 import { recordPreviewVideoSource } from '@/shared/logging/preview-scrub-performance'
 import {
@@ -71,6 +72,7 @@ import {
   type ActiveSubCompMask,
 } from './composition'
 import { resolveVideoParticipantSourceTime } from './video'
+import { notePreviewVideoShownSize } from '../video-shown-size'
 import { rendersPlainMediaOnGpu } from './imported-video'
 import {
   resolveSubCompLayerCapabilityGap,
@@ -88,7 +90,8 @@ import {
 } from './gpu-subcomp-children-policy'
 import {
   canUseGpuVideoExtractorSource,
-  resolveGpuDomVideoDrawDecision,
+  isGpuParticipantTransformSupported,
+  resolveCurrentDomVideo,
   resolveGpuShapeSourceItem,
   resolveGpuShapeStyle,
 } from './gpu-participant-policy'
@@ -173,6 +176,8 @@ function renderGpuTextureParticipantToTexture(
       cornerPin: prepared.cornerPin,
       opacity: participant.transform.opacity,
       rotationRad: prepared.rotationRad,
+      flipX: prepared.flipX,
+      flipY: prepared.flipY,
       clear: options?.clear,
       blend: options?.blend,
     }) ?? false
@@ -282,8 +287,20 @@ export async function renderItemGpuEffectsToTexture(
   // EmbeddableCut: plain media takes this path too; see rendersPlainMediaOnGpu.
   if (enabledEffects.length === 0 && !rendersPlainMediaOnGpu(item, rctx)) return false
   if (enabledEffects.some((effect) => effect.effect.type !== 'gpu-effect')) return false
+  if (item.type === 'video' && rctx.renderMode === 'preview') {
+    notePreviewVideoShownSize(
+      item,
+      transform,
+      rctx.canvasSettings,
+      rctx.previewRootTimelineFrame ?? frame,
+      rctx.videoExtractors.get(item.id)?.getDimensions(),
+    )
+  }
+  // A preview takes video here only from its `<video>` elements, so it needn't
+  // wait for a decoder.
   if (
     item.type === 'video' &&
+    rctx.renderMode !== 'preview' &&
     !rctx.useMediabunny.has(item.id) &&
     !(await rctx.ensureVideoItemReady?.(item.id))
   ) {
@@ -309,6 +326,9 @@ export async function renderItemGpuEffectsToTexture(
 interface PreviewGpuEffectFrameCacheEntry {
   canvas: OffscreenCanvas
   frame: number
+  /** The pipeline's draw into `canvas` that holds this frame. */
+  draw: number | undefined
+  src: string
 }
 
 const previewGpuEffectFrameCache = new WeakMap<
@@ -329,11 +349,19 @@ function getPreviewGpuEffectFrameCache(
 
 function getFreshPreviewGpuEffectFrame(
   rctx: ItemRenderContext,
-  itemId: string,
+  item: VideoItem,
   currentFrame: number,
 ): PreviewGpuEffectFrameCacheEntry | null {
-  const cachedFrame = getPreviewGpuEffectFrameCache(rctx).get(itemId)
+  const cachedFrame = getPreviewGpuEffectFrameCache(rctx).get(item.id)
   if (!cachedFrame) return null
+  // A renderer keeps its context through new inputs and sizes.
+  if (
+    cachedFrame.src !== item.src ||
+    cachedFrame.canvas.width !== rctx.canvasSettings.width ||
+    cachedFrame.canvas.height !== rctx.canvasSettings.height
+  ) {
+    return null
+  }
   return isPreviewGpuEffectFrameHoldFresh({
     currentFrame,
     cachedFrame: cachedFrame.frame,
@@ -345,6 +373,7 @@ function getFreshPreviewGpuEffectFrame(
 }
 
 function resolvePreviewGpuEffectFallback(params: {
+  pipeline: NonNullable<ItemRenderContext['gpuPipeline']>
   heldFrame: PreviewGpuEffectFrameCacheEntry | null
   shouldHold: boolean
   holdReason: string
@@ -352,9 +381,13 @@ function resolvePreviewGpuEffectFallback(params: {
   details?: Record<string, unknown>
   record: (reason: string, details?: Record<string, unknown>) => void
 }): OffscreenCanvas | null {
-  const useHeldFrame = params.shouldHold && Boolean(params.heldFrame)
+  const { pipeline, heldFrame } = params
+  // The canvas is one of the pipeline's outputs, which another layer may have
+  // been drawn into since.
+  const useHeldFrame =
+    params.shouldHold && heldFrame !== null && pipeline.holdOutput(heldFrame.canvas, heldFrame.draw)
   params.record(useHeldFrame ? params.holdReason : params.missReason, params.details)
-  return useHeldFrame ? params.heldFrame!.canvas : null
+  return useHeldFrame ? heldFrame.canvas : null
 }
 
 type PreviewGpuEffectFastPathRecorder = (reason: string, details?: Record<string, unknown>) => void
@@ -485,6 +518,7 @@ function resolvePreviewGpuEffectVideoFrame(
     return {
       draws: false,
       canvas: resolvePreviewGpuEffectFallback({
+        pipeline: rctx.gpuPipeline!,
         heldFrame,
         shouldHold: true,
         holdReason: 'hold-missing-dom-video',
@@ -497,6 +531,7 @@ function resolvePreviewGpuEffectVideoFrame(
     return {
       draws: false,
       canvas: resolvePreviewGpuEffectFallback({
+        pipeline: rctx.gpuPipeline!,
         heldFrame,
         shouldHold: shouldHoldPreviewGpuEffectFrame({
           domVideo: video,
@@ -525,14 +560,11 @@ function resolvePreviewGpuEffectVideoFrame(
   return { draws: true, video, sourceTime }
 }
 
-export function renderPreviewVideoGpuEffectsToCanvas(
+function createPreviewGpuEffectFastPathRecorder(
   item: TimelineItem,
-  transform: ItemTransform,
-  effects: ItemEffect[],
   frame: number,
-  rctx: ItemRenderContext,
-): OffscreenCanvas | null {
-  const recordFastPath = (reason: string, details: Record<string, unknown> = {}) => {
+): PreviewGpuEffectFastPathRecorder {
+  return (reason, details = {}) => {
     if (!import.meta.env.DEV) return
     if (typeof window === 'undefined') return
     const debugWindow = window as Window & {
@@ -556,18 +588,46 @@ export function renderPreviewVideoGpuEffectsToCanvas(
     }
     stats.last = { reason, itemId: item.id, frame, ...details }
   }
+}
 
-  if (!canRenderPreviewGpuEffectFrame(item, rctx, recordFastPath)) return null
+/**
+ * What the DOM-video fast path draws for this preview frame: the live `<video>`
+ * with its layout and effects, the held canvas to show instead, or null when
+ * the item takes the ordinary path.
+ */
+type PreviewGpuEffectDraw =
+  | {
+      draws: true
+      video: HTMLVideoElement
+      sourceTime: number
+      enabledEffects: ItemEffect[]
+      mediaRect: ReturnType<typeof calculateContainedMediaDrawLayout>['mediaRect']
+      heldFrame: PreviewGpuEffectFrameCacheEntry | null
+    }
+  | { draws: false; canvas: OffscreenCanvas | null }
+
+function resolvePreviewGpuEffectDraw(
+  item: TimelineItem,
+  transform: ItemTransform,
+  effects: ItemEffect[],
+  frame: number,
+  rctx: ItemRenderContext,
+  record: PreviewGpuEffectFastPathRecorder,
+): PreviewGpuEffectDraw {
+  if (!canRenderPreviewGpuEffectFrame(item, rctx, record)) return { draws: false, canvas: null }
   const currentItem = applyAnimatedCropToItem(item, frame, rctx)
-  if (skipPreviewGpuEffectForItem(currentItem, rctx.fps, recordFastPath)) return null
-  if (skipPreviewGpuEffectForTransform(item, transform, recordFastPath)) return null
-  const enabledEffects = resolvePreviewGpuEffectEnabledEffects(effects, recordFastPath)
-  if (!enabledEffects) return null
+  if (skipPreviewGpuEffectForItem(currentItem, rctx.fps, record)) {
+    return { draws: false, canvas: null }
+  }
+  if (skipPreviewGpuEffectForTransform(item, transform, record)) {
+    return { draws: false, canvas: null }
+  }
+  const enabledEffects = resolvePreviewGpuEffectEnabledEffects(effects, record)
+  if (!enabledEffects) return { draws: false, canvas: null }
 
-  const frameCache = getPreviewGpuEffectFrameCache(rctx)
-  const heldFrame = getFreshPreviewGpuEffectFrame(rctx, item.id, frame)
-  const videoFrame = resolvePreviewGpuEffectVideoFrame(item, frame, rctx, heldFrame, recordFastPath)
-  if (!videoFrame.draws) return videoFrame.canvas
+  const heldFrame = getFreshPreviewGpuEffectFrame(rctx, item, frame)
+  const videoFrame = resolvePreviewGpuEffectVideoFrame(item, frame, rctx, heldFrame, record)
+  if (!videoFrame.draws) return videoFrame
   const { video, sourceTime } = videoFrame
 
   const drawLayout = calculateContainedMediaDrawLayout(
@@ -578,15 +638,37 @@ export function renderPreviewVideoGpuEffectsToCanvas(
     undefined,
   )
   if (hasCropFeather(drawLayout.featherPixels)) {
-    recordFastPath('crop-feather')
-    return null
+    record('crop-feather')
+    return { draws: false, canvas: null }
   }
+  return {
+    draws: true,
+    video,
+    sourceTime,
+    enabledEffects,
+    mediaRect: drawLayout.mediaRect,
+    heldFrame,
+  }
+}
+
+export function renderPreviewVideoGpuEffectsToCanvas(
+  item: TimelineItem,
+  transform: ItemTransform,
+  effects: ItemEffect[],
+  frame: number,
+  rctx: ItemRenderContext,
+): OffscreenCanvas | null {
+  const recordFastPath = createPreviewGpuEffectFastPathRecorder(item, frame)
+  const draw = resolvePreviewGpuEffectDraw(item, transform, effects, frame, rctx, recordFastPath)
+  if (!draw.draws) return draw.canvas
+  const { video, sourceTime, enabledEffects, heldFrame } = draw
+  const pipeline = rctx.gpuPipeline!
 
   try {
-    const canvas = rctx.gpuPipeline!.applyEffectsToVideo(
+    const canvas = pipeline.applyEffectsToVideo(
       video,
       getGpuEffectInstances(enabledEffects, frame / rctx.fps),
-      drawLayout.mediaRect,
+      draw.mediaRect,
       rctx.canvasSettings.width,
       rctx.canvasSettings.height,
     )
@@ -595,6 +677,7 @@ export function renderPreviewVideoGpuEffectsToCanvas(
       // Returning null drops this item to the per-frame mediabunny decode path,
       // so this must NOT be recorded as a fast-path hit.
       return resolvePreviewGpuEffectFallback({
+        pipeline,
         heldFrame,
         shouldHold: true,
         holdReason: 'hold-apply-null',
@@ -608,10 +691,16 @@ export function renderPreviewVideoGpuEffectsToCanvas(
       sourceTime,
     })
     recordPreviewVideoSource({ frame, itemId: item.id, path: 'dom-video', sourceTime })
-    frameCache.set(item.id, { canvas, frame })
+    getPreviewGpuEffectFrameCache(rctx).set(item.id, {
+      canvas,
+      frame,
+      draw: pipeline.outputDraw(canvas),
+      src: (item as VideoItem).src,
+    })
     return canvas
   } catch {
     return resolvePreviewGpuEffectFallback({
+      pipeline,
       heldFrame,
       shouldHold: true,
       holdReason: 'hold-apply-failed',
@@ -621,11 +710,65 @@ export function renderPreviewVideoGpuEffectsToCanvas(
   }
 }
 
+/**
+ * The DOM-video fast path for a frame composed on the GPU: the effects run
+ * from the imported `<video>` into a texture from `texturePool`, which the
+ * compositor takes as is. Null where the canvas path would hold a frame or
+ * fall back, so the item takes the ordinary path, whose own DOM-video rules
+ * then apply.
+ */
+export function renderPreviewVideoGpuEffectsToTexture(
+  item: TimelineItem,
+  transform: ItemTransform,
+  effects: ItemEffect[],
+  frame: number,
+  rctx: ItemRenderContext,
+  texturePool: Pick<GpuTexturePool, 'acquire' | 'release'>,
+): GPUTexture | null {
+  const recordFastPath = createPreviewGpuEffectFastPathRecorder(item, frame)
+  const draw = resolvePreviewGpuEffectDraw(item, transform, effects, frame, rctx, recordFastPath)
+  const pipeline = rctx.gpuPipeline
+  if (!draw.draws || !pipeline || !canImportExternalFrames(pipeline.getDevice())) return null
+  const { width, height } = rctx.canvasSettings
+  const texture = texturePool.acquire(width, height)
+  let rendered = false
+  try {
+    rendered = pipeline.applyEffectsToVideoTexture(
+      draw.video,
+      getGpuEffectInstances(draw.enabledEffects, frame / rctx.fps),
+      draw.mediaRect,
+      width,
+      height,
+      texture,
+    )
+  } catch {
+    rendered = false
+  }
+  if (!rendered) {
+    texturePool.release(texture)
+    recordFastPath('apply-failed')
+    return null
+  }
+  recordFastPath('hit', {
+    effectCount: draw.enabledEffects.length,
+    videoTime: draw.video.currentTime,
+    sourceTime: draw.sourceTime,
+  })
+  recordPreviewVideoSource({
+    frame,
+    itemId: item.id,
+    path: 'dom-video',
+    sourceTime: draw.sourceTime,
+  })
+  return texture
+}
+
 export async function prepareGpuMediaParticipant(
   participant: TransitionParticipantRenderState,
   frame: number,
   rctx: ItemRenderContext,
 ): Promise<PreparedGpuMediaParticipant | null> {
+  if (!isGpuParticipantTransformSupported(participant.item, participant.transform)) return null
   const media = await resolveGpuMediaParticipantSource(
     participant,
     participant.transform,
@@ -834,6 +977,9 @@ function resolveGpuImageParticipantSource(
   item: ImageItem,
   rctx: ItemRenderContext,
 ): ResolvedGpuMediaParticipantSource | null {
+  // An animated image shows the frame at the clip's time, which the 2D path
+  // picks; its loaded image is only the first.
+  if (rctx.gifFramesMap.get(item.id)?.frames.length) return null
   const loadedImage = rctx.imageElements.get(item.id)
   if (!loadedImage) return null
 
@@ -869,6 +1015,10 @@ async function resolveGpuVideoParticipantSource(
   const sourceTime = resolveVideoParticipantSourceTime(item, participant.renderSpan, frame, rctx)
   const domSource = resolveGpuDomVideoParticipantSource(participant, frame, sourceTime, rctx)
   if (domSource) return domSource
+  // EmbeddableCut: a preview frame's video otherwise comes through the 2D
+  // path, where every caller falls back: it has the worker's decoded frames,
+  // held frames and cancellation, where this capture blocks on a decode.
+  if (rctx.renderMode === 'preview') return null
 
   const extractor = rctx.videoExtractors.get(item.id)
   if (!extractor) return null
@@ -924,16 +1074,14 @@ function resolveGpuDomVideoParticipantSource(
   rctx: ItemRenderContext,
 ): ResolvedGpuMediaParticipantSource | null {
   const item = participant.item
-  if (getHeldFrameRate(item, rctx.fps) !== null) return null
-  const domVideo = rctx.domVideoElementProvider?.(item.id) ?? null
-  const domDecision = resolveGpuDomVideoDrawDecision({
-    domVideo,
-    sourceTimeRamp: participant.renderSpan.sourceTimeRamp,
+  const domVideo = resolveCurrentDomVideo(
+    item,
+    participant.renderSpan,
     frame,
-    sourceTime,
-    itemSpeed: item.speed,
-  })
-  if (!domVideo || !domDecision.shouldDraw) return null
+    rctx,
+    rctx.isRenderingTransition === true,
+  )
+  if (!domVideo) return null
 
   recordPreviewVideoSource({
     frame,
@@ -1230,13 +1378,6 @@ async function renderGpuSubCompChildrenToTexture(
     return null
   }
 
-  const activeMasks = getActiveSubCompMasks(
-    subData,
-    localFrame,
-    { width, height, fps: subData.fps },
-    rctx,
-  )
-
   const subCanvasSettings = {
     width,
     height,
@@ -1245,6 +1386,7 @@ async function renderGpuSubCompChildrenToTexture(
     fps: subData.fps,
   }
   const subRctx = createSubCompositionRenderContext(rctx, subData, subCanvasSettings)
+  const activeMasks = getActiveSubCompMasks(subData, localFrame, subCanvasSettings, rctx)
   const occlusionCutoffOrder = findSubCompOcclusionCutoffOrder(
     subData,
     localFrame,

@@ -17,6 +17,7 @@ import {
   type FrameInvalidationRequest,
 } from '@/shared/utils/frame-invalidation'
 import { uploadExternalImage } from '@/infrastructure/gpu-media/external-image-upload'
+import { configureGpuCanvas, drawGpuOutput } from '@/infrastructure/gpu-shared/gpu-readback'
 import { isSoftwareAdapter } from '@/infrastructure/gpu-shared/software-adapter'
 import { registerCacheFlushHandler, useSystemHealthStore } from '@/shared/state/system-health'
 
@@ -47,6 +48,8 @@ export function resolveScrubbingVramBudgetBytes(deviceMemoryGb?: number): number
 
 class GpuTextureCache {
   private cache = new Map<number, GpuCacheEntry>()
+  /** Textures of evicted or invalidated frames, kept to hold the next frames cached. */
+  private spare: GpuCacheEntry[] = []
   private readonly configuredMaxFrames: number
   private maxFrames: number
   private vramBudgetBytes = 0
@@ -115,6 +118,16 @@ class GpuTextureCache {
   }
 
   put(frame: number, source: ImageBitmap | OffscreenCanvas): GpuCacheEntry | null {
+    return this.putDrawn(frame, (device, texture) =>
+      uploadExternalImage(device, source, texture, { width: this.texW, height: this.texH }),
+    )
+  }
+
+  /** Caches `frame` as `draw` writes it into a texture of the cache's size. */
+  putDrawn(
+    frame: number,
+    draw: (device: GPUDevice, texture: GPUTexture) => void,
+  ): GpuCacheEntry | null {
     if (!this.device || this.maxFrames <= 0 || this.texW < 2 || this.texH < 2) return null
 
     // Already cached
@@ -126,34 +139,40 @@ class GpuTextureCache {
     if (this.cache.size >= this.maxFrames) {
       const victim = this.pickEvictionVictim()
       if (victim !== undefined) {
-        const old = this.cache.get(victim)
-        old?.texture.destroy()
+        this.spare.push(this.cache.get(victim)!)
         this.cache.delete(victim)
       }
     }
 
+    // A frame's texture holds the next frame cached once it's evicted:
+    // scrubbing past a full cache made and destroyed one per frame.
+    let entry: GpuCacheEntry | undefined
     try {
-      const texture = this.device.createTexture({
-        size: { width: this.texW, height: this.texH },
-        format: 'rgba8unorm',
-        usage:
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_DST |
-          GPUTextureUsage.RENDER_ATTACHMENT,
-      })
-      uploadExternalImage(this.device, source, texture, { width: this.texW, height: this.texH })
-      const view = texture.createView()
-      const entry: GpuCacheEntry = { texture, view }
+      entry = this.spare.pop() ?? this.createEntry(this.device)
+      draw(this.device, entry.texture)
       this.cache.set(frame, entry)
       return entry
     } catch {
+      if (entry) this.spare.push(entry)
       return null
     }
   }
 
+  private createEntry(device: GPUDevice): GpuCacheEntry {
+    const texture = device.createTexture({
+      size: { width: this.texW, height: this.texH },
+      format: 'rgba8unorm',
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    })
+    return { texture, view: texture.createView() }
+  }
+
   get vramBytes(): number {
     if (this.texW < 1 || this.texH < 1) return 0
-    return this.cache.size * this.texW * this.texH * 4
+    return (this.cache.size + this.spare.length) * this.texW * this.texH * 4
   }
 
   get budgetBytes(): number {
@@ -191,7 +210,7 @@ class GpuTextureCache {
   deleteMatching(predicate: (frame: number) => boolean): void {
     for (const [frame, entry] of this.cache.entries()) {
       if (!predicate(frame)) continue
-      entry.texture.destroy()
+      this.spare.push(entry)
       this.cache.delete(frame)
     }
   }
@@ -201,6 +220,8 @@ class GpuTextureCache {
       entry.texture.destroy()
     }
     this.cache.clear()
+    for (const entry of this.spare) entry.texture.destroy()
+    this.spare = []
   }
 }
 
@@ -413,6 +434,29 @@ class RamPreviewCache {
 // ScrubbingCache — Unified 3-Tier Interface
 // ---------------------------------------------------------------------------
 
+/** A frame composed on the GPU, which Tier 1 copies instead of uploading the canvas. */
+export interface ScrubbingCacheComposite {
+  /** The frame's layers, straight alpha, at the cache's size, on its device. */
+  texture: GPUTexture
+  /** The opaque background the canvas drew them over, as 0-1 RGB. */
+  background: readonly [number, number, number]
+}
+
+const COMPOSITE_OVER_BACKGROUND_SHADER = /* wgsl */ `
+@group(0) @binding(0) var composite: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> background: vec4f;
+
+@vertex fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+  let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+  return vec4f(corner * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
+}
+
+@fragment fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let color = textureLoad(composite, vec2u(position.xy), 0);
+  return vec4f(mix(background.rgb, color.rgb, color.a), 1.0);
+}
+`
+
 export interface ScrubbingCacheStats {
   tier1Size: number
   tier2Size: number
@@ -481,6 +525,8 @@ export class ScrubbingCache {
   private blitFormat: GPUTextureFormat = 'rgba8unorm'
   private blitW = 0
   private blitH = 0
+  private compositePipeline: GPURenderPipeline | null = null
+  private compositeBackground: GPUBuffer | null = null
 
   private readonly unregisterFlushHandler: () => void
 
@@ -523,6 +569,9 @@ export class ScrubbingCache {
       this.initBlitPipeline(device)
       this.blitCanvas = null
       this.blitCtx = null
+      this.compositePipeline = null
+      this.compositeBackground?.destroy()
+      this.compositeBackground = null
     }
 
     if (this.blitW !== width || this.blitH !== height) {
@@ -553,19 +602,6 @@ export class ScrubbingCache {
   // -----------------------------------------------------------------------
   // Tier 1 — VRAM texture cache
   // -----------------------------------------------------------------------
-
-  /** Check Tier 1 GPU cache. Returns an OffscreenCanvas with the frame if hit. */
-  getGpuFrame(frame: number): OffscreenCanvas | null {
-    const entry = this.tier1.get(frame)
-    if (!entry) return null
-
-    const canvas = this.blitToCanvas(entry)
-    if (canvas) {
-      this._tier1Hits++
-      return canvas
-    }
-    return null
-  }
 
   /** Upload a composited frame to Tier 1 GPU cache. */
   putGpuFrame(frame: number, source: ImageBitmap | OffscreenCanvas): void {
@@ -621,20 +657,32 @@ export class ScrubbingCache {
   // -----------------------------------------------------------------------
 
   /**
-   * Try all tiers. Returns an ImageBitmap or OffscreenCanvas on hit, null on miss.
-   * Tier 2 (per-video) is NOT checked here — it's item-level, not frame-level.
+   * Hands `frame` to `draw` from the first tier that holds it: Tier 1 through
+   * the blit canvas, else Tier 3 (which promotes it to Tier 1). Resolves
+   * whether it was cached. Tier 2 (per-video) is NOT checked here — it's
+   * item-level, not frame-level. The blit is drawn in the same task unless
+   * the device reads back, when `draw` waits for the read.
    */
-  getFrame(frame: number): ImageBitmap | OffscreenCanvas | null {
+  async drawFrame(
+    frame: number,
+    draw: (source: ImageBitmap | OffscreenCanvas) => void,
+  ): Promise<boolean> {
     // Tier 1 — GPU texture (fastest: ~0.1ms blit)
-    const gpuResult = this.getGpuFrame(frame)
-    if (gpuResult) return gpuResult
+    const entry = this.tier1.get(frame)
+    if (entry && (await drawGpuOutput(this, () => this.blitToCanvas(entry), draw))) {
+      this._tier1Hits++
+      return true
+    }
 
     // Tier 3 — RAM ImageBitmap (promotes to Tier 1 on access)
     const ramResult = this.getRamFrame(frame)
-    if (ramResult) return ramResult
+    if (ramResult) {
+      draw(ramResult)
+      return true
+    }
 
     this._misses++
-    return null
+    return false
   }
 
   /**
@@ -649,12 +697,24 @@ export class ScrubbingCache {
    * @param gpuOnly - When true, only populate Tier 1 (GPU). Use during
    *   sequential forward playback to avoid createImageBitmap overhead
    *   while still building GPU cache for backward scrub coverage.
+   * @param composite - The frame as composed on the GPU, which Tier 1 copies
+   *   on the GPU instead of uploading the canvas.
    */
-  cacheFrame(frame: number, canvas: OffscreenCanvas, gpuOnly = false): void {
+  cacheFrame(
+    frame: number,
+    canvas: OffscreenCanvas,
+    gpuOnly = false,
+    composite?: ScrubbingCacheComposite,
+  ): void {
     if (this.disposed) return
-    // Tier 1: GPU upload directly from canvas (near-free)
     if (!this.tier1.has(frame)) {
-      this.tier1.put(frame, canvas)
+      if (composite) {
+        this.tier1.putDrawn(frame, (device, texture) =>
+          this.drawComposite(device, composite, texture),
+        )
+      } else {
+        this.tier1.put(frame, canvas)
+      }
       this.publishVramStats()
     }
 
@@ -764,6 +824,9 @@ export class ScrubbingCache {
     this.blitBindGroupLayout = null
     this.blitSampler = null
     this.blitDevice = null
+    this.compositePipeline = null
+    this.compositeBackground?.destroy()
+    this.compositeBackground = null
   }
 
   private invalidateAllPendingRamFrames(): void {
@@ -818,6 +881,54 @@ struct VertexOutput {
     })
   }
 
+  private drawComposite(
+    device: GPUDevice,
+    composite: ScrubbingCacheComposite,
+    target: GPUTexture,
+  ): void {
+    if (!this.compositePipeline) {
+      const module = device.createShaderModule({
+        label: 'scrub-cache-composite',
+        code: COMPOSITE_OVER_BACKGROUND_SHADER,
+      })
+      this.compositePipeline = device.createRenderPipeline({
+        label: 'scrub-cache-composite-pipeline',
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vertexMain' },
+        fragment: { module, entryPoint: 'fragmentMain', targets: [{ format: target.format }] },
+        primitive: { topology: 'triangle-list' },
+      })
+    }
+    this.compositeBackground ??= device.createBuffer({
+      label: 'scrub-cache-composite-background',
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    device.queue.writeBuffer(
+      this.compositeBackground,
+      0,
+      new Float32Array([...composite.background, 1]),
+    )
+    const encoder = device.createCommandEncoder({ label: 'scrub-cache-composite' })
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store' }],
+    })
+    pass.setPipeline(this.compositePipeline)
+    pass.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: this.compositePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: composite.texture.createView() },
+          { binding: 1, resource: { buffer: this.compositeBackground } },
+        ],
+      }),
+    )
+    pass.draw(3)
+    pass.end()
+    device.queue.submit([encoder.finish()])
+  }
+
   private blitToCanvas(entry: GpuCacheEntry): OffscreenCanvas | null {
     if (!this.blitDevice || !this.blitPipeline || !this.blitBindGroupLayout || !this.blitSampler) {
       return null
@@ -829,14 +940,11 @@ struct VertexOutput {
       this.blitCanvas.height !== this.blitH
     ) {
       this.blitCanvas = new OffscreenCanvas(this.blitW, this.blitH)
-      const ctx = this.blitCanvas.getContext('webgpu') as GPUCanvasContext | null
-      if (!ctx) return null
-      ctx.configure({
+      this.blitCtx = configureGpuCanvas(this.blitCanvas, {
         device: this.blitDevice,
         format: this.blitFormat,
         alphaMode: 'premultiplied',
       })
-      this.blitCtx = ctx
     }
     if (!this.blitCtx) return null
 

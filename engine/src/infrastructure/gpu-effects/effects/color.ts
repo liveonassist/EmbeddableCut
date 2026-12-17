@@ -44,6 +44,7 @@ export const brightness: GpuEffectDefinition = {
   id: 'gpu-brightness',
   name: 'Brightness',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'brightnessFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -75,6 +76,7 @@ export const contrast: GpuEffectDefinition = {
   id: 'gpu-contrast',
   name: 'Contrast',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'contrastFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -106,6 +108,7 @@ export const exposure: GpuEffectDefinition = {
   id: 'gpu-exposure',
   name: 'Exposure',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'exposureFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -222,6 +225,7 @@ export const invert: GpuEffectDefinition = {
   id: 'gpu-invert',
   name: 'Invert',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'invertFragment',
   uniformSize: 0,
   shader: /* wgsl */ `
@@ -240,6 +244,7 @@ export const levels: GpuEffectDefinition = {
   id: 'gpu-levels',
   name: 'Levels',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'levelsFragment',
   uniformSize: 32,
   shader: /* wgsl */ `
@@ -324,6 +329,7 @@ export const saturation: GpuEffectDefinition = {
   id: 'gpu-saturation',
   name: 'Saturation',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'saturationFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -356,6 +362,7 @@ export const temperature: GpuEffectDefinition = {
   id: 'gpu-temperature',
   name: 'Temperature',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'temperatureFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -402,6 +409,7 @@ export const grayscale: GpuEffectDefinition = {
   id: 'gpu-grayscale',
   name: 'Grayscale',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'grayscaleFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -434,6 +442,7 @@ export const sepia: GpuEffectDefinition = {
   id: 'gpu-sepia',
   name: 'Sepia',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'sepiaFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -477,6 +486,7 @@ export const curves: GpuEffectDefinition = {
   id: 'gpu-curves',
   name: 'Curves',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'curvesFragment',
   uniformSize: 0,
   shader: /* wgsl */ `
@@ -585,6 +595,7 @@ export const colorWheels: GpuEffectDefinition = {
   id: 'gpu-color-wheels',
   name: 'Color Wheels',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'colorWheelsFragment',
   uniformSize: 112,
   shader: /* wgsl */ `
@@ -942,6 +953,7 @@ export const secondaryQualifier: GpuEffectDefinition = {
   id: 'gpu-secondary-qualifier',
   name: 'Secondary Qualifier',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'secondaryQualifierFragment',
   uniformSize: 64,
   shader: /* wgsl */ `
@@ -1180,6 +1192,7 @@ export const powerWindow: GpuEffectDefinition = {
   id: 'gpu-power-window',
   name: 'Power Window',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'powerWindowFragment',
   uniformSize: 64,
   shader: /* wgsl */ `
@@ -1390,6 +1403,7 @@ export const vibrance: GpuEffectDefinition = {
   id: 'gpu-vibrance',
   name: 'Vibrance',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'vibranceFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -1481,6 +1495,7 @@ export const gradientMap: GpuEffectDefinition = {
   id: 'gpu-gradient-map',
   name: 'Gradient Map',
   category: 'color',
+  timeInvariant: true,
   entryPoint: 'gradientMapFragment',
   uniformSize: 16,
   shader: /* wgsl */ `

@@ -428,22 +428,15 @@ describe('resolveSubCompChildLayers', () => {
 })
 
 describe('resolveSubCompChildLayerWrites', () => {
-  it('clears the target for the first layer only and blends every layer', () => {
+  it('writes the first layer over a cleared target and blends the rest over it', () => {
     expect(resolveSubCompChildLayerWrites(0)).toEqual([])
-    expect(resolveSubCompChildLayerWrites(1)).toEqual([{ clear: true, blend: true }])
+    // Blended over nothing, a translucent layer would be stored premultiplied.
+    expect(resolveSubCompChildLayerWrites(1)).toEqual([{ clear: true, blend: false }])
     expect(resolveSubCompChildLayerWrites(3)).toEqual([
-      { clear: true, blend: true },
+      { clear: true, blend: false },
       { clear: false, blend: true },
       { clear: false, blend: true },
     ])
-  })
-
-  it('matches the per-layer request the layer loop built inline', () => {
-    for (let layerIndex = 0; layerIndex < 5; layerIndex++) {
-      const writes = resolveSubCompChildLayerWrites(layerIndex + 1)
-      // Verbatim `{ clear: layerIndex === 0, blend: true }` from the old loop.
-      expect(writes[layerIndex]).toEqual({ clear: layerIndex === 0, blend: true })
-    }
   })
 })
 

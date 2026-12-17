@@ -39,6 +39,7 @@ export const pixelate: GpuEffectDefinition = {
   id: 'gpu-pixelate',
   name: 'Pixelate',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'pixelateFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -74,6 +75,7 @@ export const rgbSplit: GpuEffectDefinition = {
   id: 'gpu-rgb-split',
   name: 'RGB Split',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'rgbSplitFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -118,6 +120,7 @@ export const twirl: GpuEffectDefinition = {
   id: 'gpu-twirl',
   name: 'Twirl',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'twirlFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -192,6 +195,7 @@ export const wave: GpuEffectDefinition = {
   id: 'gpu-wave',
   name: 'Wave',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'waveFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -439,6 +443,7 @@ export const bulge: GpuEffectDefinition = {
   id: 'gpu-bulge',
   name: 'Bulge/Pinch',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'bulgeFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -512,6 +517,7 @@ export const kaleidoscope: GpuEffectDefinition = {
   id: 'gpu-kaleidoscope',
   name: 'Kaleidoscope',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'kaleidoscopeFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -558,6 +564,7 @@ export const mirror: GpuEffectDefinition = {
   id: 'gpu-mirror',
   name: 'Mirror',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'mirrorFragment',
   uniformSize: 16,
   shader: /* wgsl */ `
@@ -585,6 +592,7 @@ export const flutedGlass: GpuEffectDefinition = {
   id: 'gpu-fluted-glass',
   name: 'Fluted Glass',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'flutedGlassFragment',
   uniformSize: 128,
   shader: /* wgsl */ `
@@ -1170,6 +1178,7 @@ export const rippleGlass: GpuEffectDefinition = {
   id: 'gpu-ripple-glass',
   name: 'Ripple Glass',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'rippleGlassFragment',
   uniformSize: 80,
   shader: /* wgsl */ `
@@ -1375,6 +1384,7 @@ export const glassMosaic: GpuEffectDefinition = {
   id: 'gpu-glass-mosaic',
   name: 'Glass Mosaic',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'glassMosaicFragment',
   uniformSize: 64,
   shader: /* wgsl */ `
@@ -1529,6 +1539,7 @@ export const blocks: GpuEffectDefinition = {
   id: 'gpu-blocks',
   name: 'Blocks',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'blocksFragment',
   uniformSize: 32,
   shader: /* wgsl */ `
@@ -1622,6 +1633,7 @@ export const droste: GpuEffectDefinition = {
   id: 'gpu-droste',
   name: 'Droste',
   category: 'distort',
+  timeInvariant: true,
   entryPoint: 'drosteFragment',
   uniformSize: 32,
   shader: /* wgsl */ `

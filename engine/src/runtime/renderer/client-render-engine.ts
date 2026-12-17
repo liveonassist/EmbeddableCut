@@ -30,6 +30,7 @@ import { resolveLottieRenderSpec } from '@/infrastructure/lottie/lottie-text'
 import type { ItemKeyframes } from '@/types/keyframe'
 import type { ItemEffect } from '@/types/effects'
 import type { ResolvedTransform } from '@/types/transform'
+import { shallow } from 'zustand/vanilla/shallow'
 import { createLogger } from '@/shared/logging/logger'
 import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
 import {
@@ -116,6 +117,7 @@ import {
 import type { ResolvedTransitionWindow } from '@/shared/timeline/transitions/transition-planner'
 import { resolveHeldTimelineFrame } from '@/shared/timeline/clip-frame-rate'
 import { GpuMediaUploads } from './gpu-media-uploads'
+import { parseGpuColor } from './canvas-item-renderer/gpu-participant-policy'
 import type { ComposeOn } from './client-renderer'
 import { isSoftwareAdapter } from '@/infrastructure/gpu-shared/software-adapter'
 
@@ -729,6 +731,15 @@ export async function createCompositionRenderer(
     domVideoElementProvider?: (itemId: string) => HTMLVideoElement | null
     useProxyMedia?: boolean
     renderText?: boolean
+    /**
+     * Compose a preview frame on the GPU whenever every layer reaches it
+     * without an upload the 2D path doesn't make, not only when its layers
+     * all have GPU effects, with media going to the GPU directly as export's
+     * GPU frames take it. Off by default: in Chrome on NVIDIA under Linux it
+     * measured no faster, as drawing those layers on a 2D canvas costs
+     * nearly nothing there.
+     */
+    composeFramesOnGpu?: boolean
   } = {},
 ) {
   const { fps, transitions = [], backgroundColor = '#000000', keyframes = [] } = composition
@@ -750,6 +761,7 @@ export async function createCompositionRenderer(
     useProxy: options.useProxyMedia,
   })
   const getPreviewTransformOverride = options.getPreviewTransformOverride
+  const composeFramesOnGpu = options.composeFramesOnGpu === true
   const getPreviewEffectsOverride = options.getPreviewEffectsOverride
   const getPreviewCornerPinOverride = options.getPreviewCornerPinOverride
   const getPreviewPathVerticesOverride = options.getPreviewPathVerticesOverride
@@ -807,7 +819,13 @@ export async function createCompositionRenderer(
   let lastRenderedFrame: number | null = null
   let nonBlockingVideoFrameToleranceSeconds: number | undefined
   let liveDomVideoPlaybackActive = Boolean(domVideoElementProvider)
-  const cacheRenderedFrame = (frame: number) => {
+  // Tier 1 copies a frame composed on the GPU over the background the canvas
+  // was painted with, read as it's cached, instead of uploading the canvas.
+  const opaqueBackground = (): readonly [number, number, number] | null => {
+    const rgba = parseGpuColor(backgroundColor)
+    return rgba?.[3] === 1 ? [rgba[0], rgba[1], rgba[2]] : null
+  }
+  const cacheRenderedFrame = (frame: number, composite?: GPUTexture | null) => {
     // Sequential playback already has the decoder's live frame available and
     // should not copy every full-resolution output into the scrub cache. Those
     // GPU copies compete with the next frame's effects/composite work and retain
@@ -835,7 +853,13 @@ export async function createCompositionRenderer(
     if (gpu.effects) {
       scrubbingCache.setGpuDevice(gpu.effects.getDevice(), canvas.width, canvas.height)
     }
-    scrubbingCache.cacheFrame(frame, canvas, cacheMode === 'gpu-only')
+    const background = composite && gpu.effects ? opaqueBackground() : null
+    scrubbingCache.cacheFrame(
+      frame,
+      canvas,
+      cacheMode === 'gpu-only',
+      composite && background ? { texture: composite, background } : undefined,
+    )
   }
 
   // === GPU pipeline cluster ===
@@ -849,8 +873,37 @@ export async function createCompositionRenderer(
   const keyframesMap = buildKeyframesMap(keyframes)
   const getCurrentKeyframes = (itemId: string): ItemKeyframes | undefined =>
     getLiveKeyframes?.(itemId) ?? keyframesMap.get(itemId)
+  // EmbeddableCut: a frame resolves each item once, where its scans and tasks
+  // asked six to ten times, and a live snapshot equal to the last one is
+  // handed out as that same object, so caches keyed by item (the text raster
+  // key) keep hitting while the host rebuilds snapshots during a drag.
+  let frameItems: Map<TimelineItem, TimelineItem> | null = null
+  const lastLiveItemById = new Map<string, TimelineItem>()
+  const stableLiveItem = (liveItem: TimelineItem | undefined): TimelineItem | undefined => {
+    if (!liveItem) return undefined
+    const last = lastLiveItemById.get(liveItem.id)
+    if (last && shallow(last, liveItem)) return last
+    lastLiveItemById.set(liveItem.id, liveItem)
+    return liveItem
+  }
+  const runWithFrameItems = async <T>(render: () => Promise<T>): Promise<T> => {
+    const items = new Map<TimelineItem, TimelineItem>()
+    frameItems = items
+    try {
+      return await render()
+    } finally {
+      if (frameItems === items) frameItems = null
+    }
+  }
   const getCurrentItem = <TItem extends TimelineItem>(item: TItem): TItem => {
-    const liveItem = getLiveItemSnapshot?.(item.id)
+    const resolved = frameItems?.get(item)
+    if (resolved) return resolved as TItem
+    const current = resolveCurrentItem(item)
+    frameItems?.set(item, current)
+    return current
+  }
+  const resolveCurrentItem = <TItem extends TimelineItem>(item: TItem): TItem => {
+    const liveItem = stableLiveItem(getLiveItemSnapshot?.(item.id))
     const current = liveItem && liveItem.type === item.type ? (liveItem as TItem) : item
     if (current.type !== 'video') {
       return current
@@ -2029,21 +2082,15 @@ export async function createCompositionRenderer(
   }
 
   /**
-   * Clears the canvas and resolves masks plus the frame scene for a frame
-   * (including development transition/frame logging).
+   * Resolves masks plus the frame scene for a frame (including development
+   * transition/frame logging).
    */
   const resolveFrameSceneState = (
     frame: number,
-    { paint = true }: { paint?: boolean } = {},
   ): {
     activeMasks: ReturnType<typeof getActiveMasksForFrame>
     frameScene: ReturnType<typeof frameSceneCache.resolve>
   } => {
-    if (paint) {
-      ctx.fillStyle = backgroundColor
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-    }
-
     // Prepare masks for this frame
     const activeMasks = getActiveMasksForFrame(
       maskFrameIndex,
@@ -2099,47 +2146,75 @@ export async function createCompositionRenderer(
   }
 
   /**
-   * Sets up the GPU compositor when non-normal blend modes need it. Returns
-   * whether compositing runs on GPU plus the composite output target (if any).
+   * Sets up the GPU compositor for a frame that needs it: non-normal blend
+   * modes, or a preview frame made only of GPU layers (effect output and
+   * transitions), which then stay textures until the frame's one composite
+   * instead of each being drawn into a 2D canvas. A software adapter keeps
+   * those on Canvas2D, as export's `composeOn: 'auto'` does. Returns whether
+   * compositing runs on the GPU plus the composite output target.
    */
-  const setupGpuCompositor = async (
-    hasNonNormalBlend: boolean,
-  ): Promise<{
+  const setupGpuCompositor = async (needs: {
+    blendModes: boolean
+    gpuLayers: boolean
+  }): Promise<{
     useGpuCompositor: boolean
     gpuCompositeOutput: ReturnType<NonNullable<typeof gpu.ensureCompositeOutput>> | null
   }> => {
-    if (hasNonNormalBlend && !itemRenderContext.gpuPipeline) {
+    if (needs.blendModes && !itemRenderContext.gpuPipeline) {
       itemRenderContext.gpuPipeline = await gpu.ensureEffects()
       if (!itemRenderContext.gpuPipeline) {
         getLog().warn('GPU pipeline init failed - blend modes will use Canvas2D fallback')
       }
     }
+    const pipeline = itemRenderContext.gpuPipeline
+    const composesGpuLayers =
+      needs.gpuLayers &&
+      renderMode === 'preview' &&
+      pipeline != null &&
+      !isSoftwareAdapter(pipeline.getDevice().adapterInfo)
     const useGpuCompositor = Boolean(
-      hasNonNormalBlend && itemRenderContext.gpuPipeline && gpu.effects && gpu.ensureCompositor(),
+      (needs.blendModes || composesGpuLayers) && pipeline && gpu.effects && gpu.ensureCompositor(),
     )
-    return {
-      useGpuCompositor,
-      gpuCompositeOutput: useGpuCompositor
-        ? gpu.ensureCompositeOutput(canvasSettings.width, canvasSettings.height)
-        : null,
+    const gpuCompositeOutput = useGpuCompositor
+      ? gpu.ensureCompositeOutput(canvasSettings.width, canvasSettings.height)
+      : null
+    // A still a transition draws on the GPU is uploaded once while it shows,
+    // not into the media pipeline's one input texture for each side of every frame.
+    if (gpuCompositeOutput && composesGpuLayers && gpu.ensureMedia()) {
+      itemRenderContext.gpuMediaPipeline = gpu.media
+      itemRenderContext.gpuMediaUploads ??= new GpuMediaUploads(
+        pipeline!.getDevice(),
+        gpu.ensureTexturePool(),
+      )
     }
+    return { useGpuCompositor: gpuCompositeOutput !== null, gpuCompositeOutput }
   }
 
-  /** Releases per-task outputs and pooled canvases after an aborted frame. */
-  const discardFrameResults = (
-    results: Array<RenderedTaskResult | null>,
-    contentCanvas: OffscreenCanvas,
-  ): void => {
+  const previewGpuLayerDevice = (): GPUDevice | null => {
+    const pipeline = itemRenderContext.gpuPipeline
+    if (renderMode !== 'preview' || !pipeline) return null
+    const device = pipeline.getDevice()
+    return isSoftwareAdapter(device.adapterInfo) ? null : device
+  }
+
+  // EmbeddableCut: only once the frame is sure to be drawn, so a frame given up
+  // leaves the canvas showing the last one.
+  const paintBackground = (): void => {
+    ctx.fillStyle = backgroundColor
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+  }
+
+  /** Releases per-task outputs' pooled canvases and textures. */
+  const discardFrameResults = (results: Array<RenderedTaskResult | null>): void => {
     for (const result of results) {
       if (!result) continue
       for (const pooledCanvas of result.poolCanvases) {
         canvasPool.release(pooledCanvas)
       }
-      if (result.gpuTexture) {
+      if (result.gpuTexture && !result.retainTexture) {
         gpu.texturePool?.release(result.gpuTexture)
       }
     }
-    canvasPool.release(contentCanvas)
   }
 
   /**
@@ -2196,6 +2271,8 @@ export async function createCompositionRenderer(
     tracksTopToBottom,
     visibleTrackIds,
     setupGpuCompositor,
+    previewGpuLayerDevice,
+    composeFramesOnGpu,
     scrubbingCache,
     ctx,
     canvas,
@@ -2215,6 +2292,7 @@ export async function createCompositionRenderer(
     lottieOverridesAreStale,
     refreshFrameRenderContext,
     resolveFrameSceneState,
+    paintBackground,
     perfMarkIfEnabled,
     getCurrentKeyframes,
     getCurrentItem,
@@ -2592,7 +2670,7 @@ export async function createCompositionRenderer(
       releaseStaleGpu()
       // EmbeddableCut: so the pool keeps every source a frame shows.
       sharedVideoExtractors.beginFrame()
-      await frameRenderPass.run(frame)
+      await runWithFrameItems(() => frameRenderPass.run(frame))
       releaseUnusedStills()
     },
 
@@ -2629,7 +2707,7 @@ export async function createCompositionRenderer(
       // A frame composed on another device can't reach the caller's encoder.
       if (gpu.isStale()) throw new Error('The GPU device was lost during the render')
       if (!sharedPreviewExtractorLease) sharedVideoExtractors.beginFrame()
-      const composite = await frameRenderPass.runGpu(frame)
+      const composite = await runWithFrameItems(() => frameRenderPass.runGpu(frame))
       itemRenderContext.gpuMediaUploads.endFrame()
       releaseUnusedStills()
       return composite
@@ -2937,6 +3015,7 @@ export async function createCompositionRenderer(
       // MB for text rasters / corner-pin warps); drop them now instead of at GC.
       itemRenderContext.textRasterCache?.clear()
       itemRenderContext.cornerPinWarpCache?.clear()
+      lastLiveItemById.clear()
 
       frameRenderPass.dispose()
       itemRenderContext.gpuMediaUploads?.destroy()

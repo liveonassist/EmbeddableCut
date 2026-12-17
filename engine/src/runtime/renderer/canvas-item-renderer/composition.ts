@@ -27,7 +27,7 @@ import type { CanvasSettings, ItemRenderContext, ItemTransform, SubCompRenderDat
 import { log } from './shared'
 import { drawContainedMediaSource } from './media-draw'
 import { resolveSubCompRenderDataForInstance } from './composition-instance'
-import { getCanvasRenderScale } from '../canvas-render-scale'
+import { getCanvasRenderScale, scaleShapeItemForCanvas } from '../canvas-render-scale'
 import { acquireScratchCanvas, releaseScratchCanvas } from '../scratch-canvas-pool'
 
 /**
@@ -371,6 +371,8 @@ export function createSubCompositionRenderContext(
     getCurrentItemSnapshot: undefined,
     // Transition participants need cleared canvases at the compound's size.
     canvasPool: {
+      width: canvasSettings.width,
+      height: canvasSettings.height,
       acquire() {
         const entry = acquireScratchCanvas(canvasSettings.width, canvasSettings.height)
         if (!entry) throw new Error('Failed to acquire a composition canvas')
@@ -465,7 +467,7 @@ export function getActiveSubCompMasks(
       )
       activeMasks.push({
         ...buildPreparedMask(effectiveMaskItem, maskTransform, subMaskSettings),
-        shape: effectiveMaskItem,
+        shape: scaleShapeItemForCanvas(effectiveMaskItem, subMaskSettings),
         transform: maskTransform,
         trackOrder: track.order,
       })

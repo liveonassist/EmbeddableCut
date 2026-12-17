@@ -20,7 +20,10 @@ function createPipelineHarness() {
     height: 1080,
   } as unknown as GPUTexture
   const { commandEncoder, device, pass, queue } = createGpuRenderPipelineMocks({
-    device: { createTexture: vi.fn(() => inputTexture) },
+    device: {
+      createTexture: vi.fn(() => inputTexture),
+      limits: { maxTextureDimension2D: 8192 },
+    },
     queue: { copyExternalImageToTexture: vi.fn() },
   })
   const pipeline = new MediaRenderPipeline(device as unknown as GPUDevice)
@@ -136,6 +139,23 @@ describe('MediaRenderPipeline', () => {
     expect(pipeline.renderSourceToTexture(source, outputTexture, params)).toBe(true)
 
     expect(device.createBindGroup).toHaveBeenCalledTimes(1)
+  })
+
+  it('turns away a source wider than the device takes textures', () => {
+    const { device, outputTexture, pipeline, queue } = createPipelineHarness()
+    const panorama = { width: 10_000, height: 2000 } as OffscreenCanvas
+
+    const rendered = pipeline.renderSourceToTexture(panorama, outputTexture, {
+      sourceWidth: 10_000,
+      sourceHeight: 2000,
+      outputWidth: 1920,
+      outputHeight: 1080,
+      destRect: { x: 0, y: 324, width: 1920, height: 384 },
+    })
+
+    expect(rendered).toBe(false)
+    expect(device.createTexture).not.toHaveBeenCalled()
+    expect(queue.submit).not.toHaveBeenCalled()
   })
 
   it('renders an existing GPU texture without uploading an external source', () => {
