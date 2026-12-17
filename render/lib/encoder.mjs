@@ -45,13 +45,27 @@ function videoFilter(name, pixelFormat) {
 }
 
 /** Rate control at `bitrate`, with a keyframe every two seconds as the browser's encoder sets. */
-function encoderArgs(name, bitrate, fps) {
+function encoderArgs(name, bitrate, fps, fast) {
   const gop = ['-g', String(Math.max(1, Math.round(fps * 2)))]
   const capped = ['-b:v', `${bitrate}`, '-maxrate', `${Math.round(bitrate * 1.5)}`]
   const buffer = ['-bufsize', `${bitrate * 2}`]
   if (name.endsWith('_nvenc'))
     return ['-preset', 'p5', '-tune', 'hq', '-rc', 'vbr', ...capped, ...buffer, ...gop]
   if (isVaapi(name)) return ['-rc_mode', 'VBR', ...capped, ...gop]
+  // A shared worker can see every core on the host. Letting x264 size its
+  // thread pool from that count can stall the frame pipe for seconds.
+  if (fast && name === 'libx264')
+    return [
+      '-preset',
+      'faster',
+      '-threads',
+      '6',
+      '-x264-params',
+      'rc-lookahead=6:sync-lookahead=0',
+      ...capped,
+      ...buffer,
+      ...gop,
+    ]
   if (name === 'libx264' || name === 'libx265')
     return ['-preset', 'medium', ...capped, ...buffer, ...gop]
   if (name === 'libsvtav1') return ['-preset', '8', '-b:v', `${bitrate}`, ...gop]
@@ -124,7 +138,7 @@ function collectTail(stream) {
  * taken a frame, so the page waits on a slow encoder rather than memory
  * filling up.
  */
-export function createVideoEncoder({ name, fps, bitrate, file }) {
+export function createVideoEncoder({ name, fps, bitrate, file, fast = false }) {
   let child = null
   let exited = null
   let tail = () => ''
@@ -137,13 +151,15 @@ export function createVideoEncoder({ name, fps, bitrate, file }) {
       spawn(
         'ffmpeg',
         [
-          ...['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', pixelFormat],
+          ...['-v', 'error', '-y'],
+          ...(fast && name === 'libx264' ? ['-threads', '1', '-filter_threads', '1'] : []),
+          ...['-f', 'rawvideo', '-pix_fmt', pixelFormat],
           ...['-s', `${width}x${height}`, '-r', String(fps)],
           ...(pixelFormat === 'yuv420p' ? COLOR_TAGS : []),
           ...['-i', 'pipe:0'],
           ...(isVaapi(name) ? ['-vaapi_device', VAAPI_DEVICE] : []),
           ...videoFilter(name, pixelFormat),
-          ...['-c:v', name, ...encoderArgs(name, bitrate, fps), ...COLOR_TAGS, '-an'],
+          ...['-c:v', name, ...encoderArgs(name, bitrate, fps, fast), ...COLOR_TAGS, '-an'],
           // NUT keeps the 1/fps time base; Matroska's milliseconds made a 24 fps
           // MP4's frames alternate 41 and 42 ms.
           ...['-flags', '+global_header', '-f', 'nut', file],

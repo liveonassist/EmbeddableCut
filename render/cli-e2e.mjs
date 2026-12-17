@@ -391,6 +391,29 @@ async function main() {
   assert.equal(browser.code, 0, browser.stderr)
   assert.equal(resultOf(browser).videoEncoder, 'webcodecs')
   await assertCuts(out('webcodecs.mp4'))
+  // A cut alone could be smart-copied. Force composition so the selected
+  // encoder has to produce the actual H.264 frames alongside the audio.
+  const fast = await runCli([
+    '--input',
+    markedBundle,
+    '--out',
+    out('fast.mp4'),
+    '--encoder',
+    'auto-fast',
+  ])
+  assert.equal(fast.code, 0, fast.stderr)
+  const preferred = fromBundle.events.find(
+    (event) => event.type === 'info' && event.videoEncoder,
+  )?.videoEncoder
+  assert.ok(preferred)
+  assert.equal(resultOf(fast).videoEncoder, preferred === 'libx264' ? 'webcodecs' : preferred)
+  assert.equal(await frames(out('fast.mp4')), CUT * 2)
+  assert.deepEqual((await streams(out('fast.mp4'))).map((stream) => stream.codec_name).sort(), [
+    'aac',
+    'h264',
+  ])
+  console.log('PASS  auto-fast keeps hardware H.264 and prefers WebCodecs over software ffmpeg')
+
   const mismatch = await runCli([
     ...['--input', bundle, '--out', out('mismatch.mp4')],
     ...['--codec', 'h264', '--encoder', 'libx265'],
