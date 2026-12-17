@@ -812,6 +812,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
           scrubRequestedFrameRef.current = targetFrame
           void resumeScrubLoopRef.current()
         }
+        renderer.onSourceRecovered(kickRerender)
 
         markPlaybackStartReadiness({ rendererPreloadStartedMs: performance.now() })
         const onPriorityMediaReady = () => {

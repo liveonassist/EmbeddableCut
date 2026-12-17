@@ -440,6 +440,11 @@
 
           splitAfterCanvasRef.current = canvas
           splitAfterRendererRef.current = renderer
+          renderer.onSourceRecovered(() => {
+            if (stageColorGradeComparisonMode === 'split') {
+              requestSplitAfterFrame(comparisonTargetFrame)
+            }
+          })
           if ('warmGpuPipeline' in renderer) {
             void renderer.warmGpuPipeline()
           }

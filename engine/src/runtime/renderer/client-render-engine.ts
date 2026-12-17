@@ -1357,15 +1357,19 @@ export async function createCompositionRenderer(
   const MEDIABUNNY_DISABLE_THRESHOLD = 4
   const PREWARM_FAILURE_DISABLE_THRESHOLD = 3
   const inFlightInitByItem = new Map<string, Promise<boolean>>()
+  const sourceRecoveryListeners = new Set<() => void>()
   // A source whose open failed can open on the pool's retry, after its items
   // gave up asking for it: they decode from it again.
   const stopSourceRecovery = sharedVideoExtractors.onSourceRecovered((src) => {
-    for (const itemId of videoItemIdsBySource.get(src) ?? []) {
+    const itemIds = videoItemIdsBySource.get(src)
+    if (!itemIds?.size) return
+    for (const itemId of itemIds) {
       useMediabunny.add(itemId)
       mediabunnyDisabledItems.delete(itemId)
       mediabunnyFailureCountByItem.delete(itemId)
       mediabunnyInitFailureCountByItem.delete(itemId)
     }
+    for (const listener of sourceRecoveryListeners) listener()
   })
 
   function syncVideoItemRegistration(videoItem: VideoItem): void {
@@ -3097,6 +3101,17 @@ export async function createCompositionRenderer(
       )
     },
 
+    /**
+     * Calls `listener` when a source this renderer's videos read opens on the
+     * pool's retry, after frames were drawn without them.
+     */
+    onSourceRecovered(listener: () => void): () => void {
+      sourceRecoveryListeners.add(listener)
+      return () => {
+        sourceRecoveryListeners.delete(listener)
+      }
+    },
+
     setNonBlockingVideoFrameTolerance(toleranceSeconds: number | undefined) {
       nonBlockingVideoFrameToleranceSeconds =
         toleranceSeconds === undefined
@@ -3267,6 +3282,7 @@ export async function createCompositionRenderer(
       isDisposed = true
       inFlightInitByItem.clear()
       stopSourceRecovery()
+      sourceRecoveryListeners.clear()
 
       // Clean up mediabunny video extractors
       for (const [itemId, src] of videoSourceByItemId) {

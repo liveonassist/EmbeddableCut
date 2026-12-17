@@ -119,6 +119,9 @@ const rendererMockState = vi.hoisted(() => {
     updateInput: ReturnType<typeof vi.fn>
     resize: ReturnType<typeof vi.fn>
     setDomVideoElementProvider: ReturnType<typeof vi.fn>
+    onSourceRecovered: ReturnType<typeof vi.fn>
+    /** Calls the listeners `onSourceRecovered` took, as a source opening on a retry does. */
+    recoverSource: () => void
     wasLastRenderAborted: ReturnType<typeof vi.fn>
     getScrubbingCache: () => null
     dispose: ReturnType<typeof vi.fn>
@@ -132,6 +135,7 @@ const rendererMockState = vi.hoisted(() => {
     const prewarmFrame = vi.fn(async (frame: number) => {
       void frame
     })
+    const recoveryListeners = new Set<() => void>()
     const renderer: RendererMock = {
       preload: vi.fn(async () => {}),
       renderFrame: vi.fn(async () => {}),
@@ -145,6 +149,13 @@ const rendererMockState = vi.hoisted(() => {
       updateInput: vi.fn(() => true),
       resize: vi.fn(),
       setDomVideoElementProvider: vi.fn(),
+      onSourceRecovered: vi.fn((listener: () => void) => {
+        recoveryListeners.add(listener)
+        return () => recoveryListeners.delete(listener)
+      }),
+      recoverSource: () => {
+        for (const listener of recoveryListeners) listener()
+      },
       wasLastRenderAborted: vi.fn(() => false),
       getScrubbingCache: () => null,
       dispose: vi.fn(),
@@ -251,6 +262,7 @@ function createRendererDouble(
     vi.fn(async (_frame: number) => {
       void _frame
     })
+  const recoveryListeners = new Set<() => void>()
   return {
     preload: overrides.preload ?? vi.fn(async () => {}),
     renderFrame: overrides.renderFrame ?? vi.fn(async () => {}),
@@ -266,6 +278,13 @@ function createRendererDouble(
     updateInput: overrides.updateInput ?? vi.fn(() => true),
     resize: overrides.resize ?? vi.fn(),
     setDomVideoElementProvider: overrides.setDomVideoElementProvider ?? vi.fn(),
+    onSourceRecovered: vi.fn((listener: () => void) => {
+      recoveryListeners.add(listener)
+      return () => recoveryListeners.delete(listener)
+    }),
+    recoverSource: () => {
+      for (const listener of recoveryListeners) listener()
+    },
     wasLastRenderAborted: overrides.wasLastRenderAborted ?? vi.fn(() => false),
     getScrubbingCache: overrides.getScrubbingCache ?? (() => null),
     dispose: overrides.dispose ?? vi.fn(),
@@ -2083,6 +2102,63 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
       expect(getDisplayedFrame()).toBe(24)
       expect(scrubCanvas.style.visibility).toBe('visible')
     })
+  })
+
+  it('renders the paused frame again when a source of the overlay opens on a retry', async () => {
+    await setSingleVideoItemAtFrame({
+      id: 'item-effected',
+      effects: [
+        {
+          id: 'effect-sepia',
+          enabled: true,
+          effect: { type: 'gpu-effect', gpuEffectType: 'gpu-sepia', params: { amount: 0.5 } },
+        },
+      ],
+    })
+    const { renderer, scrubCanvas } = await renderReadySingleRendererPreview(24, {
+      expectedDisplayedFrame: 24,
+    })
+    renderer.invalidateFrameCache.mockClear()
+    renderer.renderFrame.mockClear()
+
+    await act(() => renderer.recoverSource())
+
+    await waitFor(() => {
+      expect(renderer.invalidateFrameCache).toHaveBeenCalledWith({ frames: [24] })
+      expect(renderer.renderFrame).toHaveBeenCalledWith(24)
+      expect(scrubCanvas.style.visibility).toBe('visible')
+    })
+  })
+
+  it('renders the split comparison after frame again when its source opens on a retry', async () => {
+    await setSingleVideoItemAtFrame({
+      id: 'item-graded',
+      effects: [
+        {
+          id: 'effect-grade',
+          enabled: true,
+          effect: {
+            type: 'gpu-effect',
+            gpuEffectType: 'gpu-color-wheels',
+            params: { exposure: 0.5, contrast: 1.2 },
+          },
+        },
+      ],
+    })
+    await renderReadySingleRendererPreview(24, { expectedDisplayedFrame: 24 })
+    await act(() => {
+      useGizmoStore.getState().setColorGradeComparisonMode('split')
+    })
+    const after = await waitFor(() => {
+      const renderer = rendererMockState.instances[1]
+      expect(renderer?.renderFrame).toHaveBeenCalledWith(24)
+      return renderer!
+    })
+    after.renderFrame.mockClear()
+
+    await act(() => after.recoverSource())
+
+    await waitFor(() => expect(after.renderFrame).toHaveBeenCalledWith(24))
   })
 
   it('renders split grade comparison with preview-only color effects disabled', async () => {

@@ -829,6 +829,32 @@ describe('updateInput', () => {
     }
   })
 
+  it('tells a renderer when a source of its videos opens on a retry, and no other', async () => {
+    decodeVideosAsLabels()
+    vi.mocked(SharedVideoExtractorPool.prototype.initSource).mockRestore()
+    vi.spyOn(VideoFrameExtractor.prototype, 'init')
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true)
+    const failing = await createPreview(input([track('v1', 0, [video('clip', 'blob:late')])]))
+    const opening = await createPreview(input([track('v1', 0, [video('clip', 'blob:ready')])]))
+    const recovered = { failing: vi.fn(), opening: vi.fn() }
+    failing.renderer.onSourceRecovered(recovered.failing)
+    opening.renderer.onSourceRecovered(recovered.opening)
+    vi.useFakeTimers()
+    try {
+      await failing.renderer.renderFrame(0)
+      await opening.renderer.renderFrame(0)
+      expect(failing.canvas.content).toEqual([])
+      expect(opening.canvas.content).toEqual(['fill:#000000:640x360', 'video:blob:ready@0'])
+
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(recovered.failing).toHaveBeenCalledTimes(1)
+      expect(recovered.opening).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("draws a clip's new media once its id resolves, and never the old media", async () => {
     decodeVideosAsLabels()
     for (const version of ['a', 'b']) {
