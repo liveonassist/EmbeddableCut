@@ -154,6 +154,17 @@ export function clampToAdjacentItems(
       }
     }
   } else if (handle === 'start' && trimAmount < 0) {
+    // Past frame zero the start stays pinned and the extra duration grows right.
+    if (trimAmount < -item.from) {
+      const extra = clampToAdjacentItems(
+        item,
+        'end',
+        -trimAmount - item.from,
+        allItems,
+        transitionLinkedIds,
+      )
+      trimAmount = -(item.from + extra)
+    }
     // Extending left — find nearest item that ends at or before our current start
     let nearestEnd = -Infinity
     for (const other of allItems) {

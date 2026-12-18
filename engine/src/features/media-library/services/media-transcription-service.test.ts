@@ -165,7 +165,7 @@ function mockQueuedTranscriptionSources() {
     fileLastModified: 123,
   }))
   getMediaFileMock.mockImplementation(
-    async (mediaId: string) => sourceById[mediaId as keyof typeof sourceById],
+    async ({ id }: { id: keyof typeof sourceById }) => sourceById[id],
   )
 }
 
@@ -1220,8 +1220,7 @@ describe('mediaTranscriptionService.transcribeMedia', () => {
     fetchMock.mockRestore()
   })
 
-  it('reuses a cached conformed wav without starting a new conform job', async () => {
-    const sourceFile = new File(['pcm'], 'clip.aif', { type: 'audio/aiff' })
+  it('reuses a cached conformed wav without loading the source or starting a new job', async () => {
     const conformedBlob = new Blob(['wav'], { type: 'audio/wav' })
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
       ok: true,
@@ -1235,11 +1234,11 @@ describe('mediaTranscriptionService.transcribeMedia', () => {
       codec: 'pcm-s16be',
       fileLastModified: 123,
     })
-    getMediaFileMock.mockResolvedValue(sourceFile)
     resolvePreviewAudioConformUrlMock.mockResolvedValue('blob:cached-conformed-audio')
 
     await mediaTranscriptionService.transcribeMedia('media-1')
 
+    expect(getMediaFileMock).not.toHaveBeenCalled()
     expect(startPreviewAudioConformMock).not.toHaveBeenCalled()
     expect(resolvePreviewAudioConformUrlMock).toHaveBeenCalledWith('media-1')
     expect(transcribeMock).toHaveBeenCalledTimes(1)

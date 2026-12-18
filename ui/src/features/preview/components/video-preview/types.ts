@@ -16,7 +16,7 @@ export interface VideoPreviewProps {
   chrome?: PreviewOverlayChrome
 }
 
-export type PreviewOverlayChrome = 'edit' | 'color'
+export type PreviewOverlayChrome = 'edit' | 'color' | 'none'
 
 export interface PreviewItemsSnapshot {
   items: TimelineItem[]

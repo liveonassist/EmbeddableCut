@@ -65,6 +65,7 @@ import {
 import { seedMediaLibrary } from './seed-media'
 import { useMediaLibraryStore } from '@/features/media-library/stores/media-library-store'
 import { abortableStep, throwIfRenderAborted } from './render-abort'
+import { needsWebGpu } from '@/runtime/renderer/canvas-effects'
 import { gpuFallbackFindings, type GpuEffectsPolicy } from './gpu-effects-policy'
 import {
   buildMediaMetadataMap,
@@ -554,9 +555,9 @@ async function detectWebGpu(): Promise<boolean> {
 }
 
 const hasEnabledEffects = (items: Array<{ effects?: ItemEffect[] }>): boolean =>
-  items.some((item) => item.effects?.some((effect) => effect.enabled))
+  items.some((item) => item.effects?.some(needsWebGpu))
 
-/** Whether the render needs WebGPU: GPU effects have no Canvas2D fallback. */
+/** Whether any effect lacks a Canvas2D fallback. */
 function compositionUsesGpuEffects(
   composition: CompositionInputProps,
   compositions: SubComposition[],
@@ -567,8 +568,8 @@ function compositionUsesGpuEffects(
 }
 
 /**
- * Verify WebGPU is available when the project needs it. GPU effects can't fall
- * back to Canvas2D, so rendering them without WebGPU would silently drop them —
+ * Verify WebGPU is available when the project needs it. Rendering effects
+ * without a Canvas2D fallback would silently drop them —
  * fail loudly instead. Transitions DO have a Canvas2D fallback, so a missing
  * GPU there is only a warning.
  *

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { flushSync } from 'svelte'
 import { afterEach, expect, it } from 'vite-plus/test'
 import {
@@ -61,6 +61,29 @@ afterEach(() => {
   useEditorStore.getState().setMixerFloating(false)
   useItemsStore.getState().setTracks([])
   useTimelineCommandStore.getState().clearHistory()
+})
+
+it('replaces the meters with the docked mixer in the same render', async () => {
+  render(AudioMeterPanel)
+  await fireEvent.keyDown(screen.getByRole('button', { name: 'Panel mode' }), { key: 'Enter' })
+  const mixer = await screen.findByRole('menuitem', { name: 'Mixer' })
+  flushSync(() => mixer.click())
+
+  expect(screen.getByRole('complementary', { name: 'Audio mixer' })).toBeInTheDocument()
+  expect(screen.queryByRole('complementary', { name: 'Audio meter' })).toBeNull()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Panel mode' })).toHaveFocus())
+})
+
+it('docks the mixer when selected from Meters with a floating mixer open', async () => {
+  useEditorStore.getState().setMixerFloating(true)
+  render(AudioMeterPanel)
+  const meters = screen.getByRole('complementary', { name: 'Audio meter' })
+  await fireEvent.keyDown(meters.querySelector('button')!, { key: 'Enter' })
+  await fireEvent.click(await screen.findByRole('menuitem', { name: 'Mixer' }))
+
+  expect(meters).not.toBeInTheDocument()
+  expect(screen.getByRole('complementary', { name: 'Audio mixer' })).toBeInTheDocument()
+  expect(useEditorStore.getState().mixerFloating).toBe(false)
 })
 
 it('undoes and redoes a fader drag in step with the command before it', async () => {

@@ -44,6 +44,7 @@ interface UsePreviewViewModelParams {
   project: PreviewProjectDimensions
   containerSize: PreviewContainerDimensions
   suspendOverlay: boolean
+  embedded?: boolean
   itemsSnapshot: {
     items: TimelineItem[]
     itemsByTrackId: Record<string, TimelineItem[]>
@@ -51,7 +52,7 @@ interface UsePreviewViewModelParams {
 }
 
 export function usePreviewViewModel(params: () => UsePreviewViewModelParams) {
-  const { project, containerSize, suspendOverlay, itemsSnapshot } = $derived(params())
+  const { project, containerSize, suspendOverlay, embedded, itemsSnapshot } = $derived(params())
   const playerContainerRef: { current: HTMLDivElement | null } = { current: null }
   const backgroundRef: { current: HTMLDivElement | null } = { current: null }
   let playerContainerRect = $state.raw<DOMRect | null>(null)
@@ -101,13 +102,19 @@ export function usePreviewViewModel(params: () => UsePreviewViewModelParams) {
   const containerHeight = $derived(containerSize.height)
   const projectWidth = $derived(project.width)
   const projectHeight = $derived(project.height)
-  const playerSize = $derived.by(() =>
-    getPreviewPlayerSize({
+  const playerSize = $derived.by(() => {
+    // Hosts position their own controls over the picture. Fit it to the exact
+    // bounds, without the monitor's zoom or whole-unit pixel snapping.
+    if (embedded && containerWidth && containerHeight) {
+      const scale = Math.min(containerWidth / projectWidth, containerHeight / projectHeight)
+      return { width: projectWidth * scale, height: projectHeight * scale }
+    }
+    return getPreviewPlayerSize({
       sourceSize: { width: projectWidth, height: projectHeight },
       containerSize: { width: containerWidth, height: containerHeight },
       zoom: zoom.current,
-    }),
-  )
+    })
+  })
 
   const needsOverflow = $derived.by(() =>
     getPreviewNeedsOverflow({ playerSize, containerSize, zoom: zoom.current }),
@@ -162,6 +169,7 @@ export function usePreviewViewModel(params: () => UsePreviewViewModelParams) {
   })
 
   const handleBackgroundClick = (event: MouseEvent) => {
+    if (embedded) return
     if (isMaskEditingActive.current) {
       event.stopPropagation()
       return

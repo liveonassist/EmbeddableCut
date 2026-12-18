@@ -72,7 +72,6 @@
     width: 780,
     height: 660,
   }
-  const importAudioMixerView = () => import('./audio-mixer-view.svelte')
 
   function getTrackEditContext(trackId: string) {
     const itemsState = useItemsStore.getState()
@@ -91,14 +90,14 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte'
+  import { onDestroy, tick, untrack } from 'svelte'
   import { useFeatures } from '../../../extensions/feature-gate.svelte'
   import { sidechainPanel, showSidechain, sidechainReduction } from '@/shared/state/sidechain.svelte'
   import { activeSidechains } from '@/shared/utils/track-sidechain'
   import SidechainPanel from './audio-meter-panel/sidechain-panel.svelte'
   import { createSubscriber } from 'svelte/reactivity'
   import Check from '@lucide/svelte/icons/check'
-  import MoreHorizontal from '@lucide/svelte/icons/ellipsis'
+  import MoreVertical from '@lucide/svelte/icons/ellipsis-vertical'
   import { select } from '$lib/store.svelte'
   import { t } from '$lib/i18n.svelte'
   import {
@@ -144,6 +143,7 @@
     resolveCompiledAudioMeterSources,
     type AudioMeterCompositionLookup,
   } from './audio-meter-utils'
+  import AudioMixerView from './audio-mixer-view.svelte'
   import type { AudioMixerTrack } from './audio-mixer-view/types'
   import type { AudioEqPatch } from './properties-sidebar/clip-panel/audio-eq-types'
   import AudioEqPanelSurface from './audio-meter-panel/audio-eq-panel-surface.svelte'
@@ -152,6 +152,19 @@
   let panelMode: PanelMode = $state('meter')
   let eqPanelTarget: EqPanelTarget | null = $state.raw(null)
   const mixerFloating = select(useEditorStore, (s) => s.mixerFloating)
+
+  const modeTriggers: { docked?: HTMLButtonElement; floating?: HTMLButtonElement } = {}
+
+  async function selectPanel(mode: PanelMode | 'floating') {
+    const floating = mode === 'floating'
+    panelMode = floating ? 'mixer' : mode
+    if (floating !== mixerFloating.current) useEditorStore.getState().setMixerFloating(floating)
+
+    // Switching views removes the button the menu would normally restore focus to.
+    await tick()
+    modeTriggers[floating ? 'floating' : 'docked']?.focus({ preventScroll: true })
+  }
+
   let trackSnapshotVersion = $state(0)
   let eqDetachedWindow: Window | null = $state.raw(null)
 
@@ -848,41 +861,36 @@
 </script>
 
 <!-- Mode dropdown (shared across both views) -->
-{#snippet modeDropdown()}
+{#snippet modeDropdown(location?: 'docked' | 'floating')}
   <DropdownMenu>
     <DropdownMenuTrigger>
       {#snippet child({ props })}
         <button
           {...props}
+          bind:this={modeTriggers[location ?? 'docked']}
           class="h-5 w-5 shrink-0 flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
           aria-label={t('editor.audioMeters.panelMode')}
           data-tooltip={t('editor.audioMeters.panelMode')}
         >
-          <MoreHorizontal size={14} />
+          <MoreVertical size={14} />
         </button>
       {/snippet}
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" class="min-w-[120px]">
-      <DropdownMenuItem onSelect={() => (panelMode = 'meter')}>
+      <DropdownMenuItem onSelect={() => selectPanel('meter')}>
         <span class="w-4 inline-flex items-center justify-start">
-          {#if panelMode === 'meter'}<Check class="h-3.5 w-3.5" />{/if}
+          {#if !mixerFloating.current && panelMode === 'meter'}<Check class="h-3.5 w-3.5" />{/if}
         </span>
         {t('editor.audioMeters.meters')}
       </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => (panelMode = 'mixer')}>
+      <DropdownMenuItem onSelect={() => selectPanel('mixer')}>
         <span class="w-4 inline-flex items-center justify-start">
-          {#if panelMode === 'mixer'}<Check class="h-3.5 w-3.5" />{/if}
+          {#if !mixerFloating.current && panelMode === 'mixer'}<Check class="h-3.5 w-3.5" />{/if}
         </span>
         {t('editor.audioMeters.mixer')}
       </DropdownMenuItem>
       <DropdownMenuSeparator />
-      <DropdownMenuItem
-        onSelect={() => {
-          const floating = useEditorStore.getState().mixerFloating
-          if (!floating) panelMode = 'mixer'
-          useEditorStore.getState().setMixerFloating(!floating)
-        }}
-      >
+      <DropdownMenuItem onSelect={() => selectPanel(mixerFloating.current ? panelMode : 'floating')}>
         <span class="w-4 inline-flex items-center justify-start">
           {#if mixerFloating.current}<Check class="h-3.5 w-3.5" />{/if}
         </span>
@@ -893,26 +901,24 @@
 {/snippet}
 
 {#snippet mixerView(docked: boolean)}
-  {#await importAudioMixerView() then { default: AudioMixerView }}
-    <AudioMixerView
-      tracks={mixerTracks}
-      {perTrackLevels}
-      masterEstimate={estimate}
-      isPlaying={isMeterActive}
-      {masterVolumeDb}
-      masterMuted={muted.current}
-      onMasterVolumeChange={handleMasterVolumeChange}
-      onMasterMuteToggle={toggleMute}
-      onTrackVolumeChange={handleTrackVolumeChange}
-      onTrackMuteToggle={handleTrackMuteToggle}
-      onTrackSoloToggle={handleTrackSoloToggle}
-      onTrackEqToggle={handleTrackEqToggle}
-      onBusEqToggle={handleBusEqToggle}
-      {busEqEnabled}
-      headerExtra={docked ? modeDropdown : undefined}
-      expanded={!docked}
-    />
-  {/await}
+  <AudioMixerView
+    tracks={mixerTracks}
+    {perTrackLevels}
+    masterEstimate={estimate}
+    isPlaying={isMeterActive}
+    {masterVolumeDb}
+    masterMuted={muted.current}
+    onMasterVolumeChange={handleMasterVolumeChange}
+    onMasterMuteToggle={toggleMute}
+    onTrackVolumeChange={handleTrackVolumeChange}
+    onTrackMuteToggle={handleTrackMuteToggle}
+    onTrackSoloToggle={handleTrackSoloToggle}
+    onTrackEqToggle={handleTrackEqToggle}
+    onBusEqToggle={handleBusEqToggle}
+    {busEqEnabled}
+    headerExtra={docked ? modeDropdown : undefined}
+    expanded={!docked}
+  />
 {/snippet}
 
 {#if duckTarget}
@@ -949,10 +955,10 @@
       minWidth={200}
       minHeight={280}
       storageKey={FLOATING_MIXER_STORAGE_KEY}
-      onClose={() => useEditorStore.getState().setMixerFloating(false)}
-      headerExtra={modeDropdown}
+      onClose={() => selectPanel(panelMode)}
       autoWidth
     >
+      {#snippet headerExtra()}{@render modeDropdown('floating')}{/snippet}
       {@render mixerView(false)}
     </FloatingPanel>
   {/if}

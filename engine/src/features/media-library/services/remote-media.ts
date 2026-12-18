@@ -211,11 +211,15 @@ export function resolveRemoteMediaUrl(media: MediaMetadata): Promise<string> {
  * A URL asset's whole file, for jobs that need every byte (transcription,
  * analysis, bundles). Playback and rendering never need this: they read ranges.
  */
-export async function fetchRemoteMediaFile(media: MediaMetadata): Promise<Blob> {
+export async function fetchRemoteMediaFile(
+  media: MediaMetadata,
+  signal?: AbortSignal,
+): Promise<Blob> {
   const url = await resolveRemoteMediaUrl(media)
   const remote = getObjectUrlSourceMetadata(url)?.remote ?? { cacheKey: remoteCacheKeyOf(media) }
   // As a range, so blocks other readers already fetched come from the cache.
   const response = await createRemoteFetch(remote, { purpose: 'analysis' })(url, {
+    signal,
     headers: { Range: 'bytes=0-' },
   })
   if (!response.ok) throw new Error(`Fetching ${media.fileName} failed: HTTP ${response.status}`)

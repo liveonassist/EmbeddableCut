@@ -69,7 +69,7 @@
 
   const handleClass = $derived(
     cn(
-      'absolute h-2.5 w-2.5 -translate-x-1/2 rounded-[2px] border transition-opacity cursor-ew-resize touch-none before:absolute before:-inset-[9px] before:content-[""] after:absolute after:left-1/2 after:top-full after:-translate-x-1/2 after:border-l-[3px] after:border-r-[3px] after:border-t-[4px] after:border-l-transparent after:border-r-transparent focus-visible:outline-none',
+      'absolute h-2.5 w-2.5 -translate-x-1/2 rounded-[2px] border transition-opacity cursor-ew-resize touch-none before:absolute before:-inset-x-[9px] before:-top-1 before:-bottom-1 before:content-[""] after:absolute after:left-1/2 after:top-full after:-translate-x-1/2 after:border-l-[3px] after:border-r-[3px] after:border-t-[4px] after:border-l-transparent after:border-r-transparent focus-visible:outline-none',
       'border-slate-950/70 bg-white after:border-t-white/90 shadow-[0_0_0_1px_rgba(15,23,42,0.25)]',
       densityPointerClass,
       handleVisibilityClass,

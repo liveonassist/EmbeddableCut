@@ -318,6 +318,28 @@
     background-color: oklch(var(--timeline-bg));
   }
 
+  .panel-resize-grip::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 3px;
+    height: 2rem;
+    border-radius: var(--radius);
+    background-color: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+    transition: background-color 150ms;
+  }
+
+  .panel-resize-grip[data-direction='vertical']::before {
+    width: 2rem;
+    height: 3px;
+  }
+
+  .panel-resize-grip:is(:hover, :active, :focus-visible, [aria-pressed='true'])::before {
+    background-color: var(--primary);
+  }
+
   /* Subtle glow for active elements */
   .glow-primary {
     box-shadow: 0 0 12px oklch(var(--primary) / 0.3);

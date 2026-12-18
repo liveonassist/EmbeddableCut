@@ -10,6 +10,7 @@ import { usePlaybackStore } from '@/shared/state/playback'
 import { usePreviewBridgeStore } from '@/shared/state/preview-bridge'
 import {
   updateEffect,
+  updateItemTransform,
   useCompositionsStore,
   useItemsStore,
   useTimelineSettingsStore,
@@ -1877,6 +1878,40 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
     expect(secondOptions?.useProxyMedia).toBe(true)
   })
 
+  it('repaints a settled scrub frame on a flip and a restored rotation snapshot', async () => {
+    const id = 'item-flipped'
+    await setSingleVideoItemAtFrame({ id, transform: { rotation: 0 } })
+    const { scrubCanvas } = await renderPreviewAfterInitialSeek()
+    await setScrubFrameAndWaitVisible(scrubCanvas, 47)
+    await act(() => usePlaybackStore.getState().setPreviewFrame(null))
+    const renderer = await waitForSingleRendererFrame(47, scrubCanvas, {
+      expectedDisplayedFrame: 47,
+    })
+    const [, , , options] = createCompositionRendererMock.mock.calls[0] as unknown as [
+      unknown,
+      unknown,
+      unknown,
+      { getLiveItemSnapshot: (itemId: string) => TimelineItem },
+    ]
+    const painted: TimelineItem['transform'][] = []
+    renderer.renderFrame.mockImplementation(async (frame: number) => {
+      if (frame === 47) painted.push(options.getLiveItemSnapshot(id).transform)
+    })
+
+    await act(() => updateItemTransform(id, { flipHorizontal: true }))
+    await waitFor(() => expect(painted.at(-1)).toEqual({ rotation: 0, flipHorizontal: true }))
+    const beforeRotate = useItemsStore.getState().items
+    await act(() => updateItemTransform(id, { rotation: 90 }))
+    await waitFor(() => expect(painted.at(-1)).toEqual({ rotation: 90, flipHorizontal: true }))
+
+    // Undo restores the earlier items, without a gizmo preview or a seek.
+    await act(() => useItemsStore.getState().setItems(beforeRotate))
+    await waitFor(() => expect(painted.at(-1)).toEqual({ rotation: 0, flipHorizontal: true }))
+    expect(getDisplayedFrame()).toBe(47)
+    expect(scrubCanvas.style.visibility).toBe('visible')
+    expect(renderer.updateInput).not.toHaveBeenCalled()
+  })
+
   it('reuses the active fast-scrub renderer for committed transform updates on gpu-effect clips', async () => {
     setSingleVideoTrack()
     useItemsStore.getState().setItems([
@@ -1943,50 +1978,7 @@ describe('VideoPreview sync behavior', { timeout: 45_000 }, () => {
     renderer.renderFrame.mockClear()
     renderer.dispose.mockClear()
 
-    await act(() => {
-      useItemsStore.getState().setItems([
-        {
-          id: 'item-halftone',
-          type: 'video',
-          trackId: 'track-video',
-          from: 0,
-          durationInFrames: 120,
-          src: 'blob:mock-video',
-          transform: {
-            x: 120,
-            y: 0,
-            width: 1920,
-            height: 1080,
-            rotation: 0,
-            opacity: 1,
-          },
-          effects: [
-            {
-              id: 'effect-halftone',
-              enabled: true,
-              effect: {
-                type: 'gpu-effect',
-                gpuEffectType: 'gpu-halftone',
-                params: {
-                  patternType: 'dots',
-                  dotSize: 8,
-                  spacing: 7,
-                  angle: 107,
-                  intensity: 0.4,
-                  invert: false,
-                  size: 0.2,
-                  radius: 0.89,
-                  contrast: 0.38,
-                  grainOverlay: 0.29,
-                  grainSize: 0.35,
-                  grainMixer: 0.22,
-                },
-              },
-            },
-          ],
-        } as unknown as TimelineItem,
-      ])
-    })
+    await act(() => updateItemTransform('item-halftone', { x: 120 }))
 
     await waitFor(() => {
       expect(renderer.invalidateFrameCache).toHaveBeenCalledWith({

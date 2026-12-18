@@ -9,6 +9,7 @@ import type { ItemEffect, GpuEffect } from '@/types/effects'
 import type { AdjustmentItem, TimelineItem } from '@/types/timeline'
 import { createLogger } from '@/shared/logging/logger'
 import type { EffectsPipeline, GpuEffectInstance } from '@/infrastructure/gpu-effects'
+import { paintFrameBlurred } from '@/infrastructure/browser/canvas-blur'
 import { applyMasks, type MaskCanvasSettings } from './canvas-masks'
 import type { CanvasPool } from './canvas-pool'
 import { resolveAnimatedColorEffects } from '@/runtime/renderer/deps/keyframes-contract'
@@ -257,6 +258,21 @@ export function combineEffects(
   return combined
 }
 
+export function needsWebGpu(effect: ItemEffect): boolean {
+  return effect.enabled && effect.effect.gpuEffectType !== 'gpu-gaussian-blur'
+}
+
+// Consecutive Gaussian passes add their variances. The shader's radius spans three sigma.
+function canvasBlurSigma(effects: ItemEffect[]): number {
+  let variance = 0
+  for (const { enabled, effect } of effects) {
+    if (!enabled || effect.gpuEffectType !== 'gpu-gaussian-blur') continue
+    const radius = Number(effect.params.radius ?? 10)
+    if (radius >= 0.5 && Number.isFinite(radius)) variance += (radius / 3) ** 2
+  }
+  return Math.sqrt(variance)
+}
+
 // ============================================================================
 // Main Effect Application
 // ============================================================================
@@ -289,12 +305,18 @@ function applyAllEffects(
     return null
   }
 
-  // Draw source content
+  if (!gpuPipeline) {
+    const sigma = canvasBlurSigma(effects)
+    if (sigma > 0) paintFrameBlurred(ctx, sigma, (target) => target.drawImage(sourceCanvas, 0, 0))
+    else ctx.drawImage(sourceCanvas, 0, 0)
+    return null
+  }
+
   ctx.drawImage(sourceCanvas, 0, 0)
 
   // Apply GPU shader effects (zero-copy canvas→GPU→canvas path)
   const gpuInstances = getGpuEffectInstances(effects, frame / canvas.fps)
-  if (gpuInstances.length > 0 && gpuPipeline) {
+  if (gpuInstances.length > 0) {
     const deferredCanvas = applyGpuEffects(ctx, canvas, gpuInstances, gpuPipeline)
     if (deferredCanvas) return deferredCanvas
   }

@@ -56,6 +56,21 @@ describe('GlobalTooltip', () => {
     expect(tooltip).toHaveAttribute('data-visible', 'false')
   })
 
+  it('flips and shifts the measured hint inside the viewport at a corner', () => {
+    vi.useFakeTimers()
+    const box = renderWithTrigger('<button data-tooltip="Panel mode"></button>')!.parentElement!
+    const button = document.querySelector('button')!
+    button.getBoundingClientRect = () => new DOMRect(window.innerWidth - 24, 4, 20, 20)
+    box.getBoundingClientRect = () => new DOMRect(0, 0, 100, 28)
+
+    fireEvent.pointerOver(button)
+    vi.advanceTimersByTime(300)
+    flushSync()
+
+    expect(box.style.left).toBe(`${window.innerWidth - 108}px`)
+    expect(box.style.top).toBe('28px')
+  })
+
   it('listens inside the shadow root it renders in', () => {
     vi.useFakeTimers()
     const host = document.createElement('div')

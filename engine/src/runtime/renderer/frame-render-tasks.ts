@@ -10,6 +10,7 @@ import {
   combineEffects,
   getAdjustmentLayerEffects,
   getGpuEffectInstances,
+  needsWebGpu,
   renderEffectsFromMaskedSource,
   type AdjustmentLayerWithTrackOrder,
 } from './canvas-effects'
@@ -309,8 +310,8 @@ export async function renderPreparedItem(
     const hasGpu = combinedEffects.some((e) => e.enabled && e.effect.type === 'gpu-effect')
     if (hasGpu && !itemRenderContext.gpuPipeline) {
       itemRenderContext.gpuPipeline = await gpu.ensureEffects()
-      if (!itemRenderContext.gpuPipeline) {
-        getLog().warn('GPU pipeline init failed — GPU effects will be skipped')
+      if (!itemRenderContext.gpuPipeline && combinedEffects.some(needsWebGpu)) {
+        getLog().warn('GPU pipeline init failed — skipping effects without a canvas fallback')
       }
     }
     const { source, poolCanvases } = await renderEffectsFromMaskedSource(

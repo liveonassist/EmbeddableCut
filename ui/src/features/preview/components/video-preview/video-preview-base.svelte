@@ -113,7 +113,8 @@
   const previewViewModel = usePreviewViewModel(() => ({
     project,
     containerSize,
-    suspendOverlay,
+    suspendOverlay: suspendOverlay || overlayChrome === 'none',
+    embedded: overlayChrome === 'none',
     itemsSnapshot,
   }))
   const {
@@ -959,6 +960,7 @@
 {/snippet}
 
 <PreviewStage
+  embedded={overlayChrome === 'none'}
   backgroundRef={stageBackgroundRef}
   {playerRef}
   {scrubCanvasRef}
@@ -982,7 +984,7 @@
   onFrameChange={handleStageFrameChange}
   onPlayStateChange={handlePlayStateChange}
   {setPlayerContainerRefCallback}
-  {perfPanel}
-  {comparisonOverlay}
-  {overlayControls}
+  perfPanel={overlayChrome === 'none' ? undefined : perfPanel}
+  comparisonOverlay={overlayChrome === 'none' ? undefined : comparisonOverlay}
+  overlayControls={overlayChrome === 'none' ? undefined : overlayControls}
 />

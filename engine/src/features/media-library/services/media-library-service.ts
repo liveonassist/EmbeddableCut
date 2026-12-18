@@ -1912,13 +1912,15 @@ class MediaLibraryService {
   /**
    * Get media file as Blob object
    *
-   * Supports both storage types:
-   * - 'handle': Reads from user's disk via FileSystemFileHandle (instant)
-   * - 'opfs': Reads from Origin Private File System (legacy/fallback)
+   * Pass the record for library-only assets. A URL asset downloads its whole
+   * file through the host's resolver; `signal` cancels that read.
    *
    * @throws FileAccessError if permission denied or file missing
    */
-  async getMediaFile(idOrMedia: string | MediaMetadata): Promise<Blob | null> {
+  async getMediaFile(
+    idOrMedia: string | MediaMetadata,
+    signal?: AbortSignal,
+  ): Promise<Blob | null> {
     const held = getSessionMediaBlob(typeof idOrMedia === 'string' ? idOrMedia : idOrMedia.id)
     if (held) return held
     const media = typeof idOrMedia === 'string' ? await getMediaDB(idOrMedia) : idOrMedia
@@ -1931,7 +1933,7 @@ class MediaLibraryService {
     // URL media: fetched whole, through the host's headers and URL renewal.
     if (media.storageType === 'url' && media.remote) {
       const { fetchRemoteMediaFile } = await import('./remote-media')
-      return fetchRemoteMediaFile(media)
+      return fetchRemoteMediaFile(media, signal)
     }
 
     // Workspace-folder storage (durable, cross-origin source of truth).

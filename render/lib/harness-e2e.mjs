@@ -413,7 +413,7 @@ async function run({ label, launch, ignoredErrors }) {
                   enabled: true,
                   effect: {
                     type: 'gpu-effect',
-                    gpuEffectType: 'gpu-gaussian-blur',
+                    gpuEffectType: 'gpu-box-blur',
                     params: { radius: 12 },
                   },
                 },

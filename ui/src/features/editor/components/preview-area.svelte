@@ -402,7 +402,7 @@
   <div
     role="presentation"
     {onmousedown}
-    class="w-1.5 cursor-col-resize hover:bg-primary/50 active:bg-primary/70 bg-border transition-colors flex-shrink-0 relative group"
+    class="panel-resize-grip w-1.5 cursor-col-resize bg-border flex-shrink-0 relative group"
   >
     {#if showReset}
       <button

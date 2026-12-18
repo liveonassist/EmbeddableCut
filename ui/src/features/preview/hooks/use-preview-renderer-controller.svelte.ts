@@ -58,6 +58,7 @@ import {
   type FrameRange,
 } from '@/shared/utils/frame-invalidation'
 import { usePreviewCaptureBridge } from './use-preview-capture-bridge.svelte'
+import { canRetainSnapshotForTransformChanges } from './use-transform-stable-items-snapshot.svelte'
 
 const logger = createLogger('VideoPreview')
 
@@ -1032,19 +1033,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     })
   })
 
-  $effect(() => {
-    const previousVisualState = previousVisualStateRef.current
-    previousVisualStateRef.current = {
-      tracks: fastScrubScaledTracks,
-      keyframes: fastScrubScaledKeyframes,
-    }
-
-    const visualInvalidationRanges = collectVisualInvalidationRanges({
-      previousTracks: previousVisualState.tracks,
-      nextTracks: fastScrubScaledTracks,
-      previousKeyframes: previousVisualState.keyframes,
-      nextKeyframes: fastScrubScaledKeyframes,
-    })
+  const invalidateVisualRanges = (visualInvalidationRanges: FrameRange[]) => {
     if (visualInvalidationRanges.length === 0) {
       return
     }
@@ -1061,11 +1050,14 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     const bgRendererMatchesStructure =
       bgTransitionRendererInputKeyRef.current === fastScrubRendererInputKey
 
+    const invalidationRequest = { ranges: visualInvalidationRanges }
+    if (liveScopeCaptureInputKeyRef.current === fastScrubRendererInputKey) {
+      liveScopeCaptureRendererRef.current?.invalidateFrameCache(invalidationRequest)
+    }
     if (!scrubRendererMatchesStructure && !bgRendererMatchesStructure) {
       return
     }
 
-    const invalidationRequest = { ranges: visualInvalidationRanges }
     if (scrubRenderer && scrubRendererMatchesStructure) {
       scrubRenderer.invalidateFrameCache(invalidationRequest)
     }
@@ -1105,7 +1097,48 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     ) {
       resumeScrubLoopAfterEffects(targetFrame)
     }
+  }
+
+  $effect(() => {
+    const previousVisualState = previousVisualStateRef.current
+    previousVisualStateRef.current = {
+      tracks: fastScrubScaledTracks,
+      keyframes: fastScrubScaledKeyframes,
+    }
+
+    invalidateVisualRanges(
+      collectVisualInvalidationRanges({
+        previousTracks: previousVisualState.tracks,
+        nextTracks: fastScrubScaledTracks,
+        previousKeyframes: previousVisualState.keyframes,
+        nextKeyframes: fastScrubScaledKeyframes,
+      }),
+    )
   })
+
+  // Transform-only commits (including undo) keep the tracks above stable. The
+  // DOM player reads them live, but a settled scrub canvas can still cover it.
+  $effect(() =>
+    useItemsStore.subscribe(({ items: next }, { items: previous }) => {
+      if (next === previous) return
+      if (
+        !scrubRendererRef.current &&
+        !bgTransitionRendererRef.current &&
+        !liveScopeCaptureRendererRef.current
+      ) {
+        return
+      }
+      if (!canRetainSnapshotForTransformChanges(previous, next)) return
+
+      const ranges: FrameRange[] = []
+      for (const [index, item] of next.entries()) {
+        if (item.transform !== previous[index]?.transform) {
+          ranges.push({ startFrame: item.from, endFrame: item.from + item.durationInFrames })
+        }
+      }
+      invalidateVisualRanges(normalizeFrameRanges(ranges))
+    }),
+  )
 
   $effect(() => {
     const wasResolving = previousIsResolvingRef.current

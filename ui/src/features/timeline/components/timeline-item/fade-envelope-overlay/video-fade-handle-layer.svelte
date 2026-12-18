@@ -1,6 +1,5 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
-  import { EDITOR_LAYOUT_CSS_VALUES } from '@/config/editor-layout'
   import type { AudioFadeHandle } from '@/features/timeline/utils/audio-fade'
   import VideoFadeHandles from '../video-fade-handles.svelte'
   import type { VideoFadeEditState } from '../use-fade-editors.svelte'
@@ -38,10 +37,8 @@
 </script>
 
 {#if isVisualFadeItem}
-  <div
-    class="absolute inset-x-0 bottom-0 z-30 pointer-events-none"
-    style:top={EDITOR_LAYOUT_CSS_VALUES.timelineClipLabelRowHeight}
-  >
+  <!-- Keep fades at the top corners so their hit areas leave the edges free for trims. -->
+  <div class="absolute inset-0 z-30 pointer-events-none">
     <VideoFadeHandles
       {trackLocked}
       {activeTool}

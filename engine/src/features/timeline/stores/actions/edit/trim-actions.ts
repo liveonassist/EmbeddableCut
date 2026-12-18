@@ -239,14 +239,9 @@ function applySynchronizedTrim(
   }
 
   const anchorAfter = useItemsStore.getState().itemById[id]
-  const actualTrimAmount =
-    handle === 'start'
-      ? anchorAfter
-        ? anchorAfter.from - anchorBefore.from
-        : 0
-      : anchorAfter
-        ? anchorAfter.durationInFrames - anchorBefore.durationInFrames
-        : 0
+  // At frame zero the start stays put while earlier source frames grow the clip.
+  const durationDelta = anchorAfter ? anchorAfter.durationInFrames - anchorBefore.durationInFrames : 0
+  const actualTrimAmount = handle === 'start' ? -durationDelta : durationDelta
 
   if (actualTrimAmount !== 0) {
     for (const synchronizedItem of synchronizedItems) {
@@ -394,7 +389,7 @@ export function rippleTrimItem(id: string, handle: 'start' | 'end', trimDelta: n
           }
         }
       } else {
-        const actual = trimmed.from - oldFrom
+        const actual = item.durationInFrames - trimmed.durationInFrames
         if (actual !== 0) {
           store._moveItem(id, oldFrom)
           for (const syncedItem of synced) {

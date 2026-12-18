@@ -3,14 +3,11 @@
   type TooltipSide = 'top' | 'bottom' | 'left' | 'right'
 
   interface TooltipState {
-    visible: boolean
+    trigger: HTMLElement | null
     // Skip the open delay + entrance animation when another tooltip was visible
     // moments ago — moving across a toolbar should feel instant after the first.
     instant: boolean
     text: string
-    x: number
-    y: number
-    side: TooltipSide
   }
 
   // How long after a tooltip hides that the next one opens instantly (no delay,
@@ -18,12 +15,13 @@
   const INSTANT_WINDOW_MS = 300
   const SHOW_DELAY_MS = 300
 
-  // Transform based on side for proper positioning
-  const transforms: Record<TooltipSide, string> = {
-    top: 'translate(-50%, -100%)',
-    bottom: 'translate(-50%, 0)',
-    left: 'translate(-100%, -50%)',
-    right: 'translate(0, -50%)',
+  const SIDE_OFFSET = 4
+  const EDGE = 8
+  const opposite: Record<TooltipSide, TooltipSide> = {
+    top: 'bottom',
+    bottom: 'top',
+    left: 'right',
+    right: 'left',
   }
 
   // Transform origin based on side (where tooltip "points" to)
@@ -50,14 +48,8 @@
    * the host's document never sees the editor's elements.
    */
 
-  let tooltipState = $state<TooltipState>({
-    visible: false,
-    instant: false,
-    text: '',
-    x: 0,
-    y: 0,
-    side: 'top',
-  })
+  let tooltipState = $state.raw<TooltipState>({ trigger: null, instant: false, text: '' })
+  let position = $state.raw({ x: 0, y: 0, side: 'top' as TooltipSide })
   let tooltip = $state<HTMLDivElement | null>(null)
   let timeout: ReturnType<typeof setTimeout> | null = null
   // Timestamp of the last hide, used to decide whether the next tooltip should
@@ -66,42 +58,52 @@
 
   function showTooltip(element: HTMLElement, instant: boolean) {
     const text = element.getAttribute('data-tooltip')
-    if (!text) return
+    if (!text || !element.isConnected) return
+    tooltipState = { trigger: element, instant, text }
+  }
 
-    const rect = element.getBoundingClientRect()
-    const side = (element.getAttribute('data-tooltip-side') || 'top') as TooltipSide
-    const sideOffset = 4 // Match Radix default sideOffset
+  $effect(() => {
+    const { trigger } = tooltipState
+    const box = tooltip
+    if (!trigger || !box) return
 
-    let x: number
-    let y: number
+    const place = () => {
+      const rect = trigger.getBoundingClientRect()
+      const { width, height } = box.getBoundingClientRect()
+      const space = {
+        top: rect.top,
+        bottom: window.innerHeight - rect.bottom,
+        left: rect.left,
+        right: window.innerWidth - rect.right,
+      }
+      let side = (trigger.dataset.tooltipSide || 'top') as TooltipSide
+      const needed = side === 'left' || side === 'right' ? width : height
+      if (space[side] < needed + SIDE_OFFSET + EDGE && space[opposite[side]] > space[side]) {
+        side = opposite[side]
+      }
 
-    switch (side) {
-      case 'bottom':
-        x = rect.left + rect.width / 2
-        y = rect.bottom + sideOffset
-        break
-      case 'left':
-        x = rect.left - sideOffset
-        y = rect.top + rect.height / 2
-        break
-      case 'right':
-        x = rect.right + sideOffset
-        y = rect.top + rect.height / 2
-        break
-      case 'top':
-      default:
-        x = rect.left + rect.width / 2
-        y = rect.top - sideOffset
-        break
+      let x = rect.left + (rect.width - width) / 2
+      let y = rect.top + (rect.height - height) / 2
+      if (side === 'left') x = rect.left - width - SIDE_OFFSET
+      if (side === 'right') x = rect.right + SIDE_OFFSET
+      if (side === 'top') y = rect.top - height - SIDE_OFFSET
+      if (side === 'bottom') y = rect.bottom + SIDE_OFFSET
+      position = {
+        x: Math.max(EDGE, Math.min(x, window.innerWidth - width - EDGE)),
+        y: Math.max(EDGE, Math.min(y, window.innerHeight - height - EDGE)),
+        side,
+      }
     }
 
-    tooltipState = { visible: true, instant, text, x, y, side }
-  }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  })
 
   function hideTooltip() {
     lastHiddenAt = Date.now()
     // Reset instant so the exit always fades, even if it opened instantly.
-    tooltipState = { ...tooltipState, visible: false, instant: false }
+    tooltipState = { ...tooltipState, trigger: null, instant: false }
   }
 
   function clearPending() {
@@ -197,9 +199,11 @@
 <div
   bind:this={tooltip}
   style:position="fixed"
-  style:left="{tooltipState.x}px"
-  style:top="{tooltipState.y}px"
-  style:transform={transforms[tooltipState.side]}
+  style:left="{position.x}px"
+  style:top="{position.y}px"
+  style:width="max-content"
+  style:max-width="calc(100vw - {2 * EDGE}px)"
+  style:overflow-wrap="anywhere"
   style:z-index="50"
   style:pointer-events="none"
 >
@@ -209,10 +213,11 @@
        hovers snap (duration 0) via the instant flag. -->
   <div
     role="tooltip"
-    aria-hidden={!tooltipState.visible}
-    data-visible={tooltipState.visible}
+    aria-hidden={!tooltipState.trigger}
+    data-visible={!!tooltipState.trigger}
     class="overflow-hidden rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground opacity-0 scale-[0.97] transition-[opacity,transform] ease-out-strong data-[visible=true]:opacity-100 data-[visible=true]:scale-100"
-    style:transform-origin={origins[tooltipState.side]}
+    style:max-height="calc(100vh - {2 * EDGE}px)"
+    style:transform-origin={origins[position.side]}
     style:transition-duration={tooltipState.instant ? '0ms' : '125ms'}
   >
     {tooltipState.text}

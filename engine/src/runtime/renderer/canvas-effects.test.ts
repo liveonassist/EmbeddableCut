@@ -173,6 +173,31 @@ describe('renderEffectsFromMaskedSource', () => {
     })
   })
 
+  it('combines enabled Gaussian passes on the canvas without WebGPU', async () => {
+    const source = { width: 320, height: 180 } as OffscreenCanvas
+    const canvas = { width: 320, height: 180 } as OffscreenCanvas
+    const filters: string[] = []
+    const ctx = createMock2dContext(canvas)
+    Object.setPrototypeOf(ctx, { filter: 'none' })
+    ctx.save = vi.fn()
+    ctx.restore = vi.fn()
+    ctx.drawImage = () => filters.push(ctx.filter)
+    const blur = (radius: number, enabled = true): ItemEffect => ({
+      id: String(radius),
+      enabled,
+      effect: { type: 'gpu-effect', gpuEffectType: 'gpu-gaussian-blur', params: { radius } },
+    })
+    await renderEffectsFromMaskedSource(
+      { width: 320, height: 180, acquire: () => ({ canvas, ctx }) },
+      source,
+      [blur(9), blur(30, false), blur(12)],
+      [],
+      0,
+      { width: 320, height: 180, fps: 30 },
+    )
+    expect(filters).toEqual(['blur(5px)'])
+  })
+
   it('uploads the source itself to a batching pipeline, without a canvas of its own', async () => {
     const sourceCanvas = { width: 1920, height: 1080 } as OffscreenCanvas
     const effectCanvas = { width: 1920, height: 1080 } as OffscreenCanvas

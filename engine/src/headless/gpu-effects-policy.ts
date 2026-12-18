@@ -3,8 +3,8 @@
 /**
  * What a render does with GPU effects where WebGPU is unavailable.
  *
- * - `'require'`, the default: refuse to render. GPU effects have no Canvas2D
- *   fallback, and a server render must not quietly drop them.
+ * - `'require'`, the default: refuse to render effects with no Canvas2D fallback
+ *   rather than quietly drop them.
  * - `'skip-if-unavailable'`: render without them, as the editor's preview does
  *   in that browser, and say so with a `WEBGPU_EFFECTS_SKIPPED` warning.
  */

@@ -174,6 +174,26 @@ describe('linked edit tools', () => {
     })
   })
 
+  it('reveals earlier source at frame zero without losing sync or running into the next clip', () => {
+    const timing = { sourceStart: 30, sourceEnd: 90, sourceDuration: 120 }
+    useItemsStore.getState().setItems([
+      makeVideoItem(timing),
+      makeAudioItem(timing),
+      makeAudioItem({ id: 'next', from: 70, linkedGroupId: undefined }),
+    ])
+
+    trimItemStart('video-1', -20)
+
+    for (const id of ['video-1', 'audio-1']) {
+      expect(useItemsStore.getState().itemById[id]).toMatchObject({
+        from: 0,
+        durationInFrames: 70,
+        sourceStart: 20,
+        sourceEnd: 90,
+      })
+    }
+  })
+
   it('clamps a linked end trim to the closest neighbor on every companion track', () => {
     useItemsStore.getState().setItems([
       makeVideoItem(),

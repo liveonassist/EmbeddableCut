@@ -9,6 +9,7 @@
 
 
   interface PreviewStageProps {
+    embedded?: boolean
     backgroundRef: { current: HTMLDivElement | null }
     playerRef: { current: PlayerRef | null }
     scrubCanvasRef: { current: HTMLCanvasElement | null }
@@ -64,7 +65,7 @@
   import { getPreviewDisplayCanvasStyle } from '@/features/preview/utils/preview-display-canvas'
   import { getPreviewPixelSnapOffset } from '@/features/preview/utils/preview-pixel-snap'
   import DomTextScrubOverlay from './dom-text-scrub-overlay.svelte'
-  let { backgroundRef, playerRef, scrubCanvasRef, gpuEffectsCanvasRef, needsOverflow, playerSize, playerRenderSize, overlayRenderSize, totalFrames, fps, initialFrame = 0, isResolving, isRenderedOverlayVisible, isSplitGradeAfterVisible = false, colorGradeComparisonMode = 'off', colorGradeSplitPosition = 0.5, onColorGradeSplitPositionChange, inputProps, domTextScrubInputProps, onBackgroundClick, onFrameChange, onPlayStateChange, setPlayerContainerRefCallback, perfPanel, comparisonOverlay, overlayControls }: PreviewStageProps = $props()
+  let { embedded = false, backgroundRef, playerRef, scrubCanvasRef, gpuEffectsCanvasRef, needsOverflow, playerSize, playerRenderSize, overlayRenderSize, totalFrames, fps, initialFrame = 0, isResolving, isRenderedOverlayVisible, isSplitGradeAfterVisible = false, colorGradeComparisonMode = 'off', colorGradeSplitPosition = 0.5, onColorGradeSplitPositionChange, inputProps, domTextScrubInputProps, onBackgroundClick, onFrameChange, onPlayStateChange, setPlayerContainerRefCallback, perfPanel, comparisonOverlay, overlayControls }: PreviewStageProps = $props()
 
   const useProxy = select(usePlaybackStore, (s) => s.useProxy)
   const pixelSnapAnchorRef: { current: HTMLDivElement | null } = { current: null }
@@ -308,7 +309,7 @@
 >
   <div
     class="min-w-full min-h-full grid place-items-center"
-    style:padding={`calc(${EDITOR_LAYOUT_CSS_VALUES.previewPadding} / 2)`}
+    style:padding={embedded ? undefined : `calc(${EDITOR_LAYOUT_CSS_VALUES.previewPadding} / 2)`}
     onclick={onBackgroundClick}
   >
     <div
@@ -333,13 +334,13 @@
           style:width={`${playerSize.width}px`}
           style:height={`${playerSize.height}px`}
           style:transition="none"
-          style:outline="2px solid hsl(var(--border))"
+          style:outline={embedded ? undefined : '2px solid hsl(var(--border))'}
           style:outline-offset="0"
           style:overflow="hidden"
           style:contain="paint"
           ondblclick={(event) => event.preventDefault()}
         >
-          {#if isResolving}
+          {#if !embedded && isResolving}
             <div
               class="absolute inset-0 flex items-center justify-center bg-black/50 z-20"
             >
@@ -348,7 +349,7 @@
               </p>
             </div>
           {/if}
-          {#if !isResolving && isTimelineEmpty}
+          {#if !embedded && !isResolving && isTimelineEmpty}
             <div
               class="absolute inset-0 z-10 flex items-center justify-center bg-black/35 px-6 text-center pointer-events-none"
             >

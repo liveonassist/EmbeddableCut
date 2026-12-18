@@ -709,7 +709,7 @@ async function main() {
       {
         id: 'blur',
         enabled: true,
-        effect: { type: 'gpu-effect', gpuEffectType: 'gpu-gaussian-blur', params: { radius: 12 } },
+        effect: { type: 'gpu-effect', gpuEffectType: 'gpu-box-blur', params: { radius: 12 } },
       },
     ]
     const blurredInput = {

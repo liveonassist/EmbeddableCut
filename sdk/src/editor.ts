@@ -573,7 +573,9 @@ export class Editor {
       height: project.metadata.height,
       fps: project.metadata.fps,
     })
+    // Unlike loadTimeline, direct hydration doesn't release the player's seek gate.
     await hydrateTimelineStoresFromProject(project)
+    useTimelineSettingsStore.getState().setTimelineLoading(false)
     useTimelineCommandStore.getState().clearHistory()
 
     const info = infoOf(project)

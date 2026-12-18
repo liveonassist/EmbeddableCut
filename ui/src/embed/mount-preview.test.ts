@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { flushSync, tick } from 'svelte'
-import { afterEach, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test'
 import { createEditor, type Editor } from '@embeddablecut/sdk'
 import { mountPreview, type MountedPreview } from './mount-preview'
 
@@ -56,16 +56,16 @@ describe('mountPreview', () => {
     const shadow = target.querySelector<HTMLElement>('.ec-host')!.shadowRoot!
     expect(document.querySelector('[data-player-container]')).toBeNull()
     expect(shadow.querySelector('[data-player-container]')).not.toBeNull()
-    expect(shadow.textContent).toContain('Hello preview')
+    // The hidden scrub overlay keeps a separate copy of the title.
+    const player = shadow.querySelector('[data-player-container] [data-player-container]')!
+    expect(player.textContent).toContain('Hello preview')
 
     // The text runs frames 0-59: seeking past it unmounts its sequence.
     editor.seek(90)
-    await settle()
-    expect(shadow.textContent).not.toContain('Hello preview')
+    await vi.waitFor(() => expect(player.textContent).not.toContain('Hello preview'))
 
     editor.seek(10)
-    await settle()
-    expect(shadow.textContent).toContain('Hello preview')
+    await vi.waitFor(() => expect(player.textContent).toContain('Hello preview'))
 
     await preview.unmount()
     preview = null

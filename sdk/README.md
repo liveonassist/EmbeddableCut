@@ -57,7 +57,7 @@ const probe = editor.export({ inFrame: 0, outFrame: 60, signal: controller.signa
 controller.abort() // probe rejects with an AbortError
 ```
 
-GPU effects need WebGPU, which some browsers lack (Firefox on Linux and Intel Macs, [`docs/BROWSERS.md`](../docs/BROWSERS.md)). There the preview draws the project without them, but an export refuses it rather than drop them unannounced. A host that wants the export to match the preview passes `gpuEffects: 'skip-if-unavailable'`: the effects are left out, and `warnings` carries `WEBGPU_EFFECTS_SKIPPED` for the host to tell the user. Transitions fall back to Canvas2D either way, with `WEBGPU_TRANSITION_FALLBACK`. `renderFrame` takes the same option, so a still matches the preview too.
+Gaussian blur falls back to Canvas2D. Other GPU effects need WebGPU, which some browsers lack (Firefox on Linux and Intel Macs, [`docs/BROWSERS.md`](../docs/BROWSERS.md)). There the preview draws the project without them, but an export refuses it rather than drop them unannounced. A host that wants the export to match the preview passes `gpuEffects: 'skip-if-unavailable'`: the effects are left out, and `warnings` carries `WEBGPU_EFFECTS_SKIPPED` for the host to tell the user. Transitions fall back to Canvas2D either way, with `WEBGPU_TRANSITION_FALLBACK`. `renderFrame` takes the same option, so a still matches the preview too.
 
 ```ts
 const { blob, warnings } = await editor.export({ gpuEffects: 'skip-if-unavailable' })

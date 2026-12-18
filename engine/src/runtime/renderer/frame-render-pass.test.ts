@@ -140,7 +140,7 @@ describe('FrameRenderPass.run', () => {
     const blur = {
       id: 'blur',
       enabled: true,
-      effect: { type: 'gpu-effect', gpuEffectType: 'gpu-gaussian-blur', params: { radius: 2 } },
+      effect: { type: 'gpu-effect', gpuEffectType: 'gpu-box-blur', params: { radius: 2 } },
     } as const
     const gif = { ...image('loop', 'v1'), label: 'loop.gif', effects: [blur] } as ImageItem
     const tracks = [track('v1', 0, [gif])]

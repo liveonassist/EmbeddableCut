@@ -151,8 +151,7 @@ interface QueuedTranscriptionJob {
   reject: (reason?: unknown) => void
   state: QueueState
   stream: { collect(): Promise<TranscriptSegment[]>; cancel(message?: string): void } | null
-  cancelled: boolean
-  cancelMessage: string
+  controller: AbortController
 }
 
 function sanitizeTranscriptWord(word: NonNullable<TranscriptSegment['words']>[number]) {
@@ -497,8 +496,7 @@ class MediaTranscriptionService {
       reject,
       state: 'queued',
       stream: null,
-      cancelled: false,
-      cancelMessage: TRANSCRIPTION_CANCELLED_MESSAGE,
+      controller: new AbortController(),
     }
   }
 
@@ -515,11 +513,10 @@ class MediaTranscriptionService {
   }
 
   private cancelJob(job: QueuedTranscriptionJob, message: string): void {
-    job.cancelled = true
-    job.cancelMessage = message
+    job.controller.abort(new Error(message))
 
     if (job.state === 'queued') {
-      job.reject(new Error(message))
+      job.reject(job.controller.signal.reason)
       return
     }
 
@@ -535,7 +532,7 @@ class MediaTranscriptionService {
         const transcript = await this.executeTranscriptionJob(job)
         job.resolve(transcript)
       } catch (error) {
-        job.reject(error)
+        job.reject(job.controller.signal.reason ?? error)
       } finally {
         if (this.activeJob === job) {
           this.activeJob = null
@@ -556,33 +553,28 @@ class MediaTranscriptionService {
     }
   }
 
-  private throwIfCancelled(job: QueuedTranscriptionJob): void {
-    if (job.cancelled) {
-      throw new Error(job.cancelMessage)
-    }
-  }
-
   private async executeTranscriptionJob(job: QueuedTranscriptionJob): Promise<MediaTranscript> {
     const mediaId = job.mediaId
+    const { signal } = job.controller
     const { mediaLibraryService } = await importMediaLibraryService()
     const media = await mediaLibraryService.getMedia(mediaId)
     if (!media) {
       throw new Error(`Media not found: ${mediaId}`)
     }
-    this.throwIfCancelled(job)
+    signal.throwIfAborted()
 
     if (!media.mimeType.startsWith('audio/') && !media.mimeType.startsWith('video/')) {
       throw new Error('Only audio and video files can be transcribed')
     }
 
-    const sourceBlob = await mediaLibraryService.getMediaFile(mediaId)
-    if (!sourceBlob) {
-      throw new Error(`Could not load media file: ${media.fileName}`)
-    }
-    this.throwIfCancelled(job)
-
-    const transcriptionBlob = await this.resolveTranscriptionBlob(media, sourceBlob)
-    this.throwIfCancelled(job)
+    const transcriptionBlob = await this.resolveTranscriptionBlob(media, async () => {
+      // A URL asset may live only in the library, not in the workspace an ID reads from.
+      const source = await mediaLibraryService.getMediaFile(media, signal)
+      signal.throwIfAborted()
+      if (!source) throw new Error(`Could not load media file: ${media.fileName}`)
+      return source
+    })
+    signal.throwIfAborted()
 
     const file =
       transcriptionBlob instanceof File
@@ -604,7 +596,7 @@ class MediaTranscriptionService {
     })
     job.stream = stream
     const segments = await stream.collect()
-    this.throwIfCancelled(job)
+    signal.throwIfAborted()
 
     const transcript: MediaTranscript = {
       id: mediaId,
@@ -690,19 +682,19 @@ class MediaTranscriptionService {
 
   private async resolveTranscriptionBlob(
     media: { id: string; fileName: string; mimeType: string; codec: string; audioCodec?: string },
-    sourceBlob: Blob,
+    loadSource: () => Promise<Blob>,
   ): Promise<Blob> {
     const transcriptionCodec = media.mimeType.startsWith('audio/')
       ? media.codec
       : (media.audioCodec ?? media.codec)
 
     if (!needsCustomAudioDecoder(transcriptionCodec)) {
-      return sourceBlob
+      return loadSource()
     }
 
     let conformedUrl = await resolvePreviewAudioConformUrl(media.id)
     if (!conformedUrl) {
-      await startPreviewAudioConform(media.id, sourceBlob)
+      await startPreviewAudioConform(media.id, await loadSource())
       conformedUrl = await resolvePreviewAudioConformUrl(media.id)
     }
 

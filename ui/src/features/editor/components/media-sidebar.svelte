@@ -1107,7 +1107,7 @@
       <div
         data-resize-handle
         onmousedown={handleResizeStart}
-        class="absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-primary/50 active:bg-primary/50 transition-colors z-10"
+        class="panel-resize-grip absolute top-0 right-0 z-10 h-full w-1.5 cursor-col-resize"
       ></div>
     {/if}
   </div>

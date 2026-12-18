@@ -104,19 +104,13 @@
       type="button"
       aria-label="Tuck mixer"
       aria-pressed={isTucked}
-      class="w-[5px] shrink-0 flex items-center justify-center cursor-col-resize select-none group border-0 bg-transparent p-0"
+      class="panel-resize-grip relative w-1.5 shrink-0 cursor-col-resize select-none border-0 bg-transparent p-0"
       onpointerdown={handlePointerDown}
       onpointermove={handlePointerMove}
       onpointerup={handlePointerUp}
       onpointercancel={handlePointerUp}
       onclick={handleClick}
-    >
-      <div
-        class="w-[2px] h-8 rounded-full transition-colors {isTucked
-          ? 'bg-primary/70 group-hover:bg-primary'
-          : 'bg-primary/30 group-hover:bg-primary/60'}"
-      ></div>
-    </button>
+    ></button>
   {/if}
 
   <!-- dB scale — always visible -->
