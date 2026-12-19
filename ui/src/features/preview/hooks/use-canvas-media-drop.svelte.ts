@@ -277,24 +277,10 @@ export function useCanvasMediaDrop(params: () => UseCanvasMediaDropParams) {
     }
 
     const effectiveProjectSize = placementProjectSize ?? projectSize
-    const { items, tracks } = useItemsStore.getState()
     const { fps } = useTimelineSettingsStore.getState()
-    const playbackState = usePlaybackStore.getState()
+    const { currentFrame } = usePlaybackStore.getState()
     const selectionState = useSelectionStore.getState()
     const durationInFrames = getDroppedMediaDurationInFrames(media, mediaType, fps)
-    const placement = findBestCanvasDropPlacement({
-      tracks,
-      items,
-      activeTrackId: selectionState.activeTrackId,
-      proposedFrame: playbackState.currentFrame,
-      durationInFrames,
-      itemType: mediaType === 'image' ? 'image' : 'video',
-    })
-
-    if (!placement) {
-      toast.warning(i18n.t('preview.canvasDrop.noCompatibleTrack'))
-      return
-    }
 
     const blobUrl = await resolveMediaUrl(media.id)
     if (!blobUrl) {
@@ -304,6 +290,26 @@ export function useCanvasMediaDrop(params: () => UseCanvasMediaDropParams) {
 
     const { mediaLibraryService } = await importMediaLibraryService()
     const thumbnailUrl = await mediaLibraryService.getThumbnailBlobUrl(media.id)
+    // A still dropped on the picture belongs over it, not in a free lane beneath the video.
+    const { items, tracks } = useItemsStore.getState()
+    const activeTrackId = selectionState.activeTrackId
+    const overlay =
+      mediaType === 'image' ? createOverlayLayerTrack({ tracks, activeTrackId }) : null
+    const placement =
+      mediaType === 'image'
+        ? overlay && { trackId: overlay.trackId, from: Math.max(0, currentFrame) }
+        : findBestCanvasDropPlacement({
+            tracks,
+            items,
+            activeTrackId,
+            proposedFrame: currentFrame,
+            durationInFrames,
+            itemType: 'video',
+          })
+    if (!placement) {
+      toast.warning(i18n.t('preview.canvasDrop.noCompatibleTrack'))
+      return
+    }
     const baseItem = buildDroppedMediaTimelineItem({
       media,
       mediaId: media.id,
@@ -332,7 +338,9 @@ export function useCanvasMediaDrop(params: () => UseCanvasMediaDropParams) {
     // Keep audio and video on separate tracks: a video dropped on the canvas
     // with embedded audio gets its audio split onto a linked audio track,
     // just like a timeline drop. Otherwise it's a plain visual placement.
-    if (placedItem.type === 'video' && media.audioCodec) {
+    if (overlay) {
+      addItemOnNewTrack(placedItem, overlay.tracks)
+    } else if (placedItem.type === 'video' && media.audioCodec) {
       addItemWithLinkedAudio(placedItem)
     } else {
       addItem(placedItem)

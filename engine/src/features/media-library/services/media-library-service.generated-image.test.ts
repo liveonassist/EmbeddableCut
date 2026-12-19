@@ -118,6 +118,12 @@ vi.mock('@/features/media-library/deps/timeline-services', () => ({
 }))
 
 import { mediaLibraryService } from './media-library-service'
+import { getWorkspaceRoot } from '@/infrastructure/storage/workspace-fs/root'
+import { releaseSessionMedia } from './session-media'
+
+vi.mock('@/infrastructure/storage/workspace-fs/root', () => ({
+  getWorkspaceRoot: vi.fn(() => ({})),
+}))
 
 describe('MediaLibraryService.importGeneratedImage', () => {
   beforeEach(() => {
@@ -126,6 +132,21 @@ describe('MediaLibraryService.importGeneratedImage', () => {
     thumbnailMocks.generateThumbnail.mockResolvedValue(
       new Blob(['thumbnail-bytes'], { type: 'image/webp' }),
     )
+  })
+
+  it('keeps the captured bytes available for deferred upload without a workspace', async () => {
+    vi.mocked(getWorkspaceRoot).mockReturnValueOnce(null)
+    const file = new File(['frame-bytes'], 'frame.png', { type: 'image/png' })
+    const still = await mediaLibraryService.importGeneratedImage(file, 'project-1', {
+      width: 1080,
+      height: 1920,
+    })
+    try {
+      expect(await mediaLibraryService.getMediaFile(still)).toBe(file)
+      expect(indexedDbMocks.writeMediaSource).not.toHaveBeenCalled()
+    } finally {
+      releaseSessionMedia(still.id)
+    }
   })
 
   it('persists a generated still to the workspace folder and associates it with the project', async () => {

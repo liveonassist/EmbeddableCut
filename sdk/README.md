@@ -45,6 +45,18 @@ editor.dispose()
 
 `apply(op | ops)` runs edit operations as one undo step: `addTrack`, `addText`, `addItem`, `addClip`, `updateItem`, `moveItem`, `removeItems`, `split`, `trimStart`, `trimEnd`, the transition, keyframe, effect and transform ops, `setInOutPoints`, and any an extension adds (`editor.operations` lists them). `addClip` plays the part of its media from `sourceStartSeconds` to `sourceEndSeconds` (all of it by default), leaving the rest to trim out to, and leaves out its sound with `audio: false`. `setInOutPoints` marks the range the editor's export offers, both points in frames with `inPoint` before `outPoint`, or both `null` to clear them; past the timeline's end they're clamped to it, as the editor's markers are (the content's end, or 10 s into a shorter timeline). `export` takes its range from `inFrame` and `outFrame`, so pass them to export that range. With `insert: true` it makes room first: the clip at `from` is split, and everything after moves later on every track that ripples (unlocked, sync lock on). An op can refer to an earlier op's result with `{ "$ref": "<callerId>#/detail/<field>" }`. `undo()`, `redo()`, `canUndo` and `canRedo` work as in the editor.
 
+### Transcript captions
+
+```ts
+if (await editor.prepareTranscript(mediaId) === 'ready') {
+  const added = await editor.addTranscriptCaptions(mediaId, [clipId])
+}
+```
+
+`prepareTranscript` reuses the media's stored transcript or runs transcription with the user's settings. It needs a workspace (OPFS by default). Cancelling the job, closing or replacing the project, or disposing the editor returns `'cancelled'`. A disabled `transcriptCaptions` with empty `cues` stays empty, so a clip can supply just the `style` for later.
+
+`addTranscriptCaptions` uses the stored transcript without starting a job. Pass a nonempty list of clip IDs: it never guesses from the selection or playhead. It leaves existing captions alone, selects the new subtitle items and returns their count. One undo removes them. If the project closes or is replaced while the transcript loads, the call rejects with `NO_PROJECT`; disposal rejects it with `EDITOR_DISPOSED`.
+
 ## Exporting
 
 `export({ settings, inFrame, outFrame, onProgress, signal })` renders the project in the browser with the same code as a server render, and returns the file with the settings it used and its `warnings`: machine-readable degradations such as `CODEC_FALLBACK`.

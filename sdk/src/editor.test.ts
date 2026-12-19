@@ -10,6 +10,10 @@ import { createEditor, type Editor } from './editor'
 import { EditorError } from './errors'
 import type { Extension } from './extensions'
 import { useSettingsStore } from '@embeddablecut/engine/features/settings/stores/settings-store'
+import { mediaLibraryService } from '@embeddablecut/engine/features/media-library/services/media-library-service'
+import { mediaTranscriptionService } from '@embeddablecut/engine/features/media-library/services/media-transcription-service'
+import { TranscribeStream } from '@embeddablecut/engine/features/media-library/transcription/browser-transcriber'
+import { useSelectionStore } from '@embeddablecut/engine/shared/state/selection/index'
 import { useCompositionsStore } from '@embeddablecut/engine/features/timeline/stores/compositions-store'
 import { createPreComp } from '@embeddablecut/engine/features/timeline/stores/actions/composition-actions'
 import {
@@ -232,6 +236,115 @@ describe('editor', () => {
       (error) => codeOf(error) === 'MEDIA_SOURCE_DISABLED',
     )
   })
+})
+
+describe('transcript captions', () => {
+  const mediaId = urlAsset.id
+
+  afterEach(() => vi.restoreAllMocks())
+
+  async function clips() {
+    const e = await newEditor({
+      workspace: asHandle(createRoot('Projects')),
+      settings: {
+        values: { defaultWhisperModel: 'whisper-small', defaultWhisperQuantization: 'q8' },
+      },
+    })
+    await e.createProject({ name: 'Clips', fps: 30 })
+    await e.loadDocument({ ...e.toDocument(), assets: [urlAsset] })
+    e.apply([
+      { op: 'addClip', mediaId },
+      { op: 'addClip', mediaId, from: 120 },
+    ])
+    const read = vi
+      .spyOn(mediaLibraryService, 'getMediaFile')
+      .mockResolvedValue(new Blob(['audio']))
+    const collect = vi.spyOn(TranscribeStream.prototype, 'collect').mockResolvedValue([
+      { text: 'Hello', start: 0, end: 1 },
+      { text: 'World', start: 2, end: 3 },
+    ])
+    return { e, read, collect, id: e.timeline.items[1]!.id }
+  }
+
+  it('prepares once, then adds styled captions only to the requested clip in one undo step', async () => {
+    const { e, id, collect } = await clips()
+    const transcriptCaptions = {
+      type: 'transcript',
+      mediaId,
+      enabled: false,
+      cues: [],
+      updatedAt: 1,
+      style: { color: '#ffcc00' },
+    }
+    e.apply({ op: 'updateItem', id, updates: { transcriptCaptions } })
+    await e.loadDocument(e.toDocument())
+    const before = e.timeline.items
+
+    expect(await e.prepareTranscript(mediaId)).toBe('ready')
+    expect(await mediaTranscriptionService.getTranscript(mediaId)).toMatchObject({
+      model: 'whisper-small',
+      quantization: 'q8',
+    })
+    expect(await e.prepareTranscript(mediaId)).toBe('ready')
+    expect(collect).toHaveBeenCalledTimes(1)
+    expect(e.timeline.items).toEqual(before)
+    expect(e.canUndo).toBe(false)
+
+    await expect(e.addTranscriptCaptions(mediaId, [])).rejects.toMatchObject({
+      code: 'OPERATION_FAILED',
+    })
+    const ids = [id]
+    const added = e.addTranscriptCaptions(mediaId, ids)
+    ids.length = 0
+    expect(await added).toBe(1)
+    const captions = e
+      .toDocument()
+      .project.timeline!.items.filter((item) => item.type === 'subtitle')
+    expect(captions).toMatchObject([{ color: '#ffcc00', source: { clipId: id, mediaId } }])
+    expect(useSelectionStore.getState().selectedItemIds).toEqual([captions[0]!.id])
+    expect(await e.addTranscriptCaptions(mediaId, [id])).toBe(0)
+    e.undo()
+    expect(e.timeline.items).toEqual(before)
+  })
+
+  it('does not start a job after disposal during the cache lookup', async () => {
+    const { e, read } = await clips()
+    vi.spyOn(mediaTranscriptionService, 'getTranscript').mockResolvedValueOnce(undefined)
+    const pending = e.prepareTranscript(mediaId)
+    e.dispose()
+    expect(await pending).toBe('cancelled')
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('cancels a running transcription when disposed', async () => {
+    const { e, read, collect } = await clips()
+    read.mockImplementationOnce(async () => {
+      e.dispose()
+      return new Blob(['audio'])
+    })
+    expect(await e.prepareTranscript(mediaId)).toBe('cancelled')
+    expect(read.mock.calls[0]![1]?.aborted).toBe(true)
+    expect(collect).not.toHaveBeenCalled()
+  })
+
+  it.each(['reload', 'dispose'])(
+    'cannot caption a replacement with identical IDs after %s',
+    async (action) => {
+      const { e, id } = await clips()
+      await e.prepareTranscript(mediaId)
+      const document = e.toDocument()
+      const pending = e.addTranscriptCaptions(mediaId, [id])
+      const rejected = expect(pending).rejects.toMatchObject({
+        code: action === 'dispose' ? 'EDITOR_DISPOSED' : 'NO_PROJECT',
+      })
+      if (action === 'dispose') e.dispose()
+      const next = action === 'dispose' ? await newEditor() : e
+      await next.loadDocument(document)
+      await rejected
+      expect(next.timeline.items).toHaveLength(2)
+      expect(next.canUndo).toBe(false)
+    },
+  )
 })
 
 describe('host policy', () => {

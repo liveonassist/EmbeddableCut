@@ -12,12 +12,14 @@ import { updateMedia as updateMediaDB } from '@/infrastructure/storage'
 import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
 import { getWorkspaceRoot } from '@/infrastructure/storage/workspace-fs/root'
 import { useMediaLibraryStore } from '../stores/media-library-store'
+import { adoptRemoteMedia } from './remote-media'
 import { releaseSessionMedia } from './session-media'
 
 /** @throws when there is no such media, or it's at a URL already. */
 export async function relocateMediaToUrl(
   mediaId: string,
   remote: RemoteMediaSource,
+  fetchable: boolean,
 ): Promise<MediaMetadata> {
   const media = useMediaLibraryStore.getState().mediaById[mediaId]
   if (!media) throw new Error(`No media ${mediaId} in the project`)
@@ -42,12 +44,14 @@ export async function relocateMediaToUrl(
     })
   }
 
+  // The preview can start resolving synchronously when the library or URL cache changes.
+  if (fetchable) adoptRemoteMedia(moved, null)
   useMediaLibraryStore.setState((state) => ({
     mediaById: { ...state.mediaById, [mediaId]: moved },
     mediaItems: state.mediaItems.map((item) => (item.id === mediaId ? moved : item)),
   }))
   // Readers holding the local URL re-resolve, now to the remote one.
-  blobUrlManager.invalidate(mediaId)
+  if (blobUrlManager.get(mediaId) !== remote.url) blobUrlManager.invalidate(mediaId)
   releaseSessionMedia(mediaId)
   return moved
 }

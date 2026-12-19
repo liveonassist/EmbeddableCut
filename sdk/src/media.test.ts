@@ -13,6 +13,8 @@ vi.mock('@embeddablecut/engine/features/media-library/services/media-processor-s
 
 import { createEditor, type Editor } from './editor'
 import { EditorError } from './errors'
+import { useMediaLibraryStore } from '@embeddablecut/engine/features/media-library/stores/media-library-store'
+import { resolveMediaUrl } from '@embeddablecut/engine/features/media-library/utils/media-resolver'
 
 let editor: Editor | null = null
 
@@ -76,6 +78,26 @@ describe('deferred uploads', () => {
     expect(document.project.timeline?.items).toEqual(items)
     expect(editor.media.pending()).toEqual([])
     expect(processMedia).toHaveBeenCalledOnce()
+  })
+
+  it('can display a fresh upload even if the next signing request would fail', async () => {
+    const resolve = vi.fn().mockRejectedValue(new Error('Offline'))
+    editor = await createEditor({ media: { resolve } })
+    await editor.createProject({ name: 'Short' })
+    const [asset] = await editor.media.addFiles([clip()])
+    const url = 'https://cdn.example.com/uploads/reaction.mp4'
+    let preview: Promise<string> | undefined
+    const stop = useMediaLibraryStore.subscribe((state) => {
+      if (state.mediaById[asset!.id]?.storageType === 'url') preview ??= resolveMediaUrl(asset!.id)
+    })
+    try {
+      await editor.media.replaceWithUrl(asset!.id, { url, fetchable: true })
+    } finally {
+      stop()
+    }
+    expect(await preview).toBe(url)
+    expect(await resolveMediaUrl(asset!.id)).toBe(url)
+    expect(resolve).not.toHaveBeenCalled()
   })
 
   it("refuses files the host's policy refuses, with its reason", async () => {

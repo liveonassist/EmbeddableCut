@@ -21,6 +21,12 @@ import {
 import { usePlaybackStore } from '@embeddablecut/engine/shared/state/playback/index'
 import { useProjectStore } from '@embeddablecut/engine/features/projects/stores/project-store'
 import { useMediaLibraryStore } from '@embeddablecut/engine/features/media-library/stores/media-library-store'
+import { mediaTranscriptionService } from '@embeddablecut/engine/features/media-library/services/media-transcription-service'
+import {
+  cancelMediaTranscriptionJob,
+  runMediaTranscriptionJob,
+} from '@embeddablecut/engine/features/media-library/services/media-transcription-runner'
+import { useSettingsStore } from '@embeddablecut/engine/features/settings/stores/settings-store'
 import { useItemsStore } from '@embeddablecut/engine/features/timeline/stores/items-store'
 import { useTransitionsStore } from '@embeddablecut/engine/features/timeline/stores/transitions-store'
 import { useKeyframesStore } from '@embeddablecut/engine/features/timeline/stores/keyframes-store'
@@ -326,6 +332,7 @@ export class Editor {
   /** Set while the loaded project is the workspace's own, which `save` writes back. */
   private workspaceProjectId: string | null = null
   private workspaceKindValue: WorkspaceKind = 'none'
+  private projectMedia = new AbortController()
   private disposed = false
 
   /** @internal Use {@link createEditor}. */
@@ -338,7 +345,7 @@ export class Editor {
     setRemoteMediaResolver(resolver)
     this.teardown.push(() => {
       setRemoteMediaResolver(null)
-      resetRemoteMedia()
+      this.resetProjectMedia()
     })
     this.media = new MediaApi(
       this.policy,
@@ -540,8 +547,7 @@ export class Editor {
 
     usePlaybackStore.getState().pause()
     this.workspaceProjectId = null
-    // What an earlier document's assets resolved to isn't what this one's do.
-    resetRemoteMedia()
+    this.resetProjectMedia()
     const project = document.project as unknown as Project
     setDetachedProject(project.id)
     const media = document.assets.map((asset) => mediaFromAssetRecord(asset))
@@ -612,7 +618,7 @@ export class Editor {
 
     usePlaybackStore.getState().pause()
     usePlaybackStore.getState().setPreviewFrame(null)
-    resetRemoteMedia()
+    this.resetProjectMedia()
     setDetachedProject(null)
     const media = useMediaLibraryStore.getState()
     media.setCurrentProject(projectId)
@@ -658,7 +664,7 @@ export class Editor {
     useMediaLibraryStore.getState().setCurrentProject(null)
     useProjectStore.getState().setCurrentProject(null)
     clearPreviewAudioCache()
-    resetRemoteMedia()
+    this.resetProjectMedia()
     clearSessionMedia()
     this.workspaceProjectId = null
     setDetachedProject(null)
@@ -852,13 +858,64 @@ export class Editor {
       // Set by the refusal listener during the ops, which narrowing can't see.
       const refusal = this.refusal as RefusedEdit | null
       if (refusal) throw new EditorError('EDIT_REFUSED', refusalMessage(refusal), refusal.items)
-      throw new EditorError(
-        'OPERATION_FAILED',
-        error instanceof Error ? error.message : String(error),
-      )
+      throw operationError(error)
     } finally {
       this.applying = false
       this.refusal = null
+    }
+  }
+
+  /** Reuses the stored transcript or transcribes the media with the user's settings. */
+  async prepareTranscript(mediaId: string): Promise<'ready' | 'cancelled'> {
+    const signal = this.requireTranscriptMedia(mediaId)
+    const cancel = () => cancelMediaTranscriptionJob(mediaId)
+    try {
+      const transcript = await mediaTranscriptionService.getTranscript(mediaId)
+      if (signal.aborted) return 'cancelled'
+      if (transcript) {
+        const store = useMediaLibraryStore.getState()
+        store.setTranscriptStatus(mediaId, 'ready')
+        store.clearTranscriptProgress(mediaId)
+        return 'ready'
+      }
+
+      const settings = useSettingsStore.getState()
+      signal.addEventListener('abort', cancel)
+      const result = await runMediaTranscriptionJob(mediaId, {
+        model: settings.defaultWhisperModel,
+        quantization: settings.defaultWhisperQuantization,
+        language: settings.defaultWhisperLanguage,
+      })
+      return signal.aborted || result.status === 'cancelled' ? 'cancelled' : 'ready'
+    } catch (error) {
+      if (signal.aborted) return 'cancelled'
+      throw operationError(error)
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  /**
+   * Adds and selects captions from the stored transcript in one undo step.
+   * Only the named clips are eligible. Existing captions are left in place.
+   * Returns the number of subtitle items added.
+   */
+  async addTranscriptCaptions(mediaId: string, clipIds: readonly string[]): Promise<number> {
+    const signal = this.requireTranscriptMedia(mediaId)
+    if (!clipIds?.length || clipIds.some((id) => !id.trim())) {
+      throw new EditorError('OPERATION_FAILED', 'Captions need explicit clip IDs')
+    }
+    try {
+      const result = await mediaTranscriptionService.insertTranscriptAsCaptions(mediaId, {
+        clipIds: [...clipIds],
+        replaceExisting: false,
+        signal,
+      })
+      return result.insertedItemCount
+    } catch (error) {
+      this.assertLive()
+      if (signal.aborted) throw new EditorError('NO_PROJECT', 'The project was closed')
+      throw operationError(error)
     }
   }
 
@@ -1045,6 +1102,24 @@ export class Editor {
     if (activeEditor === this) activeEditor = null
   }
 
+  private resetProjectMedia(): void {
+    // A replacement document can reuse every project, media and clip ID.
+    this.projectMedia.abort()
+    this.projectMedia = new AbortController()
+    resetRemoteMedia()
+  }
+
+  private requireTranscriptMedia(mediaId: string): AbortSignal {
+    this.requireProject()
+    if (!useMediaLibraryStore.getState().mediaById[mediaId]) {
+      throw new EditorError('MEDIA_NOT_FOUND', `No media ${mediaId} in the project`)
+    }
+    if (!getWorkspaceRoot()) {
+      throw new EditorError('WORKSPACE_REQUIRED', 'Transcripts need a workspace')
+    }
+    return this.projectMedia.signal
+  }
+
   /** Whether the host, or a media provider, resolves assets with this key. */
   private resolvesUrl(key: string | undefined): boolean {
     if (this.hostResolves) return true
@@ -1079,6 +1154,10 @@ async function openOpfsWorkspace(
     if (requested) throw error
     return null
   }
+}
+
+function operationError(error: unknown): EditorError {
+  return new EditorError('OPERATION_FAILED', error instanceof Error ? error.message : String(error))
 }
 
 function refusalMessage(refusal: RefusedEdit): string {

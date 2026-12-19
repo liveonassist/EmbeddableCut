@@ -526,6 +526,16 @@
         },
         {
           "parentName": "Editor",
+          "memberName": "prepareTranscript",
+          "kind": "class_method"
+        },
+        {
+          "parentName": "Editor",
+          "memberName": "addTranscriptCaptions",
+          "kind": "class_method"
+        },
+        {
+          "parentName": "Editor",
           "memberName": "canUndo",
           "kind": "class_method"
         },

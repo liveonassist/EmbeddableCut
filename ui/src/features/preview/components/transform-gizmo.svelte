@@ -73,7 +73,9 @@
   // Get animated transform using centralized hook
   const animatedTransformResult = useAnimatedTransform(() => item, () => coordParams.projectSize)
   const { transform: animatedTransform, relativeFrame } = $derived(animatedTransformResult)
-  const itemKeyframes = selectDerived(useKeyframesStore, (state) => state.keyframesByItemId[item.id])
+  // A document swap can notify the store after removing the item but before the gizmo unmounts.
+  const keyframes = selectDerived(useKeyframesStore, (state) => state.keyframesByItemId)
+  const itemKeyframes = $derived(keyframes.current[item.id])
 
   // Get current transform (use preview during interaction, or properties panel preview)
   const currentTransform = $derived.by((): Transform => {
@@ -180,7 +182,7 @@
 
   const animatedCrop = $derived.by(() => {
     if (!sourceDimensions) return undefined
-    return resolveAnimatedCrop(item.crop, itemKeyframes.current, relativeFrame, sourceDimensions)
+    return resolveAnimatedCrop(item.crop, itemKeyframes, relativeFrame, sourceDimensions)
   })
 
   const currentCrop = $derived(itemPreview?.properties?.crop ?? animatedCrop)
@@ -277,7 +279,7 @@
       const scaleStartTransform = prepareScaleStartTransform(
         currentTransform,
         item,
-        itemKeyframes.current,
+        itemKeyframes,
         itemPreview?.transform,
       )
       const startTransformSnapshot = { ...scaleStartTransform }

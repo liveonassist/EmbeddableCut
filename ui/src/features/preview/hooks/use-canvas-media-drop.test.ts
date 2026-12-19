@@ -78,7 +78,14 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
 }))
 
-let dragDataValue: { type: string; itemType?: string; label?: string } | null = null
+let dragDataValue: {
+  type: string
+  itemType?: string
+  label?: string
+  mediaType?: string
+  fileName?: string
+  mediaId?: string
+} | null = null
 
 let mediaStoreState: {
   currentProjectId: string | null
@@ -270,6 +277,30 @@ describe('useCanvasMediaDrop', () => {
         }),
       }),
     )
+  })
+
+  it('drops a library still above the picture at the playhead, not on a free lower lane', async () => {
+    const image = { ...makeImportedVideo(), fileName: 'frame.png', mimeType: 'image/png' }
+    mediaStoreState.mediaById[image.id] = image
+    dragDataValue = {
+      type: 'media-item',
+      mediaId: image.id,
+      mediaType: 'image',
+      fileName: image.fileName,
+    }
+    render(DropProbe)
+    await fireEvent.drop(screen.getByTestId('drop-target'), {
+      clientX: 640,
+      clientY: 360,
+      dataTransfer: { types: [], items: [] },
+    })
+    await waitFor(() =>
+      expect(mocks.addItemOnNewTrack).toHaveBeenCalledWith(
+        expect.objectContaining({ trackId: 'new-track-1', from: 48 }),
+        [{ id: 'new-track-1' }],
+      ),
+    )
+    expect(mocks.findBestCanvasDropPlacement).not.toHaveBeenCalled()
   })
 
   it('places a text preset on a new overlay layer at the drop position', async () => {

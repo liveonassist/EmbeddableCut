@@ -147,6 +147,10 @@ export function createRemoteResolver(
   }
 }
 
+function fetchableNow(media: UrlMedia): boolean {
+  return media.fetchable ?? (media.expiresAt !== undefined && isRemoteUrlFresh(media.expiresAt))
+}
+
 interface ProbedUrl {
   media: MediaMetadata
   resolved: ResolvedMediaSource | null
@@ -283,11 +287,15 @@ export class MediaApi {
     // The bytes are the ones just uploaded: reading the URL needn't fetch them again.
     const bytes = await this.read(id).catch(() => null)
     if (bytes) await seedRemoteMediaCache(media.key ?? cacheKeyForUrl(media.url), bytes)
-    const moved = await relocateMediaToUrl(id, {
-      url: media.url,
-      ...(media.expiresAt === undefined ? {} : { expiresAt: media.expiresAt }),
-      ...(media.key === undefined ? {} : { key: media.key }),
-    })
+    const moved = await relocateMediaToUrl(
+      id,
+      {
+        url: media.url,
+        ...(media.expiresAt === undefined ? {} : { expiresAt: media.expiresAt }),
+        ...(media.key === undefined ? {} : { key: media.key }),
+      },
+      fetchableNow(media),
+    )
     return assetRecordFromMedia(moved)
   }
 
@@ -388,8 +396,8 @@ export class MediaApi {
   /** Probes a URL into media, without putting it in the library. */
   private async probeUrl(media: UrlMedia): Promise<ProbedUrl> {
     const project = this.requireUrlProject()
-    const { fetchable, ...source } = media
-    const fresh = fetchable ?? (media.expiresAt !== undefined && isRemoteUrlFresh(media.expiresAt))
+    const { fetchable: _fetchable, ...source } = media
+    const fresh = fetchableNow(media)
     // Probe with what the host's resolver would hand a reader: its URL and headers.
     const draft = {
       id: 'probe',

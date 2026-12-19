@@ -1566,6 +1566,7 @@ class MediaLibraryService {
       logger.warn(`Failed to save generated image thumbnail for ${file.name}:`, error)
     }
 
+    if (!getWorkspaceRoot()) return this.holdInMemory(file, mediaMetadata, thumbnailBlob)
     return persistGeneratedMediaAsset({
       file,
       projectId,

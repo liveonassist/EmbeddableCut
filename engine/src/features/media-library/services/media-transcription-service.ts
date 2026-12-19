@@ -332,6 +332,8 @@ function buildSyncedTranscriptCaptionItem(
     item.mediaId !== mediaId ||
     item.transcriptCaptions?.type !== 'transcript' ||
     item.transcriptCaptions.mediaId !== mediaId ||
+    // A disabled clip with no cues only supplies a style for future captions.
+    (!item.transcriptCaptions.enabled && item.transcriptCaptions.cues.length === 0) ||
     (item.transcriptCaptions.sourceTranscriptUpdatedAt === transcript.updatedAt &&
       item.transcriptCaptions.timingVersion === TRANSCRIPT_CAPTION_TIMING_VERSION)
   ) {
@@ -620,6 +622,7 @@ class MediaTranscriptionService {
     }
 
     await saveTranscript(transcript)
+    signal.throwIfAborted()
     this.syncExistingTranscriptCaptions(mediaId, transcript)
     this.emitTranscriptChanged(mediaId)
     logger.info('Saved transcript', {
@@ -722,9 +725,10 @@ class MediaTranscriptionService {
    */
   async insertTranscriptAsCaptions(
     mediaId: string,
-    options: InsertTranscriptAsCaptionsOptions = {},
+    options: InsertTranscriptAsCaptionsOptions & { signal?: AbortSignal } = {},
   ): Promise<InsertTranscriptAsCaptionsResult> {
     const transcript = await getTranscript(mediaId)
+    options.signal?.throwIfAborted()
     if (!transcript) {
       throw new Error('No transcript found for this media item')
     }

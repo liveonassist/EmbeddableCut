@@ -25,6 +25,7 @@
   import { toast } from 'svelte-sonner'
   import Captions from '@lucide/svelte/icons/captions'
   import Film from '@lucide/svelte/icons/film'
+  import { formatTimecodeCompact } from '@/shared/utils/time-utils'
   import { joinTranscriptWords } from '@/shared/utils/transcript-text'
   import { addCaptions } from '../add-captions'
   import ChevronDown from '@lucide/svelte/icons/chevron-down'
@@ -39,6 +40,15 @@
   import X from '@lucide/svelte/icons/x'
   import { t } from '$lib/i18n.svelte'
   import { select, shallow } from '$lib/store.svelte'
+  import {
+    AlertDialog,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+  } from '@/components/ui/alert-dialog'
   import { Button } from '@/components/ui/button'
   import { Input } from '@/components/ui/input'
   import {
@@ -54,11 +64,15 @@
   import { usePlaybackStore } from '@/shared/state/playback'
   import { useClipboardStore } from '@/shared/state/clipboard'
   import { useEditorStore } from '@/shared/state/editor'
+  import { useProjectStore } from '@/features/timeline/deps/projects'
+  import { useCompositionNavigationStore } from '@/features/timeline/stores/composition-navigation-store'
   import { useItemsStore } from '@/features/timeline/stores/items-store'
+  import { useTransitionsStore } from '@/features/timeline/stores/transitions-store'
   import { useTimelineSettingsStore } from '@/features/timeline/stores/timeline-settings-store'
   import { removeTranscriptRangesFromItems } from '@/features/timeline/stores/timeline-actions'
   import {
     countIgnoredSpans,
+    type RangesByMediaId,
     totalIgnoredSeconds,
     useTranscriptIgnoreStore,
   } from '@/features/timeline/stores/transcript-ignore-store'
@@ -90,6 +104,11 @@
 
   let { active }: TranscriptEditorPanelProps = $props()
 
+  const projectId = select(useProjectStore, (s) => s.currentProject?.id)
+  const compositionId = select(useCompositionNavigationStore, (s) => s.activeCompositionId)
+  const tracks = select(useItemsStore, (s) => s.tracks)
+  const transitions = select(useTransitionsStore, (s) => s.transitions)
+  const linkedSelection = select(useEditorStore, (s) => s.linkedSelectionEnabled)
   const selectedItemIds = select(useSelectionStore, (s) => s.selectedItemIds)
   const itemById = select(useItemsStore, (s) => s.itemById)
   const allItems = select(useItemsStore, (s) => s.items)
@@ -130,17 +149,6 @@
   const requested = new Set<string>()
   let mounted = true
 
-  // Own Delete/Backspace whenever the pointer or focus is inside the panel, so
-  // the timeline's clip-delete shortcut yields to us (see use-editing-shortcuts).
-  $effect(() => {
-    setTranscriptShortcutScope.current(active && (pointerWithin || focusWithin))
-  })
-
-  $effect(() => {
-    const setScope = setTranscriptShortcutScope.current
-    return () => setScope(false)
-  })
-
   // Both keep their last array while its contents are unchanged: an edit
   // elsewhere on the timeline replaces the items arrays, and would otherwise
   // rebuild every token and reset the word selection below.
@@ -150,7 +158,10 @@
       scope === 'project'
         ? allItems.current.filter(isTranscriptableItem).toSorted((a, b) => a.from - b.from)
         : selectedItemIds.current.map((id) => itemById.current[id]).filter(isTranscriptableItem)
-    if (!shallow(next, lastTranscriptableItems)) lastTranscriptableItems = next
+    if (
+      next.length !== lastTranscriptableItems.length ||
+      next.some((item, index) => !shallow(item, lastTranscriptableItems[index]))
+    ) lastTranscriptableItems = next
     return lastTranscriptableItems
   })
 
@@ -215,9 +226,16 @@
     return keys
   })
 
-  // Reset transient UI when the document changes (clips or scope).
+  // Marks follow a source across trims and selections, but not into another timeline.
   $effect(() => {
-    void uniqueMediaIds
+    void projectId.current
+    void compositionId.current
+    return () => useTranscriptIgnoreStore.getState().clear()
+  })
+
+  // Token indices can point to different words even when the media ID is unchanged.
+  $effect(() => {
+    void tokens
     void scope
     untrack(() => {
       anchorIndex = -1
@@ -330,6 +348,7 @@
     }
     // Focus the panel so Delete/Backspace land on our handler (which marks the
     // selection) instead of leaking to the timeline.
+    event.preventDefault()
     rootEl?.focus({ preventScroll: true })
     // Capture the pointer so the drag keeps extending even when the cursor
     // outruns the words or strays into padding/gaps — pointermove then routes
@@ -376,7 +395,66 @@
     toast.success(t('transcript.captionsCopied'))
   }
 
-  function copyMedia(cut: boolean) {
+  // Only the exact edit reviewed can be confirmed. An unrelated track edit can
+  // change the ripple, and a transition can prevent splitting at a cut boundary.
+  const cutContext = $derived({
+    active,
+    scope,
+    project: projectId.current,
+    composition: compositionId.current,
+    selection: selectedItemIds.current,
+    words: selectedSlice,
+    marks: ignoreRanges.current,
+    items: allItems.current,
+    tracks: tracks.current,
+    transitions: transitions.current,
+    linked: linkedSelection.current,
+    fps: timelineFps.current,
+  })
+  let pendingCut = $state.raw<{
+    action: 'marked' | 'cut'
+    context: typeof cutContext
+    ranges: RangesByMediaId
+  } | null>(null)
+
+  // The confirmation portals outside the panel. Keep timeline shortcuts out
+  // even after both focus and the pointer have moved into the dialog.
+  const ownsShortcuts = $derived(active && (pointerWithin || focusWithin || pendingCut !== null))
+  $effect(() => {
+    setTranscriptShortcutScope.current(ownsShortcuts)
+  })
+
+  $effect(() => {
+    const setScope = setTranscriptShortcutScope.current
+    return () => setScope(false)
+  })
+
+  $effect(() => {
+    if (pendingCut && pendingCut.context !== cutContext) pendingCut = null
+  })
+
+  function requestCut(action: 'marked' | 'cut') {
+    if (!active || pendingCut) return
+    const ranges =
+      action === 'marked' ? ignoreRanges.current : buildRemovalRangesByMediaId(selectedSlice)
+    if (countIgnoredSpans(ranges) === 0) return
+    pendingCut = { action, context: cutContext, ranges }
+  }
+
+  function confirmCut() {
+    const request = pendingCut
+    pendingCut = null
+    if (!request || request.context !== cutContext) return
+    if (request.action === 'marked') handleApply()
+    else copyMedia(request.ranges)
+  }
+
+  function sourceTime(seconds: number) {
+    const ms = Math.round(seconds * 1000)
+    return `${formatTimecode(ms / 1000)}.${String(ms % 1000).padStart(3, '0')}`
+  }
+
+  function copyMedia(cut?: RangesByMediaId) {
     if (selectedSlice.length === 0) return
     const clones = buildTranscriptClipboardItems(
       selectedSlice,
@@ -394,10 +472,9 @@
       return
     }
 
-    const rangesByMediaId = buildRemovalRangesByMediaId(selectedSlice)
     const itemIds = Array.from(new Set(selectedSlice.map((token) => token.itemId)))
     try {
-      removeTranscriptRangesFromItems(itemIds, rangesByMediaId)
+      removeTranscriptRangesFromItems(itemIds, cut)
     } catch (error) {
       logger.warn('Transcript cut failed', error)
       toast.error(t('transcript.toastRemoveFailed'))
@@ -410,12 +487,16 @@
 
   // Bridge Ctrl+C / Ctrl+X to word-level copy/cut. The global clipboard hotkeys
   // fire on the capture phase before this panel sees the key, so we register a
-  // handler they consult first — claiming the keys only while the transcript tab
-  // is visible and words are selected (otherwise they copy the clip as usual).
+  // handler they consult first. Don't let Ctrl+X fall through to cutting the
+  // entire timeline clip when the panel or its confirmation owns the keyboard.
   $effect(() => {
     return registerTranscriptCopyHandler({
-      isActive: () => active && selectedSlice.length > 0,
-      copy: (cut) => cut ? copyMedia(true) : copyCaptions(),
+      isActive: () => ownsShortcuts || (active && selectedSlice.length > 0),
+      copy: (cut) => {
+        if (pendingCut) return
+        if (cut) requestCut('cut')
+        else copyCaptions()
+      },
     })
   })
 
@@ -500,12 +581,12 @@
       // delete — even with no selection (then it's simply a no-op).
       event.preventDefault()
       event.stopPropagation()
-      if (selectedKeys.size > 0) handleIgnoreToggle()
+      if (!pendingCut && !event.repeat && selectedKeys.size > 0) handleIgnoreToggle()
     } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       if (ignoredSpanCount === 0) return
       event.preventDefault()
       event.stopPropagation()
-      handleApply()
+      if (!event.repeat) requestCut('marked')
     } else if (event.key === 'Escape') {
       anchorIndex = -1
       focusIndex = -1
@@ -769,37 +850,30 @@
       class="@container flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-border bg-secondary/30 px-2 py-1.5"
     >
       <span class="min-w-0 text-xs font-medium text-foreground">
-        {t('transcript.pendingHidden', {
-          defaultValue: '{{count}} marked for deletion · {{seconds}}s',
-          count: ignoredSpanCount,
-          seconds: ignoredSeconds.toFixed(1),
-        })}
+        {t('transcript.markedMedia', { seconds: ignoredSeconds.toFixed(2) })}
       </span>
-      <div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+      <div class="flex flex-wrap items-center justify-end gap-1.5">
         <Button
           size="sm"
           variant="ghost"
           class="h-7 gap-1.5 text-muted-foreground"
           onclick={handleRestoreAll}
-          aria-label={t('transcript.restoreAll', { defaultValue: 'Restore all' })}
-          data-tooltip={t('transcript.restoreAll', { defaultValue: 'Restore all' })}
+          aria-label={t('transcript.restoreAll')}
+          data-tooltip={t('transcript.restoreAll')}
         >
           <RotateCcw class="h-3.5 w-3.5" />
           <span class="hidden @[340px]:inline">
-            {t('transcript.restoreAll', { defaultValue: 'Restore all' })}
+            {t('transcript.restoreAll')}
           </span>
         </Button>
         <Button
           size="sm"
-          class="h-7 gap-1.5"
-          onclick={handleApply}
-          aria-label={t('transcript.applyEdits', { defaultValue: 'Delete marked' })}
-          data-tooltip={t('transcript.applyEdits', { defaultValue: 'Delete marked' })}
+          variant="destructive"
+          class="h-auto min-h-7 gap-1.5 whitespace-normal py-1"
+          onclick={() => requestCut('marked')}
         >
           <Trash2 class="h-3.5 w-3.5" />
-          <span class="hidden @[340px]:inline">
-            {t('transcript.applyEdits', { defaultValue: 'Delete marked' })}
-          </span>
+          {t('transcript.deleteMarkedMedia')}
         </Button>
       </div>
     </div>
@@ -813,7 +887,7 @@
             {t('transcript.wordsSelected', { count: selectionCount })}
           </span>
           <span class="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
-            {formatTimecode(selectedSlice[0]!.startFrame / timelineFps.current)} – {formatTimecode(selectedSlice.at(-1)!.endFrame / timelineFps.current)}
+            {formatTimecodeCompact(selectedSlice[0]!.startFrame, timelineFps.current)} – {formatTimecodeCompact(selectedSlice.at(-1)!.endFrame, timelineFps.current)}
           </span>
           <Button
             variant="ghost"
@@ -853,16 +927,17 @@
           </Button>
         {/if}
       </div>
+      <p class="text-xs leading-4 text-muted-foreground">{t('transcript.captionOnlyHint')}</p>
       {#if selectionCount}
         {@const markLabel = selectionAllIgnored
-          ? t('transcript.restoreSelection', { defaultValue: 'Restore' })
-          : t('transcript.ignoreSelection', { defaultValue: 'Mark for delete' })}
+          ? t('transcript.restoreSelection')
+          : t('transcript.markMedia')}
         <div class="flex flex-wrap items-center gap-1 border-t border-border pt-2">
           <Button
             size="sm"
             variant="ghost"
             class="h-7 gap-1 px-1.5 text-xs text-muted-foreground"
-            onclick={() => copyMedia(false)}
+            onclick={() => copyMedia()}
             data-tooltip={t('transcript.copyMediaHint')}
           >
             <Film class="h-3.5 w-3.5" />
@@ -872,7 +947,7 @@
             size="sm"
             variant="ghost"
             class="h-7 gap-1 px-1.5 text-xs text-muted-foreground"
-            onclick={() => copyMedia(true)}
+            onclick={() => requestCut('cut')}
             data-tooltip={t('transcript.cutMediaHint')}
           >
             <Scissors class="h-3.5 w-3.5" />
@@ -881,22 +956,75 @@
           <Button
             size="sm"
             variant="ghost"
-            class="ml-auto h-7 gap-1 px-1.5 text-xs text-muted-foreground"
+            class="ml-auto h-auto min-h-7 gap-1 whitespace-normal px-1.5 py-1 text-xs text-muted-foreground"
             onclick={handleIgnoreToggle}
-            aria-label={markLabel}
-            data-tooltip={markLabel}
           >
             {#if selectionAllIgnored}
               <Undo2 class="h-3.5 w-3.5" />
             {:else}
               <Trash2 class="h-3.5 w-3.5" />
             {/if}
-            <span class="hidden @[340px]:inline">{markLabel}</span>
+            {markLabel}
           </Button>
         </div>
       {/if}
     </div>
   {/if}
+
+  <AlertDialog
+    bind:open={
+      () => pendingCut !== null,
+      (open) => {
+        if (!open) pendingCut = null
+      }
+    }
+  >
+    <AlertDialogContent
+      class="max-h-[90dvh] overflow-y-auto"
+      onCloseAutoFocus={(event) => {
+        event.preventDefault()
+        if (active) rootEl?.focus({ preventScroll: true })
+      }}
+    >
+      {#if pendingCut}
+        {@const marked = pendingCut.action === 'marked'}
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {marked ? t('transcript.deleteMediaTitle') : t('transcript.cutMediaTitle')}
+          </AlertDialogTitle>
+          <AlertDialogDescription class="space-y-2 text-foreground">
+            <span class="block">
+              {marked ? t('transcript.deleteMediaScope') : t('transcript.cutMediaScope')}
+            </span>
+            <span class="block">{t('transcript.rippleWarning')}</span>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <div class="min-w-0 rounded-md border border-border bg-secondary/30 p-3 text-xs">
+          <div class="mb-1 font-medium text-muted-foreground">
+            {t('transcript.sourceTime', { seconds: totalIgnoredSeconds(pendingCut.ranges).toFixed(3) })}
+          </div>
+          <ul class="max-h-[25dvh] space-y-1 overflow-y-auto">
+            {#each Object.entries(pendingCut.ranges) as [mediaId, ranges] (mediaId)}
+              {@const clip = allItems.current.find((item) => item.mediaId === mediaId)}
+              {#each ranges as range (range)}
+                <li class="flex flex-wrap justify-between gap-x-2">
+                  <span class="min-w-0 break-all">{clip?.label || mediaId}</span>
+                  <span class="font-mono">{sourceTime(range.start)} – {sourceTime(range.end)}</span>
+                </li>
+              {/each}
+            {/each}
+          </ul>
+        </div>
+        <p class="text-sm text-muted-foreground">{t('transcript.captionOnlyHint')}</p>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+          <Button variant="destructive" class="h-auto whitespace-normal" onclick={confirmCut}>
+            {marked ? t('transcript.deleteMarkedMedia') : t('transcript.cutMedia')}
+          </Button>
+        </AlertDialogFooter>
+      {/if}
+    </AlertDialogContent>
+  </AlertDialog>
 
   <TranscribeDialog
     open={transcribeDialogOpen}
