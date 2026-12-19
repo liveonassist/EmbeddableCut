@@ -18,6 +18,7 @@ function createFakeCanvas(width: number, height: number): FakeCanvas {
     height,
     draws: 0,
     getContext: () => ({
+      canvas,
       clearRect: () => {},
       drawImage: () => {
         canvas.draws += 1
@@ -52,6 +53,7 @@ describe('createPreviewPresentationGate', () => {
     let liveEditing = true
     const gate = createPreviewPresentationGate({
       getDisplayCanvas: () => display as unknown as HTMLCanvasElement,
+      getRenderSize: () => ({ width: 640, height: 360 }),
       getDisplayedFrame: () => displayedFrame,
       getPlaybackState: () => ({ currentFrame: 24, previewFrame: null, isPlaying: false }),
       isDisplayVisible: () => true,
@@ -76,6 +78,6 @@ describe('createPreviewPresentationGate', () => {
     liveEditing = false
     gate.drawToDisplay(24)
     expect(committed.frame).toBe(24)
-    expect((committed.canvas as unknown as FakeCanvas).draws).toBe(1)
+    expect(committed.canvas).toMatchObject({ width: 640, height: 360, draws: 1 })
   })
 })

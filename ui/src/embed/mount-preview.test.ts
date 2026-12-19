@@ -35,6 +35,13 @@ async function editorWithTitle(): Promise<Editor> {
       text: 'Hello preview',
       durationInFrames: 60,
     },
+    {
+      op: 'addText',
+      trackId: { $ref: 'track#/detail/trackId' },
+      text: 'Next title',
+      from: 60,
+      durationInFrames: 60,
+    },
   ])
   return created
 }
@@ -60,9 +67,10 @@ describe('mountPreview', () => {
     const player = shadow.querySelector('[data-player-container] [data-player-container]')!
     expect(player.textContent).toContain('Hello preview')
 
-    // The text runs frames 0-59: seeking past it unmounts its sequence.
+    // Seek into the second title, still within the playable timeline.
     editor.seek(90)
-    await vi.waitFor(() => expect(player.textContent).not.toContain('Hello preview'))
+    await vi.waitFor(() => expect(player.textContent).toContain('Next title'))
+    expect(player.textContent).not.toContain('Hello preview')
 
     editor.seek(10)
     await vi.waitFor(() => expect(player.textContent).toContain('Hello preview'))

@@ -521,6 +521,87 @@ describe('mediaTranscriptionService.insertTranscriptAsCaptions placement', () =>
     getTranscriptMock.mockResolvedValue(transcript)
   })
 
+  it('places copied words at their speech times on each trimmed clip, not the playhead', () => {
+    const addItems = vi.fn()
+    const setTracks = vi.fn()
+    usePlaybackStoreGetStateMock.mockReturnValue({ currentFrame: 900 })
+    timelineStateMock.mockReturnValue({
+      fps: 30,
+      tracks: [makeTrack('track-video', 0)],
+      items: [makeClip('first', 60, { sourceStart: 30, speed: 2 }), makeClip('second', 240)],
+      addItems,
+      setTracks,
+    })
+    const ids = mediaTranscriptionService.insertCaptionWords([
+      { itemId: 'first', mediaId: 'media-1', text: 'Good', sourceStart: 2, sourceEnd: 2.4 },
+      { itemId: 'first', mediaId: 'media-1', text: 'catch!', sourceStart: 2.4, sourceEnd: 3 },
+      { itemId: 'second', mediaId: 'media-1', text: 'Wow', sourceStart: 1, sourceEnd: 2 },
+    ])
+    const [track] = setTracks.mock.calls[0]![0] as TimelineTrack[]
+    expect(track).toMatchObject({ name: 'Captions', kind: 'video', order: -1 })
+    expect(addItems.mock.calls[0]![0]).toMatchObject([
+      {
+        type: 'subtitle',
+        id: ids[0],
+        trackId: track!.id,
+        from: 75,
+        durationInFrames: 15,
+        source: { clipId: 'first' },
+        cues: [{ text: 'Good catch!', startSeconds: 0, endSeconds: 0.5 }],
+      },
+      {
+        type: 'subtitle',
+        id: ids[1],
+        trackId: track!.id,
+        from: 270,
+        durationInFrames: 30,
+        source: { clipId: 'second' },
+        cues: [{ text: 'Wow' }],
+      },
+    ])
+    expect(getTranscriptMock).not.toHaveBeenCalled()
+  })
+
+  it('fills the gaps around existing captions without replacing or duplicating edits', () => {
+    const addItems = vi.fn()
+    const setTracks = vi.fn()
+    timelineStateMock.mockReturnValue({
+      fps: 30,
+      tracks: [{ ...makeTrack('captions', 0), name: 'Captions' }, makeTrack('track-video', 1)],
+      items: [
+        makeClip('clip', 30),
+        {
+          id: 'edited',
+          type: 'subtitle',
+          trackId: 'captions',
+          from: 60,
+          durationInFrames: 30,
+          source: { type: 'transcript', mediaId: 'media-1', clipId: 'clip' },
+          cues: [{ text: 'Edited' }],
+          color: '#ffffff',
+        },
+      ],
+      addItems,
+      setTracks,
+    })
+    const words = ['First', 'Second', 'Third'].map((text, index) => ({
+      text,
+      mediaId: 'media-1',
+      itemId: 'clip',
+      sourceStart: index,
+      sourceEnd: index + 1,
+    }))
+    expect(mediaTranscriptionService.insertCaptionWords([words[1]!])).toEqual([])
+    expect(addItems).not.toHaveBeenCalled()
+    mediaTranscriptionService.insertCaptionWords(words)
+    expect(addItems.mock.calls[0]![0]).toMatchObject([
+      { from: 30, trackId: 'captions', cues: [{ text: 'First' }] },
+      { from: 90, trackId: 'captions', cues: [{ text: 'Third' }] },
+    ])
+    expect(setTracks).not.toHaveBeenCalled()
+    expect(removeTimelineItemsExactMock).not.toHaveBeenCalled()
+  })
+
   it('takes over virtual captions with their edited cues and style', async () => {
     const clip = makeClip('clip-1', 0, {
       transcriptCaptions: {

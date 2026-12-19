@@ -36,7 +36,17 @@ interface ItemsClipboard {
   originalIds: string[]
 }
 
+/** Source times survive a playhead move, a trim or moving the clip before paste. */
+export interface CaptionWord {
+  itemId: string
+  mediaId: string
+  text: string
+  sourceStart: number
+  sourceEnd: number
+}
+
 interface ClipboardState {
+  captionWords: readonly CaptionWord[] | null
   /** Copied transition properties (null if none copied) */
   transitionClipboard: TransitionClipboard | null
   /** Copied timeline items (null if none copied) */
@@ -44,6 +54,7 @@ interface ClipboardState {
 }
 
 interface ClipboardActions {
+  copyCaptionWords: (words: readonly CaptionWord[]) => void
   /** Copy transition properties to clipboard */
   copyTransition: (data: TransitionClipboard) => void
   /** Clear the transition clipboard */
@@ -74,13 +85,16 @@ type ClipboardStore = ClipboardState & ClipboardActions
  * - Paste items: Read itemsClipboard and create new items at playhead
  */
 export const useClipboardStore = create<ClipboardStore>((set, get) => ({
-  // Initial state
+  captionWords: null,
+  copyCaptionWords: (words) => {
+    if (words.length) set({ captionWords: words, itemsClipboard: null, transitionClipboard: null })
+  },
   transitionClipboard: null,
   itemsClipboard: null,
 
   // Transition actions
   copyTransition: (data) => {
-    set({ transitionClipboard: data })
+    set({ transitionClipboard: data, captionWords: null })
   },
 
   clearTransitionClipboard: () => {
@@ -110,6 +124,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     })
 
     set({
+      captionWords: null,
       itemsClipboard: {
         items: serializedItems,
         referenceFrame,
@@ -120,7 +135,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   },
 
   clearItemsClipboard: () => {
-    set({ itemsClipboard: null })
+    set({ itemsClipboard: null, captionWords: null })
   },
 
   hasItemsClipboard: () => {

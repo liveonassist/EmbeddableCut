@@ -4,6 +4,7 @@ import {
   getTranscriptMediaIds,
   saveTranscript,
 } from '@/infrastructure/storage'
+import type { CaptionWord } from '@/shared/state/clipboard'
 import { usePlaybackStore } from '@/shared/state/playback'
 import { useSelectionStore } from '@/shared/state/selection'
 import { createLogger } from '@/shared/logging/logger'
@@ -77,6 +78,14 @@ const SENTENCE_END_PATTERN = /[.!?。！？]$/
 const DEFAULT_QUANTIZATION = DEFAULT_WHISPER_QUANTIZATION
 
 type CaptionableClip = AudioItem | VideoItem
+interface CaptionTarget {
+  clip: CaptionableClip
+  mediaId: string
+  segments: MediaTranscriptSegment[]
+  /** Only a full transcript can replace earlier captions or inherit their edited cues. */
+  transcriptUpdatedAt?: number
+}
+
 interface InsertTranscriptAsCaptionsOptions {
   clipIds?: readonly string[]
   replaceExisting?: boolean
@@ -644,12 +653,7 @@ class MediaTranscriptionService {
     // an older transcript snapshot.
     const compositionsState = useCompositionsStore.getState()
     for (const composition of compositionsState.compositions) {
-      const synced = syncTranscriptCaptionItems(
-        composition.items,
-        mediaId,
-        transcript,
-        sourceCues,
-      )
+      const synced = syncTranscriptCaptionItems(composition.items, mediaId, transcript, sourceCues)
       if (synced.updatedClipCount === 0) continue
       compositionsState.updateComposition(composition.id, { items: synced.items })
       updatedClipCount += synced.updatedClipCount
@@ -666,9 +670,7 @@ class MediaTranscriptionService {
       return synced.updatedClipCount > 0 ? { ...stash, items: synced.items } : stash
     }
     const nextStashStack = navigationState.stashStack.map(syncStash)
-    const nextMainHolder = navigationState.mainHolder
-      ? syncStash(navigationState.mainHolder)
-      : null
+    const nextMainHolder = navigationState.mainHolder ? syncStash(navigationState.mainHolder) : null
     if (updatedStashedClipCount > 0) {
       useCompositionNavigationStore.setState({
         stashStack: nextStashStack,
@@ -726,8 +728,71 @@ class MediaTranscriptionService {
     if (!transcript) {
       throw new Error('No transcript found for this media item')
     }
-    return asOneUndoStep('ADD_CAPTIONS', () =>
-      this.placeTranscriptCaptions(mediaId, transcript, options),
+    const clips = this.resolveCaptionTargetClips(mediaId, options.clipIds)
+    if (!clips.length) {
+      throw new Error('Select a clip for this media, or place one on the timeline first')
+    }
+    const targets = clips.map((clip) => ({
+      clip,
+      mediaId,
+      segments: transcript.segments,
+      transcriptUpdatedAt: transcript.updatedAt,
+    }))
+    const { ids, removedItemCount } = asOneUndoStep('ADD_CAPTIONS', () =>
+      this.placeTranscriptCaptions(targets, options),
+    )
+    return { insertedItemCount: ids.length, removedItemCount }
+  }
+
+  /** Place only the chosen words, timed against their clips as they are now, not the playhead. */
+  insertCaptionWords(words: readonly CaptionWord[]): string[] {
+    const { items } = useItemsStore.getState()
+    const { fps } = useTimelineSettingsStore.getState()
+    const targets: CaptionTarget[] = []
+    const byClip = new Map<string, CaptionWord[]>()
+    for (const word of words) {
+      const group = byClip.get(word.itemId)
+      if (group) group.push(word)
+      else byClip.set(word.itemId, [word])
+    }
+    for (const [itemId, selection] of byClip) {
+      const clip = items.find((item) => item.id === itemId)
+      const mediaId = selection[0]!.mediaId
+      if (
+        !clip ||
+        (clip.type !== 'video' && clip.type !== 'audio') ||
+        clip.mediaId !== mediaId ||
+        clip.isReversed
+      ) {
+        throw new Error(
+          'The original clip is no longer available. Select words from the current timeline.',
+        )
+      }
+      if (clip.transcriptCaptions?.enabled) continue
+      // Leave edited captions in place. Adding the rest later fills the gaps around them.
+      const existing = findReplaceableCaptionItemsForClip(items, clip, 'transcript')
+      let run: MediaTranscriptSegment[] = []
+      for (const word of selection) {
+        const part = { text: word.text, start: word.sourceStart, end: word.sourceEnd }
+        const range = getCaptionRangeForClip(clip, [part], fps)
+        if (!range) continue
+        if (
+          existing.some(
+            (item) =>
+              item.from < range.endFrame && item.from + item.durationInFrames > range.startFrame,
+          )
+        ) {
+          run = []
+          continue
+        }
+        if (!run.length) targets.push({ clip, mediaId, segments: run })
+        run.push({ ...part, words: [part] })
+      }
+    }
+    if (!targets.length) return []
+    return asOneUndoStep(
+      'ADD_CAPTIONS',
+      () => this.placeTranscriptCaptions(targets, { selectUpdatedClips: false }).ids,
     )
   }
 
@@ -763,18 +828,12 @@ class MediaTranscriptionService {
   }
 
   private placeTranscriptCaptions(
-    mediaId: string,
-    transcript: MediaTranscript,
+    targets: CaptionTarget[],
     options: InsertTranscriptAsCaptionsOptions,
-  ): InsertTranscriptAsCaptionsResult {
+  ): { ids: string[]; removedItemCount: number } {
     const { items, tracks } = useItemsStore.getState()
     const { fps } = useTimelineSettingsStore.getState()
     const project = useProjectStore.getState().currentProject
-    const targetClips = this.resolveCaptionTargetClips(mediaId, options.clipIds)
-    if (targetClips.length === 0) {
-      throw new Error('Select a clip for this media, or place one on the timeline first')
-    }
-
     const canvasWidth = project?.metadata.width ?? DEFAULT_PROJECT_WIDTH
     const canvasHeight = project?.metadata.height ?? DEFAULT_PROJECT_HEIGHT
     const presetTemplate = options.stylePresetId
@@ -787,7 +846,6 @@ class MediaTranscriptionService {
         canvasWidth,
         canvasHeight,
       )
-    const transcriptCues = buildTimelineTranscriptCaptionCues(mediaId, transcript.segments)
     const newTracks: TimelineTrack[] = [...tracks]
     const idsToRemove = new Set<string>()
     const plannedItems = [...items]
@@ -795,25 +853,30 @@ class MediaTranscriptionService {
     const handedOverClipIds: string[] = []
     let alreadyCaptioned = 0
 
-    for (const clip of targetClips) {
-      const existing = findReplaceableCaptionItemsForClip(items, clip, 'transcript')
+    for (const { clip, mediaId, segments, transcriptUpdatedAt } of targets) {
+      const existing =
+        transcriptUpdatedAt === undefined
+          ? []
+          : findReplaceableCaptionItemsForClip(items, clip, 'transcript')
       if (existing.length > 0 && !options.replaceExisting) {
         alreadyCaptioned += 1
         continue
       }
       for (const item of existing) idsToRemove.add(item.id)
 
-      const virtual = clip.transcriptCaptions
+      const virtual = transcriptUpdatedAt === undefined ? undefined : clip.transcriptCaptions
       // Virtual cues the user may have edited stand until the transcript changes.
       const keepVirtualCues =
         virtual?.type === 'transcript' &&
         virtual.mediaId === mediaId &&
         virtual.cues.length > 0 &&
-        virtual.sourceTranscriptUpdatedAt === transcript.updatedAt &&
+        virtual.sourceTranscriptUpdatedAt === transcriptUpdatedAt &&
         !options.replaceExisting
-      const cues = keepVirtualCues ? virtual.cues : transcriptCues
+      const cues = keepVirtualCues
+        ? virtual.cues
+        : buildTimelineTranscriptCaptionCues(mediaId, segments)
 
-      const clipRange = getCaptionRangeForClip(clip, transcript.segments, fps)
+      const clipRange = getCaptionRangeForClip(clip, segments, fps)
       if (!clipRange) continue
 
       const remaining = plannedItems.filter((item) => !idsToRemove.has(item.id))
@@ -865,8 +928,8 @@ class MediaTranscriptionService {
     }
 
     if (insertedItems.length === 0 && idsToRemove.size === 0) {
-      if (alreadyCaptioned === targetClips.length) {
-        return { insertedItemCount: 0, removedItemCount: 0 }
+      if (alreadyCaptioned === targets.length) {
+        return { ids: [], removedItemCount: 0 }
       }
       throw new Error('Transcript does not overlap the selected clip source range')
     }
@@ -879,15 +942,16 @@ class MediaTranscriptionService {
     for (const clipId of handedOverClipIds) {
       updateItem(clipId, { transcriptCaptions: undefined } as Partial<TimelineItem>)
     }
+    const ids = insertedItems.map((item) => item.id)
     if (insertedItems.length > 0) {
       addItems(insertedItems)
       if (options.selectUpdatedClips !== false) {
-        useSelectionStore.getState().selectItems(insertedItems.map((item) => item.id))
+        useSelectionStore.getState().selectItems(ids)
       }
     }
 
     return {
-      insertedItemCount: insertedItems.length,
+      ids,
       removedItemCount: idsToRemove.size,
     }
   }
@@ -920,9 +984,7 @@ class MediaTranscriptionService {
     const generatedCaptionIdsToRemove = options.replaceExisting
       ? new Set(
           targetClips.flatMap((clip) =>
-            findReplaceableCaptionItemsForClip(items, clip, 'transcript').map(
-              (item) => item.id,
-            ),
+            findReplaceableCaptionItemsForClip(items, clip, 'transcript').map((item) => item.id),
           ),
         )
       : new Set<string>()

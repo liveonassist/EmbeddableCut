@@ -93,15 +93,26 @@ export function getPreviewDisplayCanvasStyle(
   }
 }
 
+function displayContentRect(display: PreviewCanvasSize, renderSize: PreviewCanvasSize) {
+  const padX = Math.max(0, Math.round((display.width - renderSize.width) / 2))
+  const padY = Math.max(0, Math.round((display.height - renderSize.height) / 2))
+  return {
+    padX,
+    padY,
+    contentWidth: Math.max(1, display.width - padX * 2),
+    contentHeight: Math.max(1, display.height - padY * 2),
+  }
+}
+
 export function drawSourceToPreviewDisplayCanvas(
   displayCtx: CanvasRenderingContext2D,
   displayCanvas: HTMLCanvasElement,
   source: OffscreenCanvas | HTMLCanvasElement,
+  renderSize: PreviewCanvasSize,
 ): void {
-  const padX = Math.max(0, Math.round((displayCanvas.width - source.width) / 2))
-  const padY = Math.max(0, Math.round((displayCanvas.height - source.height) / 2))
-  const contentWidth = Math.max(1, displayCanvas.width - padX * 2)
-  const contentHeight = Math.max(1, displayCanvas.height - padY * 2)
+  // A resize can repaint the previous, lower-quality frame before the new one
+  // is ready. Only the display's overscan should repeat the outermost pixels.
+  const { padX, padY, contentWidth, contentHeight } = displayContentRect(displayCanvas, renderSize)
 
   displayCtx.clearRect(0, 0, displayCanvas.width, displayCanvas.height)
   displayCtx.drawImage(source, padX, padY, contentWidth, contentHeight)
@@ -179,10 +190,7 @@ export function copyPreviewDisplayCanvasContent(
   targetCtx: OffscreenCanvasRenderingContext2D,
   renderSize: PreviewCanvasSize,
 ): void {
-  const padX = Math.max(0, Math.round((sourceCanvas.width - renderSize.width) / 2))
-  const padY = Math.max(0, Math.round((sourceCanvas.height - renderSize.height) / 2))
-  const contentWidth = Math.max(1, sourceCanvas.width - padX * 2)
-  const contentHeight = Math.max(1, sourceCanvas.height - padY * 2)
+  const { padX, padY, contentWidth, contentHeight } = displayContentRect(sourceCanvas, renderSize)
 
   targetCtx.clearRect(0, 0, targetCtx.canvas.width, targetCtx.canvas.height)
   targetCtx.drawImage(

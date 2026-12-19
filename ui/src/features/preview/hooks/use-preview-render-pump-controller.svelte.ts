@@ -219,6 +219,7 @@ interface UsePreviewRenderPumpParams {
   bypassPreviewSeekRef: { current: boolean }
   showFastScrubOverlayRef: { current: boolean }
   scrubCanvasRef: { current: HTMLCanvasElement | null }
+  renderSize: { width: number; height: number }
   scrubRendererRef: { current: FastScrubRenderer | null }
   scrubMountedRef: { current: boolean }
   scrubRenderInFlightRef: { current: boolean }
@@ -313,6 +314,7 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
     bypassPreviewSeekRef,
     showFastScrubOverlayRef,
     scrubCanvasRef,
+    renderSize,
     scrubRendererRef,
     scrubMountedRef,
     scrubRenderInFlightRef,
@@ -408,6 +410,7 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
     // paused transport hold) live in the gate; the pump only feeds it renders.
     const presentation = createPreviewPresentationGate({
       getDisplayCanvas: () => scrubCanvasRef.current,
+      getRenderSize: () => renderSize,
       getDisplayedFrame: () => usePreviewBridgeStore.getState().displayedFrame,
       getPlaybackState: () => usePlaybackStore.getState(),
       isDisplayVisible: () => showFastScrubOverlayRef.current,

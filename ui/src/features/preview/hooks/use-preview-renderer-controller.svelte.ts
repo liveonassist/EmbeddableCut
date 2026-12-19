@@ -430,7 +430,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       // scrub handoff, repaint from the immutable front-buffer snapshot rather
       // than the shared offscreen surface that a cancelled render may still be
       // clearing or mutating.
-      drawSourceToPreviewDisplayCanvas(ctx, canvas, committedSnapshot.canvas)
+      drawSourceToPreviewDisplayCanvas(ctx, canvas, committedSnapshot.canvas, renderSize)
       setDisplayedFrame(committedSnapshot.frame)
       return
     }
@@ -442,7 +442,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       resumeCurrentFrameIfRendered()
       return
     }
-    drawSourceToPreviewDisplayCanvas(ctx, canvas, offscreen)
+    drawSourceToPreviewDisplayCanvas(ctx, canvas, offscreen, renderSize)
     setDisplayedFrame(renderedFrame)
   })
 

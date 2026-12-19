@@ -24,7 +24,9 @@
   import { untrack } from 'svelte'
   import { toast } from 'svelte-sonner'
   import Captions from '@lucide/svelte/icons/captions'
-  import CircleCheck from '@lucide/svelte/icons/circle-check'
+  import Film from '@lucide/svelte/icons/film'
+  import { joinTranscriptWords } from '@/shared/utils/transcript-text'
+  import { addCaptions } from '../add-captions'
   import ChevronDown from '@lucide/svelte/icons/chevron-down'
   import ChevronUp from '@lucide/svelte/icons/chevron-up'
   import Copy from '@lucide/svelte/icons/copy'
@@ -172,17 +174,6 @@
   const activeIndex = $derived(findActiveTokenIndex(tokens, currentFrame.current))
 
   const segments = $derived(buildSegments(tokens, timelineFps.current))
-
-  const sourceCoverage = $derived.by(() => {
-    if (scope !== 'selection' || uniqueMediaIds.length !== 1 || tokens.length === 0) return null
-    return tokens.reduce(
-      (coverage, token) => ({
-        start: Math.min(coverage.start, token.sourceStart),
-        end: Math.max(coverage.end, token.sourceEnd),
-      }),
-      { start: Number.POSITIVE_INFINITY, end: 0 },
-    )
-  })
 
   const selectedSlice = $derived(getSelectedTokenSlice(tokens, anchorIndex, focusIndex))
   const selectedKeys = $derived(new Set(selectedSlice.map((token) => token.key)))
@@ -376,11 +367,16 @@
     }
   }
 
-  // Word-level copy/cut that carries the media: each run of selected words
-  // becomes a trimmed clone of its clip, placed on the shared clipboard so the
-  // existing global paste (Ctrl+V) drops the spans onto the timeline. Cut also
-  // removes the words from the timeline immediately.
-  function handleCopyWords(cut: boolean) {
+  function copyCaptions() {
+    if (!selectedSlice.length) return
+    useClipboardStore.getState().copyCaptionWords(selectedSlice)
+    void navigator.clipboard
+      ?.writeText(joinTranscriptWords(selectedSlice.map((token) => token.text)))
+      .catch(() => {})
+    toast.success(t('transcript.captionsCopied'))
+  }
+
+  function copyMedia(cut: boolean) {
     if (selectedSlice.length === 0) return
     const clones = buildTranscriptClipboardItems(
       selectedSlice,
@@ -391,13 +387,10 @@
 
     const currentFrame = usePlaybackStore.getState().currentFrame
     useClipboardStore.getState().copyItems(clones, currentFrame, cut ? 'cut' : 'copy')
-    void navigator.clipboard
-      ?.writeText(selectedSlice.map((token) => token.text).join(' '))
-      .catch(() => {})
 
     const count = selectedSlice.length
     if (!cut) {
-      toast.success(t('transcript.toastCopied', { defaultValue: 'Copied {{count}} words', count }))
+      toast.success(t('transcript.mediaCopied'))
       return
     }
 
@@ -422,7 +415,7 @@
   $effect(() => {
     return registerTranscriptCopyHandler({
       isActive: () => active && selectedSlice.length > 0,
-      copy: (cut) => handleCopyWords(cut),
+      copy: (cut) => cut ? copyMedia(true) : copyCaptions(),
     })
   })
 
@@ -751,28 +744,6 @@
       </div>
     {:else}
       <div class="mx-auto max-w-[62ch] select-none">
-        {#if sourceCoverage}
-          <div
-            class="mb-2 flex items-start gap-2 rounded-md border border-border/70 bg-secondary/30 px-2.5 py-2"
-          >
-            <CircleCheck class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
-            <div class="min-w-0">
-              <p class="text-xs font-medium text-foreground">
-                {t('transcript.sourceAnalyzed', {
-                  defaultValue: 'Full source analyzed',
-                })}
-              </p>
-              <p class="text-[11px] leading-4 text-muted-foreground">
-                {t('transcript.detectedRange', {
-                  defaultValue:
-                    'Voice detected from {{start}} to {{end}}. Silent and music-only sections are omitted.',
-                  start: formatTimecode(sourceCoverage.start),
-                  end: formatTimecode(sourceCoverage.end),
-                })}
-              </p>
-            </div>
-          </div>
-        {/if}
         {#each segments as segment (segment.key)}
           <TranscriptSegmentRow
             {segment}
@@ -834,74 +805,98 @@
     </div>
   {/if}
 
-  <!-- Footer actions -->
-  <div
-    class="@container flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-border p-2"
-  >
-    <span class="min-w-0 text-xs text-muted-foreground">
-      {selectionCount > 0
-        ? t('transcript.wordsSelected', { count: selectionCount })
-        : t('transcript.ignoreHint', {
-            defaultValue: 'Select words, then Backspace to mark them for deletion',
-          })}
-    </span>
-    <div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-      <Button
-        size="sm"
-        variant="ghost"
-        class="h-7 gap-1.5 px-2 text-muted-foreground"
-        onclick={() => handleCopyWords(false)}
-        disabled={selectionCount === 0}
-        aria-label={t('transcript.copy', { defaultValue: 'Copy' })}
-        data-tooltip={t('transcript.copyHint', {
-          defaultValue: 'Copy words (paste onto the timeline with Ctrl+V)',
-        })}
-      >
-        <Copy class="h-3.5 w-3.5" />
-        <span class="hidden @[340px]:inline">
-          {t('transcript.copy', { defaultValue: 'Copy' })}
-        </span>
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        class="h-7 gap-1.5 px-2 text-muted-foreground"
-        onclick={() => handleCopyWords(true)}
-        disabled={selectionCount === 0}
-        aria-label={t('transcript.cut', { defaultValue: 'Cut' })}
-        data-tooltip={t('transcript.cut', { defaultValue: 'Cut' })}
-      >
-        <Scissors class="h-3.5 w-3.5" />
-        <span class="hidden @[340px]:inline">
-          {t('transcript.cut', { defaultValue: 'Cut' })}
-        </span>
-      </Button>
-      <Button
-        size="sm"
-        variant="secondary"
-        class="gap-1.5"
-        onclick={handleIgnoreToggle}
-        disabled={selectionCount === 0}
-        aria-label={selectionAllIgnored
-          ? t('transcript.restoreSelection', { defaultValue: 'Restore' })
-          : t('transcript.ignoreSelection', { defaultValue: 'Mark for delete' })}
-        data-tooltip={selectionAllIgnored
-          ? t('transcript.restoreSelection', { defaultValue: 'Restore' })
-          : t('transcript.ignoreSelection', { defaultValue: 'Mark for delete' })}
-      >
-        {#if selectionAllIgnored}
-          <Undo2 class="h-3.5 w-3.5" />
-        {:else}
-          <Trash2 class="h-3.5 w-3.5" />
+  {#if tokens.length}
+    <div class="@container space-y-2 border-t border-border p-3">
+      {#if selectionCount > 0}
+        <div class="flex items-center justify-between gap-2 text-xs">
+          <span class="font-medium text-foreground">
+            {t('transcript.wordsSelected', { count: selectionCount })}
+          </span>
+          <span class="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+            {formatTimecode(selectedSlice[0]!.startFrame / timelineFps.current)} – {formatTimecode(selectedSlice.at(-1)!.endFrame / timelineFps.current)}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6 text-muted-foreground"
+            onclick={() => { anchorIndex = -1; focusIndex = -1 }}
+            aria-label={t('transcript.clearSelection')}
+            data-tooltip={t('transcript.clearSelection')}
+          >
+            <X class="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      {:else}
+        <p class="text-xs leading-4 text-muted-foreground">{t('transcript.selectHint')}</p>
+      {/if}
+      <div class="flex items-center gap-1.5">
+        <Button
+          size="sm"
+          class="min-w-0 flex-1 gap-1.5"
+          onclick={() => addCaptions(selectionCount ? selectedSlice : tokens)}
+          data-tooltip={t('transcript.captionHint')}
+        >
+          <Captions class="h-4 w-4 shrink-0" />
+          {selectionCount ? t('transcript.captionSelection') : t('transcript.addCaptions')}
+        </Button>
+        {#if selectionCount}
+          <Button
+            size="sm"
+            variant="secondary"
+            class="gap-1.5 px-2"
+            onclick={copyCaptions}
+            aria-label={t('transcript.copyCaptions')}
+            data-tooltip={t('transcript.copyHint')}
+          >
+            <Copy class="h-3.5 w-3.5" />
+            <span class="hidden @[280px]:inline">{t('transcript.copyCaptions')}</span>
+          </Button>
         {/if}
-        <span class="hidden @[340px]:inline">
-          {selectionAllIgnored
-            ? t('transcript.restoreSelection', { defaultValue: 'Restore' })
-            : t('transcript.ignoreSelection', { defaultValue: 'Mark for delete' })}
-        </span>
-      </Button>
+      </div>
+      {#if selectionCount}
+        {@const markLabel = selectionAllIgnored
+          ? t('transcript.restoreSelection', { defaultValue: 'Restore' })
+          : t('transcript.ignoreSelection', { defaultValue: 'Mark for delete' })}
+        <div class="flex flex-wrap items-center gap-1 border-t border-border pt-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            class="h-7 gap-1 px-1.5 text-xs text-muted-foreground"
+            onclick={() => copyMedia(false)}
+            data-tooltip={t('transcript.copyMediaHint')}
+          >
+            <Film class="h-3.5 w-3.5" />
+            {t('transcript.copyMedia')}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            class="h-7 gap-1 px-1.5 text-xs text-muted-foreground"
+            onclick={() => copyMedia(true)}
+            data-tooltip={t('transcript.cutMediaHint')}
+          >
+            <Scissors class="h-3.5 w-3.5" />
+            {t('transcript.cutMedia')}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            class="ml-auto h-7 gap-1 px-1.5 text-xs text-muted-foreground"
+            onclick={handleIgnoreToggle}
+            aria-label={markLabel}
+            data-tooltip={markLabel}
+          >
+            {#if selectionAllIgnored}
+              <Undo2 class="h-3.5 w-3.5" />
+            {:else}
+              <Trash2 class="h-3.5 w-3.5" />
+            {/if}
+            <span class="hidden @[340px]:inline">{markLabel}</span>
+          </Button>
+        </div>
+      {/if}
     </div>
-  </div>
+  {/if}
 
   <TranscribeDialog
     open={transcribeDialogOpen}

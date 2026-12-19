@@ -85,7 +85,7 @@ const page = {
           kind: 'steps',
           items: [
             'Generate a transcript for the clip from the Media library or the Transcript panel.',
-            'Use **Generate Captions** (or let EmbeddableCut enable transcript captions automatically) from the clip context menu.',
+            'In Transcript, choose **Add captions** for all the words shown, or drag across a phrase and choose **Caption selection**. Captions appear on a track above the video, timed to the speech.',
             'Edit cue timing and text, and pick a style preset (Netflix, YouTube, Bold Yellow, Outlined, TikTok) in the **Subtitle** section.',
             'Adjust caption color, size, vertical position, and an optional background.',
           ],
@@ -93,7 +93,7 @@ const page = {
         {
           kind: 'note',
           tone: 'tip',
-          text: 'Use **Consolidate Captions To Segment** to turn transcript captions into a standalone subtitle segment.',
+          text: '**Copy captions** and Paste keep the original speech timing even if the playhead moves. Use **Copy media** or **Cut media** instead to paste the footage and audio at the playhead.',
         },
       ],
     },

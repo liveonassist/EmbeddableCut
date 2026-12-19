@@ -383,7 +383,7 @@
     if (!offscreen || splitAfterRenderInFlightRef.current) return
     if (untrack(() => splitAfterRenderedFrame) === null) return
     const ctx = canvas.getContext('2d')
-    if (ctx) drawSourceToPreviewDisplayCanvas(ctx, canvas, offscreen)
+    if (ctx) drawSourceToPreviewDisplayCanvas(ctx, canvas, offscreen, renderSize)
   })
 
   const syncSplitAfterRenderer = (renderer: CompositionRendererInstance) =>
@@ -704,6 +704,7 @@
   })
   usePreviewRenderPump(() => ({
     fps,
+    renderSize,
     forceFastScrubOverlay,
     useProxy,
     // Scrub decoding must use the same proxy/source URLs as the renderer.
@@ -827,7 +828,7 @@
 
         const displayCtx = displayCanvas.getContext('2d')
         if (!displayCtx) return
-        drawSourceToPreviewDisplayCanvas(displayCtx, displayCanvas, offscreen)
+        drawSourceToPreviewDisplayCanvas(displayCtx, displayCanvas, offscreen, renderSize)
         setSplitAfterRenderedFrame(targetFrame)
       }
     } finally {

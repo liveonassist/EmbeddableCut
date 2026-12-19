@@ -29,6 +29,7 @@ import {
   isCompositionWrapperItem,
   wouldCreateCompositionCycle,
 } from '@/features/timeline/utils/composition-graph'
+import { addCaptions } from '@/features/timeline/components/transcript-editor/add-captions'
 import { handleTranscriptClipboardCopy } from '@/features/timeline/utils/transcript-copy-bridge'
 import { queryEditorElement } from '@/shared/ui/global-cursor-roots'
 import { useHotkeys } from '$lib/hotkeys.svelte'
@@ -165,7 +166,12 @@ export function useClipboardShortcuts(): void {
     () => hotkeys.current.PASTE,
     (event) => {
       const { selectedTransitionId, activeTrackId, selectItems } = useSelectionStore.getState()
-      const { transitionClipboard, itemsClipboard } = useClipboardStore.getState()
+      const { transitionClipboard, itemsClipboard, captionWords } = useClipboardStore.getState()
+      if (captionWords) {
+        event.preventDefault()
+        addCaptions(captionWords)
+        return
+      }
       if (selectedTransitionId && transitionClipboard) {
         event.preventDefault()
         updateTransition(selectedTransitionId, {

@@ -5,6 +5,7 @@ import {
   shouldRejectBlankTransportHandoff,
 } from './render-pump-frame-plan'
 import {
+  copyPreviewDisplayCanvasContent,
   drawSourceToPreviewDisplayCanvas,
   type CommittedPreviewSnapshotState,
 } from './preview-display-canvas'
@@ -16,6 +17,7 @@ const BLANK_PROBE_RGB_TOTAL = 8
 export interface PreviewPresentationGateDeps {
   /** Display canvas frames are presented on; null while unmounted. */
   getDisplayCanvas: () => HTMLCanvasElement | null
+  getRenderSize: () => { width: number; height: number }
   /** Frame the preview bridge considers displayed. */
   getDisplayedFrame: () => number | null
   getPlaybackState: () => {
@@ -99,25 +101,17 @@ export function createPreviewPresentationGate(
       }
       return
     }
+    const renderSize = deps.getRenderSize()
     if (
       !committedPreviewSnapshot.canvas ||
-      committedPreviewSnapshot.canvas.width !== displayCanvas.width ||
-      committedPreviewSnapshot.canvas.height !== displayCanvas.height
+      committedPreviewSnapshot.canvas.width !== renderSize.width ||
+      committedPreviewSnapshot.canvas.height !== renderSize.height
     ) {
-      committedPreviewSnapshot.canvas = new OffscreenCanvas(
-        displayCanvas.width,
-        displayCanvas.height,
-      )
+      committedPreviewSnapshot.canvas = new OffscreenCanvas(renderSize.width, renderSize.height)
     }
     const context = committedPreviewSnapshot.canvas.getContext('2d')
     if (!context) return
-    context.clearRect(
-      0,
-      0,
-      committedPreviewSnapshot.canvas.width,
-      committedPreviewSnapshot.canvas.height,
-    )
-    context.drawImage(displayCanvas, 0, 0)
+    copyPreviewDisplayCanvasContent(displayCanvas, context, renderSize)
     committedPreviewSnapshot.frame = frame
   }
 
@@ -204,7 +198,12 @@ export function createPreviewPresentationGate(
       // A resize or layout rebuild can clear the display canvas while this
       // delayed render is in flight. Reassert the immutable committed copy
       // instead of merely declining the blank replacement.
-      drawSourceToPreviewDisplayCanvas(displayCtx, displayCanvas, committedPreviewSnapshot.canvas)
+      drawSourceToPreviewDisplayCanvas(
+        displayCtx,
+        displayCanvas,
+        committedPreviewSnapshot.canvas,
+        deps.getRenderSize(),
+      )
       deps.setDisplayedFrame(renderedFrame)
       return
     }
@@ -243,7 +242,7 @@ export function createPreviewPresentationGate(
       }
       return
     }
-    drawSourceToPreviewDisplayCanvas(displayCtx, displayCanvas, source)
+    drawSourceToPreviewDisplayCanvas(displayCtx, displayCanvas, source, deps.getRenderSize())
     deps.setDisplayedFrame(renderedFrame)
     deps.recordPresentation(renderedFrame, usedFallback)
     if (

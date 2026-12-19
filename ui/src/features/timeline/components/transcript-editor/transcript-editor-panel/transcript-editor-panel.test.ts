@@ -5,6 +5,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { VideoItem } from '@/types/timeline'
 import type { MediaTranscript } from '@/types/storage'
+import { useClipboardStore } from '@/shared/state/clipboard'
+import { handleTranscriptClipboardCopy } from '@/features/timeline/utils/transcript-copy-bridge'
 import { useSelectionStore } from '@/shared/state/selection'
 import { useItemsStore } from '@/features/timeline/stores/items-store'
 import { useTimelineSettingsStore } from '@/features/timeline/stores/timeline-settings-store'
@@ -72,6 +74,7 @@ describe('TranscriptEditorPanel', () => {
   })
 
   afterEach(() => {
+    useClipboardStore.getState().clearItemsClipboard()
     cleanup()
   })
 
@@ -83,6 +86,20 @@ describe('TranscriptEditorPanel', () => {
     const paragraph = container.querySelector('[data-token-index="0"]')!.parentElement!
     expect(paragraph.textContent).toBe('Hello world again')
     expect(screen.getByText('Hello').tagName).toBe('SPAN')
+  })
+
+  it('copies timed words instead of footage, leaving media copy as an explicit choice', async () => {
+    render(TranscriptEditorPanel, { active: true })
+    await fireEvent.pointerDown(await screen.findByText('world'), { pointerId: 1 })
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy media' }))
+    expect(useClipboardStore.getState().itemsClipboard?.items[0]?.type).toBe('video')
+    expect(handleTranscriptClipboardCopy(false)).toBe(true)
+    expect(useClipboardStore.getState().itemsClipboard).toBeNull()
+    expect(useClipboardStore.getState().captionWords).toMatchObject([
+      { itemId: 'clip-1', text: 'world', sourceStart: 0.5, sourceEnd: 0.9 },
+    ])
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy media' }))
+    expect(useClipboardStore.getState().captionWords).toBeNull()
   })
 
   it('marks the selected words for deletion with Backspace', async () => {
