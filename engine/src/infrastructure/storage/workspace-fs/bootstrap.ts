@@ -26,6 +26,11 @@ import readmeTemplate from './README.template.md?raw'
 
 const logger = createLogger('WorkspaceBootstrap')
 
+/** Past the start of a session, which is busy reading the project and its media. */
+const TMP_SWEEP_DELAY_MS = 30_000
+/** A `.tmp` younger than this may belong to a write in progress, here or in another tab. */
+const STRANDED_TMP_AGE_MS = 60 * 60 * 1000
+
 export interface WorkspaceMarker {
   schemaVersion: string
   createdAt: number
@@ -33,7 +38,8 @@ export interface WorkspaceMarker {
 }
 
 /**
- * Recursively remove stranded `*.tmp` files.
+ * Recursively remove stranded `*.tmp` files: those old enough that no write
+ * can still be using them.
  *
  * `writeJsonAtomic` creates `{name}.tmp` and then `.move()`s it (or writes
  * the target and removes the tmp). A crash between the tmp-write and the
@@ -44,7 +50,7 @@ export interface WorkspaceMarker {
  * We only sweep the three directories we own (projects/media/content).
  * Anything else in the workspace (user's own files) is left alone.
  */
-async function sweepStrandedTmpFiles(
+export async function sweepStrandedTmpFiles(
   root: FileSystemDirectoryHandle,
   dirNames: string[],
 ): Promise<number> {
@@ -68,6 +74,8 @@ async function sweepStrandedTmpFiles(
       }
       if (entry.name.endsWith('.tmp')) {
         try {
+          const file = await (await dir.getFileHandle(entry.name)).getFile()
+          if (Date.now() - file.lastModified < STRANDED_TMP_AGE_MS) continue
           await dir.removeEntry(entry.name)
           removed++
         } catch (error) {
@@ -230,13 +238,13 @@ export async function bootstrapWorkspace(root: FileSystemDirectoryHandle): Promi
     logger.warn('stripProxyKeyPrefixes failed', error)
   }
 
-  // Clean up any `.tmp` files stranded by a prior crash.
-  try {
-    const removed = await sweepStrandedTmpFiles(root, [PROJECTS_DIR, MEDIA_DIR, CONTENT_DIR])
-    if (removed > 0) {
-      logger.info(`Swept ${removed} stranded .tmp file(s) from prior crash`)
-    }
-  } catch (error) {
-    logger.warn('sweepStrandedTmpFiles failed', error)
-  }
+  // Clean up any `.tmp` files stranded by a prior crash. It visits every file
+  // of the workspace, filmstrip frames included, so opening doesn't wait for it.
+  setTimeout(() => {
+    sweepStrandedTmpFiles(root, [PROJECTS_DIR, MEDIA_DIR, CONTENT_DIR])
+      .then((removed) => {
+        if (removed > 0) logger.info(`Swept ${removed} stranded .tmp file(s) from prior crash`)
+      })
+      .catch((error) => logger.warn('sweepStrandedTmpFiles failed', error))
+  }, TMP_SWEEP_DELAY_MS)
 }

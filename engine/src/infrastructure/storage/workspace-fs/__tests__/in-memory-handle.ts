@@ -15,6 +15,7 @@ type Bytes = Uint8Array
 
 class MemFile {
   kind = 'file' as const
+  lastModified = Date.now()
   constructor(
     public name: string,
     public data: Bytes = new Uint8Array(),
@@ -120,6 +121,7 @@ export class MemFileHandle {
     const data = this.file.data
     return {
       size: data.byteLength,
+      lastModified: this.file.lastModified,
       async text() {
         return new TextDecoder().decode(data)
       },
@@ -153,6 +155,7 @@ export class MemFileHandle {
 
 interface BlobLike {
   size: number
+  lastModified: number
   text(): Promise<string>
   arrayBuffer(): Promise<ArrayBuffer>
 }
@@ -201,6 +204,7 @@ export class MemWritable {
       offset += chunk.byteLength
     }
     this.file.data = merged
+    this.file.lastModified = Date.now()
   }
 }
 
