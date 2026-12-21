@@ -10,6 +10,7 @@ import { renderHook } from '@/features/timeline/test/render-hook.svelte'
 import { useEditingShortcuts } from '@/features/timeline/hooks/shortcuts/use-editing-shortcuts.svelte'
 import { useClipboardShortcuts } from '@/features/timeline/hooks/shortcuts/use-clipboard-shortcuts.svelte'
 import { handleTranscriptClipboardCopy } from '@/features/timeline/utils/transcript-copy-bridge'
+import { usePlaybackStore } from '@/shared/state/playback'
 import { useSelectionStore } from '@/shared/state/selection'
 import { useItemsStore } from '@/features/timeline/stores/items-store'
 import { useTimelineSettingsStore } from '@/features/timeline/stores/timeline-settings-store'
@@ -74,6 +75,7 @@ describe('TranscriptEditorPanel', () => {
     useItemsStore.getState().setItems([makeVideoItem()])
     useSelectionStore.setState({ selectedItemIds: ['clip-1'] })
     useTranscriptIgnoreStore.getState().clear()
+    usePlaybackStore.setState({ currentFrame: 0 })
   })
 
   afterEach(() => {
@@ -89,6 +91,22 @@ describe('TranscriptEditorPanel', () => {
     const paragraph = container.querySelector('[data-token-index="0"]')!.parentElement!
     expect(paragraph.textContent).toBe('Hello world again')
     expect(screen.getByText('Hello').tagName).toBe('SPAN')
+  })
+
+  it('highlights the word at the playhead, within a paragraph and across them', async () => {
+    useItemsStore.getState().setItems([makeVideoItem(), makeVideoItem({ id: 'clip-2', from: 60 })])
+    useSelectionStore.setState({ selectedItemIds: ['clip-1', 'clip-2'] })
+    const { container } = render(TranscriptEditorPanel, { active: true })
+    await vi.waitFor(() => expect(container.querySelector('[data-token-index="5"]')).not.toBeNull())
+    const highlightedAt = (frame: number) => {
+      usePlaybackStore.setState({ currentFrame: frame })
+      flushSync()
+      return [...container.querySelectorAll<HTMLElement>('.bg-yellow-300')].map(
+        (word) => word.dataset.tokenIndex,
+      )
+    }
+
+    expect([0, 16, 76, 50, 0].map(highlightedAt)).toEqual([['0'], ['1'], ['4'], [], ['0']])
   })
 
   it('copies timed words instead of footage, leaving media copy as an explicit choice', async () => {

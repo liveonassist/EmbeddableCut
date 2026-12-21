@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { t } from '$lib/i18n.svelte'
   import { cn } from '@/shared/ui/cn'
   import { needsTranscriptWordSeparator } from '@/shared/utils/transcript-text'
@@ -21,9 +22,8 @@
 
   /**
    * One timestamped paragraph. The parent passes activeIndex={-1} to every
-   * segment that doesn't hold the active word, so the per-frame playhead
-   * highlight only updates the segment that gains/loses it — the full transcript
-   * doesn't reconcile each frame during playback/skim.
+   * segment that doesn't hold the active word, so the playhead highlight only
+   * updates the segment that gains/loses it.
    */
   let {
     segment,
@@ -37,8 +37,16 @@
     onPointerDown,
   }: TranscriptSegmentRowProps = $props()
 
+  // The prop is a getter over the panel's index, so words reading it would each be
+  // checked whenever any word became active. They read this copy, which changes
+  // only when the index does within this segment.
+  let activeWordIndex = $state(untrack(() => activeIndex))
+  $effect.pre(() => {
+    activeWordIndex = activeIndex
+  })
+
   function tokenClass(index: number, key: string): string {
-    const isActive = index === activeIndex
+    const isActive = index === activeWordIndex
     const isSelected = selectedKeys.has(key)
     const isMatch = matchKeys.has(key)
     const isIgnored = ignoredKeys.has(key)

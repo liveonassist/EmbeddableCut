@@ -113,12 +113,6 @@
   const itemById = select(useItemsStore, (s) => s.itemById)
   const allItems = select(useItemsStore, (s) => s.items)
   const timelineFps = select(useTimelineSettingsStore, (s) => s.fps)
-  // Only track the playhead while the tab is visible. The panel is always mounted
-  // (media-sidebar toggles a CSS `hidden` class, never unmounts), so subscribing to
-  // currentFrame unconditionally would update the whole token list on every
-  // playback/skim frame even when hidden. When inactive the selector returns a
-  // constant, so the store change never reaches the panel.
-  const currentFrame = $derived(select(usePlaybackStore, (s) => (active ? s.currentFrame : 0)))
   const isPlaying = select(usePlaybackStore, (s) => s.isPlaying)
   const ignoreRanges = select(useTranscriptIgnoreStore, (s) => s.ranges)
   const setTranscriptShortcutScope = select(
@@ -182,7 +176,13 @@
     buildTranscriptTokens(transcriptableItems, transcriptsByMediaId, timelineFps.current),
   )
 
-  const activeIndex = $derived(findActiveTokenIndex(tokens, currentFrame.current))
+  // Selects the word, not the frame: a frame within the same word then reaches
+  // nothing that reads this. The panel stays mounted while its tab is hidden
+  // (media-sidebar toggles a CSS `hidden` class), so the selector is constant then.
+  const activeIndexSelection = $derived(
+    select(usePlaybackStore, (s) => (active ? findActiveTokenIndex(tokens, s.currentFrame) : -1)),
+  )
+  const activeIndex = $derived(activeIndexSelection.current)
 
   const segments = $derived(buildSegments(tokens, timelineFps.current))
 
