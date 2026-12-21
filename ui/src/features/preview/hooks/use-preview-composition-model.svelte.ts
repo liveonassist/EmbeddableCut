@@ -376,6 +376,26 @@ export function usePreviewCompositionModel(params: () => UsePreviewCompositionMo
   }
 }
 
+type MediaItem = Extract<TimelineItem, { type: 'video' | 'audio' | 'image' | 'lottie' }>
+
+const resolvedMediaItems = new WeakMap<MediaItem, MediaItem>()
+
+/**
+ * `item` with the URLs its media is read at now. An unchanged clip comes back
+ * as the same object: the renderers drop the cached frames of any item that
+ * isn't, so a copy per rebuild cleared every frame on every edit.
+ */
+function withResolvedMedia(item: MediaItem, src: string, audioSrc: string): MediaItem {
+  const isCurrent = (candidate: MediaItem) =>
+    candidate.src === src && (candidate.type !== 'video' || candidate.audioSrc === audioSrc)
+  if (isCurrent(item)) return item
+  const previous = resolvedMediaItems.get(item)
+  if (previous && isCurrent(previous)) return previous
+  const resolved = item.type === 'video' ? { ...item, src, audioSrc } : { ...item, src }
+  resolvedMediaItems.set(item, resolved)
+  return resolved
+}
+
 export function buildPreviewCompositionData({
   combinedTracks,
   fps,
@@ -420,20 +440,8 @@ export function buildPreviewCompositionData({
         item.type === 'video' ? resolveProxyUrlFn(item.mediaId) || sourceUrl : sourceUrl
       const resolvedSrc = useProxy && item.type === 'video' ? proxyUrl : sourceUrl
       const fastScrubSrc = resolvedSrc
-      const hasMatchingAudioSrc = item.type !== 'video' || item.audioSrc === sourceUrl
-
-      const resolvedItem =
-        'src' in item && item.src === resolvedSrc && hasMatchingAudioSrc
-          ? item
-          : { ...item, src: resolvedSrc, ...(item.type === 'video' ? { audioSrc: sourceUrl } : {}) }
-      const fastScrubItem =
-        'src' in item && item.src === fastScrubSrc && hasMatchingAudioSrc
-          ? item
-          : {
-              ...item,
-              src: fastScrubSrc,
-              ...(item.type === 'video' ? { audioSrc: sourceUrl } : {}),
-            }
+      const resolvedItem = withResolvedMedia(item, resolvedSrc, sourceUrl)
+      const fastScrubItem = resolvedItem
 
       resolvedItems.push(resolvedItem)
       fastScrubItems.push(fastScrubItem)

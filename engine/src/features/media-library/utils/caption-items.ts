@@ -963,6 +963,16 @@ export function buildSubtitleSegmentForClip(
   }
 }
 
+interface VirtualTranscriptSegment {
+  timelineFps: number
+  canvasWidth: number
+  canvasHeight: number
+  segment: SubtitleSegmentItem | null
+}
+
+/** Segments by their clip, so an unchanged clip's captions stay the same object. */
+const virtualSegmentsByClip = new WeakMap<TimelineItem, VirtualTranscriptSegment>()
+
 export function appendVirtualTranscriptCaptionTrack(
   tracks: readonly TimelineTrack[],
   timelineFps: number,
@@ -1016,29 +1026,42 @@ export function appendVirtualTranscriptCaptionTrack(
         continue
       }
 
-      const segment = buildSubtitleSegmentForClip({
-        trackId: VIRTUAL_TRANSCRIPT_CAPTION_TRACK_ID,
-        cues: transcriptCaptions.cues,
-        clip: item,
-        timelineFps,
-        canvasWidth,
-        canvasHeight,
-        label: 'Transcript',
-        source: {
-          type: 'transcript',
-          mediaId: transcriptCaptions.mediaId || item.mediaId,
-          clipId: item.id,
-        },
-        styleTemplate: transcriptCaptions.style as CaptionTextItemTemplate | undefined,
-      })
-
-      if (!segment) continue
-      virtualItems.push({
-        ...segment,
-        id: `virtual-transcript-${item.id}`,
-        trackId: VIRTUAL_TRANSCRIPT_CAPTION_TRACK_ID,
-        linkedGroupId: undefined,
-      })
+      let cached = virtualSegmentsByClip.get(item)
+      if (
+        !cached ||
+        cached.timelineFps !== timelineFps ||
+        cached.canvasWidth !== canvasWidth ||
+        cached.canvasHeight !== canvasHeight
+      ) {
+        const segment = buildSubtitleSegmentForClip({
+          trackId: VIRTUAL_TRANSCRIPT_CAPTION_TRACK_ID,
+          cues: transcriptCaptions.cues,
+          clip: item,
+          timelineFps,
+          canvasWidth,
+          canvasHeight,
+          label: 'Transcript',
+          source: {
+            type: 'transcript',
+            mediaId: transcriptCaptions.mediaId || item.mediaId,
+            clipId: item.id,
+          },
+          styleTemplate: transcriptCaptions.style as CaptionTextItemTemplate | undefined,
+        })
+        cached = {
+          timelineFps,
+          canvasWidth,
+          canvasHeight,
+          segment: segment && {
+            ...segment,
+            id: `virtual-transcript-${item.id}`,
+            trackId: VIRTUAL_TRANSCRIPT_CAPTION_TRACK_ID,
+            linkedGroupId: undefined,
+          },
+        }
+        virtualSegmentsByClip.set(item, cached)
+      }
+      if (cached.segment) virtualItems.push(cached.segment)
     }
   }
 

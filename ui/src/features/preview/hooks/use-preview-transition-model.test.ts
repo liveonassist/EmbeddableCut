@@ -201,6 +201,34 @@ describe('buildPreviewTransitionData', () => {
     })
   })
 
+  it('updates the fingerprint when a transition’s easing curve or properties change', () => {
+    const transition: Transition = {
+      id: 'transition-custom',
+      type: 'crossfade',
+      presentation: 'fade',
+      timing: 'cubic-bezier',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      trackId: 'track-1',
+      durationInFrames: 10,
+      bezierPoints: { x1: 0.4, y1: 0, x2: 0.2, y2: 1 },
+      properties: { softness: 0.2 },
+    }
+    const fingerprint = (changes: Partial<Transition>) =>
+      buildPreviewTransitionData({
+        fps: 30,
+        transitions: [{ ...transition, ...changes }],
+        fastScrubScaledTracks: [],
+      }).playbackTransitionFingerprint
+
+    const fingerprints = [
+      fingerprint({}),
+      fingerprint({ bezierPoints: { x1: 0.1, y1: 0, x2: 0.2, y2: 1 } }),
+      fingerprint({ properties: { softness: 0.8 } }),
+    ]
+    expect(new Set(fingerprints).size).toBe(3)
+  })
+
   it('marks compound clip transitions as complex because they cannot use DOM video pinning', () => {
     const track: TimelineTrack = {
       id: 'track-1',

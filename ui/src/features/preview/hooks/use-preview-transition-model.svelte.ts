@@ -35,6 +35,8 @@ function formatTransitionFingerprint(
     transition.presentation ?? '',
     transition.direction ?? '',
     transition.timing ?? '',
+    JSON.stringify(transition.bezierPoints ?? null),
+    JSON.stringify(transition.properties ?? null),
   ].join(':')
 }
 

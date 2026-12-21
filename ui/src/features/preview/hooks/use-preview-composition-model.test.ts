@@ -3,7 +3,7 @@
 // @vitest-environment node
 
 import { describe, expect, it } from 'vite-plus/test'
-import type { TimelineTrack } from '@/types/timeline'
+import type { TimelineItem, TimelineTrack } from '@/types/timeline'
 import {
   buildPreviewCompositionData,
   mergeLiveItemPresentation,
@@ -232,6 +232,77 @@ describe('buildPreviewCompositionData', () => {
     if (lottieItem && 'src' in lottieItem) {
       expect(lottieItem.src).toBe('blob://fresh-lottie')
     }
+  })
+
+  it('hands back the same clips and captions until something about them changes', () => {
+    const talk: TimelineItem = {
+      id: 'talk',
+      trackId: 'track-1',
+      type: 'video',
+      mediaId: 'talk-media',
+      src: '',
+      label: 'Talk',
+      from: 0,
+      durationInFrames: 60,
+      transcriptCaptions: {
+        type: 'transcript',
+        mediaId: 'talk-media',
+        enabled: true,
+        cues: [{ id: 'cue', startSeconds: 0, endSeconds: 1, text: 'Hello' }],
+      },
+    } as TimelineItem
+    const title: TimelineItem = {
+      id: 'title',
+      trackId: 'track-1',
+      type: 'text',
+      text: 'Title',
+      color: '#ffffff',
+      label: 'Title',
+      from: 60,
+      durationInFrames: 30,
+    }
+    const build = (items: TimelineItem[], url: string) => {
+      const track = {
+        id: 'track-1',
+        name: 'Video',
+        height: 80,
+        locked: false,
+        visible: true,
+        muted: false,
+        solo: false,
+        order: 1,
+        items,
+      }
+      const { inputProps, fastScrubPreviewItems } = buildPreviewCompositionData({
+        combinedTracks: [track],
+        fps: 30,
+        items,
+        keyframes: [],
+        transitions: [],
+        resolvedUrls: new Map([['talk-media', url]]),
+        useProxy: false,
+        blobUrlVersion: 0,
+        project: { width: 1920, height: 1080 },
+        resolveProxyUrlFn: () => null,
+      })
+      const byId = new Map(fastScrubPreviewItems.map((item) => [item.id, item]))
+      expect(inputProps.tracks[0]?.items[0]).toBe(byId.get('talk'))
+      return { talk: byId.get('talk'), captions: byId.get('virtual-transcript-talk') }
+    }
+
+    const first = build([talk, title], 'blob:a')
+    expect(first.captions?.type).toBe('subtitle')
+
+    const afterTitleEdit = build([talk, { ...title, text: 'Edited' }], 'blob:a')
+    expect(afterTitleEdit.talk).toBe(first.talk)
+    expect(afterTitleEdit.captions).toBe(first.captions)
+
+    const afterClipEdit = build([{ ...talk, durationInFrames: 40 }, title], 'blob:a')
+    expect(afterClipEdit.talk).not.toBe(first.talk)
+    expect(afterClipEdit.captions).not.toBe(first.captions)
+
+    const afterNewUrl = build([talk, title], 'blob:b')
+    expect(afterNewUrl.talk).toMatchObject({ src: 'blob:b', audioSrc: 'blob:b' })
   })
 
   it('falls back to default duration for empty timelines', () => {

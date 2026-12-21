@@ -45,7 +45,10 @@ import {
   disposeScrubProxyFallback,
   warmScrubProxyFallback,
 } from '@/features/preview/utils/scrub-proxy-fallback'
-import { collectVisualInvalidationRanges } from '@/features/preview/utils/preview-frame-invalidation'
+import {
+  collectItemInvalidationRanges,
+  collectVisualInvalidationRanges,
+} from '@/features/preview/utils/preview-frame-invalidation'
 import { resolvePreviewCaptureFrame } from '@/features/preview/utils/preview-capture-frame'
 import {
   markPlaybackStartReadiness,
@@ -1112,6 +1115,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
         nextTracks: fastScrubScaledTracks,
         previousKeyframes: previousVisualState.keyframes,
         nextKeyframes: fastScrubScaledKeyframes,
+        transitions: fastScrubInputProps.transitions,
       }),
     )
   })
@@ -1130,13 +1134,15 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       }
       if (!canRetainSnapshotForTransformChanges(previous, next)) return
 
-      const ranges: FrameRange[] = []
-      for (const [index, item] of next.entries()) {
-        if (item.transform !== previous[index]?.transform) {
-          ranges.push({ startFrame: item.from, endFrame: item.from + item.durationInFrames })
-        }
-      }
-      invalidateVisualRanges(normalizeFrameRanges(ranges))
+      invalidateVisualRanges(
+        collectItemInvalidationRanges({
+          previousItems: previous,
+          nextItems: next,
+          previousKeyframes: fastScrubScaledKeyframes,
+          nextKeyframes: fastScrubScaledKeyframes,
+          transitions: fastScrubInputProps.transitions,
+        }),
+      )
     }),
   )
 
