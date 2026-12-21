@@ -1883,21 +1883,13 @@ class FilmstripCacheService {
             )
           }
         } else if (response.type === 'error') {
-          if (this.shouldRetryWithSingleWorker(response.error)) {
-            logger.warn(`Worker ${i} decode error: ${response.error}`)
-          } else {
-            logger.error(`Worker ${i} error: ${response.error}`)
-          }
+          logger.warn(`Worker ${i} error: ${response.error}`)
           this.handleWorkerError(mediaId, response.error)
         }
       }
 
       worker.onerror = (e) => {
-        if (this.shouldRetryWithSingleWorker(e.message)) {
-          logger.warn(`Worker ${i} decode error: ${e.message}`)
-        } else {
-          logger.error(`Worker ${i} error:`, e.message)
-        }
+        logger.warn(`Worker ${i} error: ${e.message}`)
         this.handleWorkerError(mediaId, e.message)
       }
 
@@ -2479,6 +2471,7 @@ class FilmstripCacheService {
       return
     }
 
+    logger.error(`Filmstrip extraction failed for ${mediaId}: ${error}`)
     this.notifyUpdate(mediaId, {
       frames: currentFrames,
       isComplete: false,
