@@ -335,7 +335,7 @@ async function processAudioWindowChannels(
   fps: number,
   duckingSources: readonly DuckingSource[] = [],
 ): Promise<Float32Array[]> {
-  const processed = decoded.samples
+  let processed = decoded.samples
   const decodedSegmentOffset = Math.floor(
     ((intersection.intersectionStart - intersection.segmentStart) / sampleRate) *
       decoded.sampleRate,
@@ -343,20 +343,22 @@ async function processAudioWindowChannels(
   const decodedSegmentLength = Math.ceil(
     (intersection.segmentLength / sampleRate) * decoded.sampleRate,
   )
+  const { volumeKeyframes } = segment
+  if (volumeKeyframes?.length) {
+    processed = applyAnimatedVolume(
+      processed,
+      volumeKeyframes,
+      segment.volume,
+      (intersection.intersectionStart / sampleRate) * fps,
+      segment.itemFrom,
+      fps,
+      decoded.sampleRate,
+      segment.trackVolume,
+    )
+  }
   for (let channel = 0; channel < processed.length; channel++) {
     let samples = processed[channel]!
-    if (segment.volumeKeyframes?.length) {
-      samples = applyAnimatedVolume(
-        samples,
-        segment.volumeKeyframes,
-        segment.volume,
-        (intersection.intersectionStart / sampleRate) * fps,
-        segment.itemFrom,
-        fps,
-        decoded.sampleRate,
-        segment.trackVolume,
-      )
-    } else if (segment.volume !== 0) {
+    if (!volumeKeyframes?.length && segment.volume !== 0) {
       samples = applyVolume(samples, segment.volume)
     }
     samples = applyWindowedSegmentFades(

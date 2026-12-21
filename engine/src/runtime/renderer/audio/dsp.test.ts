@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vite-plus/test'
-import { applySpeedAndPitch } from './dsp'
+import type { Keyframe } from '@/types/keyframe'
+import { interpolatePropertyValue } from '@/runtime/renderer/deps/keyframes-contract'
+import { applyAnimatedVolume, applySpeedAndPitch, dbToGain } from './dsp'
 
 const RATE = 48_000
 const BURST_EVERY = 1
@@ -60,5 +62,36 @@ describe('applySpeedAndPitch', () => {
     const [output] = await applySpeedAndPitch([input], 0.5, 0, RATE)
     const tail = output!.subarray(output!.length - RATE / 20)
     expect(Math.max(...tail.map(Math.abs))).toBeGreaterThan(0.4)
+  })
+})
+
+describe('applyAnimatedVolume', () => {
+  it("gives every sample its frame's level, in each channel", () => {
+    const at = (frame: number, value: number, easing: Keyframe['easing']): Keyframe => ({
+      id: `${frame}:${value}`,
+      frame,
+      value,
+      easing,
+    })
+    // Two keyframes on one frame, at each end and between, are a jump.
+    const keyframes = [
+      at(2, -30, 'linear'),
+      at(2, 0, 'ease-in'),
+      at(5, -12, 'hold'),
+      at(6, -6, 'linear'),
+      at(6, -40, 'spring'),
+      at(9, 3, 'cubic-bezier'),
+      at(12, -20, 'linear'),
+      at(12, -3, 'linear'),
+    ]
+    // Ten samples a frame, from before the first keyframe to past the last.
+    const channels = [new Float32Array(150).fill(0.5), new Float32Array(150).fill(-0.25)]
+    const outputs = applyAnimatedVolume(channels, keyframes, -8, 100, 100, 30, 300, -2)
+
+    const gains = channels[0]!.map((_, i) =>
+      dbToGain(interpolatePropertyValue(keyframes, 100 + (i / 300) * 30 - 100, -6) - 2),
+    )
+    expect(outputs[0]).toEqual(gains.map((gain) => 0.5 * gain))
+    expect(outputs[1]).toEqual(gains.map((gain) => -0.25 * gain))
   })
 })

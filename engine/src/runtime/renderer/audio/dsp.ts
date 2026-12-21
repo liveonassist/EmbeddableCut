@@ -42,7 +42,7 @@ export function applyVolume(samples: Float32Array, volumeDb: number): Float32Arr
  * Apply animated volume envelope from keyframes to audio samples.
  * Interpolates dB value per-frame and applies per-sample gain.
  *
- * @param samples - Audio samples for one channel
+ * @param channels - Audio samples, one array of the same length per channel
  * @param volumeKeyframes - Volume keyframes (frame-relative to item start)
  * @param staticVolumeDb - Static volume dB fallback, including `trackVolumeDb`
  * @param segmentStartFrame - Timeline frame where this segment starts
@@ -52,7 +52,7 @@ export function applyVolume(samples: Float32Array, volumeDb: number): Float32Arr
  * @param trackVolumeDb - Track and wrapper gain, applied on top of the keyframed level
  */
 export function applyAnimatedVolume(
-  samples: Float32Array,
+  channels: Float32Array[],
   volumeKeyframes: VolumeKeyframe[],
   staticVolumeDb: number,
   segmentStartFrame: number,
@@ -60,22 +60,35 @@ export function applyAnimatedVolume(
   fps: number,
   sampleRate: number,
   trackVolumeDb = 0,
-): Float32Array {
-  const output = new Float32Array(samples.length)
+): Float32Array[] {
+  const outputs = channels.map((samples) => new Float32Array(samples.length))
+  const sampleCount = channels[0]?.length ?? 0
   const clipVolumeDb = staticVolumeDb - trackVolumeDb
+  const firstFrame = volumeKeyframes[0]?.frame ?? 0
+  const lastFrame = volumeKeyframes.at(-1)?.frame ?? 0
+  // Time only moves forward, so the pair of keyframes around it does too.
+  let next = 1
+  let surrounding = volumeKeyframes.slice(0, 2)
 
-  for (let i = 0; i < samples.length; i++) {
+  for (let i = 0; i < sampleCount; i++) {
     // Convert sample index to timeline frame
     const timelineFrame = segmentStartFrame + (i / sampleRate) * fps
     // Convert to item-relative frame for keyframe interpolation
     const relativeFrame = timelineFrame - itemFrom
-    const db =
-      interpolatePropertyValue(volumeKeyframes, relativeFrame, clipVolumeDb) + trackVolumeDb
+    const between = relativeFrame > firstFrame && relativeFrame < lastFrame
+    while (between && volumeKeyframes[next]!.frame <= relativeFrame) {
+      next++
+      surrounding = volumeKeyframes.slice(next - 1, next + 1)
+    }
+    const keyframes = between ? surrounding : volumeKeyframes
+    const db = interpolatePropertyValue(keyframes, relativeFrame, clipVolumeDb) + trackVolumeDb
     const gain = dbToGain(db)
-    output[i] = samples[i]! * gain
+    for (let c = 0; c < channels.length; c++) {
+      outputs[c]![i] = channels[c]![i]! * gain
+    }
   }
 
-  return output
+  return outputs
 }
 
 /**

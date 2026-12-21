@@ -222,22 +222,24 @@ export async function processAudioSegment(
     ((segment.fadeOutLeadFrames ?? 0) / fps) * decoded.sampleRate,
   )
 
+  const { volumeKeyframes } = segment
+  if (volumeKeyframes?.length) {
+    processedChannels = applyAnimatedVolume(
+      processedChannels,
+      volumeKeyframes,
+      segment.volume,
+      segment.startFrame,
+      segment.itemFrom,
+      fps,
+      decoded.sampleRate,
+      segment.trackVolume,
+    )
+  }
+
   for (let c = 0; c < processedChannels.length; c++) {
     let channelSamples = processedChannels[c]!
 
-    // Apply volume (animated if keyframes exist, static otherwise)
-    if (segment.volumeKeyframes && segment.volumeKeyframes.length > 0) {
-      channelSamples = applyAnimatedVolume(
-        channelSamples,
-        segment.volumeKeyframes,
-        segment.volume,
-        segment.startFrame,
-        segment.itemFrom,
-        fps,
-        decoded.sampleRate,
-        segment.trackVolume,
-      )
-    } else if (segment.volume !== 0) {
+    if (!volumeKeyframes?.length && segment.volume !== 0) {
       channelSamples = applyVolume(channelSamples, segment.volume)
     }
 
