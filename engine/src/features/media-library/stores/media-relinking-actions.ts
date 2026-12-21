@@ -162,6 +162,15 @@ export function createRelinkingActions(
 
     markMediaHealthy: (id: string) => {
       set((state) => {
+        // Every media that resolves reports here, and few were ever broken.
+        if (
+          !state.brokenMediaIds.includes(id) &&
+          !state.brokenMediaInfo.has(id) &&
+          !state.dismissedMissingMediaIds?.includes(id) &&
+          !state.orphanedClips?.some((orphan) => orphan.mediaId === id)
+        ) {
+          return state
+        }
         const newInfo = new Map(state.brokenMediaInfo)
         newInfo.delete(id)
         return {

@@ -101,11 +101,6 @@
   // (delete/duplicate/update) should never blank the populated list.
   const showInitialLoadingSpinner = $derived(isLoading.current && projects.current.length === 0)
 
-  // Load projects on mount
-  $effect(() => {
-    void loadProjects()
-  })
-
   // Handle import file selection
   function handleImportClick() {
     fileInput?.click()

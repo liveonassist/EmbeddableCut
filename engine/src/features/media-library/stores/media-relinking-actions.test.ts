@@ -252,6 +252,23 @@ describe('createRelinkingActions', () => {
       expect(currentState.brokenMediaIds).toEqual([])
       expect(currentState.orphanedClips!.map((o) => o.itemId)).toEqual(['clip-2'])
     })
+
+    it('leaves the state alone for media that was never broken', () => {
+      const state: RelinkingState = {
+        brokenMediaIds: ['media-1'],
+        brokenMediaInfo: new Map([
+          ['media-1', { mediaId: 'media-1', fileName: 'a.mp4', errorType: 'file_missing' }],
+        ]),
+        dismissedMissingMediaIds: [],
+        orphanedClips: [],
+      }
+      const set = vi.fn()
+
+      createRelinkingActions(set, vi.fn()).markMediaHealthy('media-2')
+
+      const updater = set.mock.calls[0]![0] as (current: RelinkingState) => RelinkingState
+      expect(updater(state)).toBe(state)
+    })
   })
 
   describe('dismissMissingMediaWarnings', () => {
