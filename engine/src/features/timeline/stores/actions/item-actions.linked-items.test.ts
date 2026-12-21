@@ -391,6 +391,38 @@ describe('linked timeline items', () => {
     expect(items.find((item) => item.id === 'audio-2')).toMatchObject({ from: 30 })
   })
 
+  it('ripple delete of several clips moves each later one by what went before it', () => {
+    const durations = [10, 20, 30, 40, 50]
+    const froms = [0, 10, 40, 70, 120]
+    useItemsStore.getState().setItems(
+      durations.flatMap((durationInFrames, i) => {
+        const pair = {
+          from: froms[i]!,
+          durationInFrames,
+          linkedGroupId: `group-${i}`,
+          originId: `origin-${i}`,
+        }
+        return [
+          makeVideoItem({ id: `video-${i}`, ...pair }),
+          makeAudioItem({ id: `audio-${i}`, ...pair }),
+        ]
+      }),
+    )
+
+    rippleDeleteItems(['video-3', 'audio-1'])
+
+    expect(
+      useItemsStore.getState().items.map((item) => [item.id, item.from, item.durationInFrames]),
+    ).toEqual([
+      ['video-0', 0, 10],
+      ['audio-0', 0, 10],
+      ['video-2', 20, 30],
+      ['audio-2', 20, 30],
+      ['video-4', 60, 50],
+      ['audio-4', 60, 50],
+    ])
+  })
+
   it('ripple delete auto-blades a sync-locked continuous clip on another track', () => {
     useItemsStore
       .getState()

@@ -1,23 +1,15 @@
 import type { TimelineItem } from '@/types/timeline'
 import { useItemsStore } from '../../items-store'
-import { useTransitionsStore } from '../../transitions-store'
-import { useKeyframesStore } from '../../keyframes-store'
 import { useTimelineSettingsStore } from '../../timeline-settings-store'
-import { execute, applyTransitionRepairs } from '../shared'
-import { expandIdsWithLinkedItems, getLinkedItemsForEdit } from '../linked-edit'
+import { execute } from '../shared'
+import { applyRippleRemoval, planRippleRemoval } from '../ripple-removal'
 import {
   sourceSecondsToTimelineFrame,
   getItemSourceSpanSeconds,
 } from '../../../utils/media-item-frames'
 import { getUniqueLinkedItemAnchorIds } from '../../../utils/linked-items'
-import { isTrackSyncLockEnabled } from '../../../utils/track-sync-lock'
-import { propagateRemovedIntervalsToSyncLockedTracks } from '../sync-lock-ripple'
-import { applySplitBookkeeping, type SplitResultEntry } from '../split-bookkeeping'
-import {
-  isLinkedSelectionEnabled,
-  isInTransitionOverlap,
-  requestPostEditWarmForItems,
-} from './shared'
+import { requestPostEditWarmForItems } from './shared'
+import { createSplitBatch } from './split-actions'
 
 export interface RemoveSilenceRange {
   start: number
@@ -55,124 +47,6 @@ function isMostlyInsideRanges(
   }, 0)
 
   return covered / duration >= SILENCE_COVERAGE_REMOVAL_THRESHOLD
-}
-
-function applyRippleRemoval(ids: string[]): { removedIds: string[]; affectedIds: string[] } {
-  const items = useItemsStore.getState().items
-  const linkedSelectionEnabled = isLinkedSelectionEnabled()
-  const expandedIds = expandIdsWithLinkedItems(items, ids, linkedSelectionEnabled)
-  if (expandedIds.length === 0) return { removedIds: [], affectedIds: [] }
-
-  const idsToDelete = new Set(expandedIds)
-  const remainingItems = items.filter((item) => !idsToDelete.has(item.id))
-  const baseShiftByItemId = new Map<string, number>()
-  const editedTrackIds = new Set(
-    items.filter((item) => idsToDelete.has(item.id)).map((item) => item.trackId),
-  )
-  const removedIntervals = items
-    .filter((item) => idsToDelete.has(item.id))
-    .map((item) => ({
-      start: item.from,
-      end: item.from + item.durationInFrames,
-    }))
-
-  for (const item of remainingItems) {
-    const shiftAmount = items
-      .filter((candidate) => idsToDelete.has(candidate.id))
-      .filter(
-        (deletedItem) =>
-          deletedItem.trackId === item.trackId &&
-          deletedItem.from + deletedItem.durationInFrames <= item.from,
-      )
-      .reduce((sum, deletedItem) => sum + deletedItem.durationInFrames, 0)
-
-    if (shiftAmount > 0) {
-      baseShiftByItemId.set(item.id, shiftAmount)
-    }
-  }
-
-  const trackById = new Map(useItemsStore.getState().tracks.map((track) => [track.id, track]))
-  const itemById = new Map(remainingItems.map((item) => [item.id, item]))
-  const shiftByItemId = new Map<string, number>()
-
-  for (const [itemId, shiftAmount] of baseShiftByItemId) {
-    if (shiftAmount <= 0) continue
-
-    const relatedIds = expandIdsWithLinkedItems(remainingItems, [itemId], linkedSelectionEnabled)
-    for (const relatedId of relatedIds) {
-      const relatedItem = itemById.get(relatedId)
-      if (!relatedItem) continue
-
-      const handledBySyncLock =
-        !editedTrackIds.has(relatedItem.trackId) &&
-        isTrackSyncLockEnabled(trackById.get(relatedItem.trackId))
-      if (handledBySyncLock) continue
-
-      shiftByItemId.set(relatedId, Math.max(shiftByItemId.get(relatedId) ?? 0, shiftAmount))
-    }
-  }
-
-  const updates = remainingItems.flatMap((item) => {
-    const shiftAmount = shiftByItemId.get(item.id) ?? 0
-    return shiftAmount > 0 ? [{ id: item.id, from: item.from - shiftAmount }] : []
-  })
-
-  const shiftedById = new Map(updates.map((update) => [update.id, update.from]))
-  const coveredIds: string[] = []
-  for (const item of remainingItems) {
-    if (shiftedById.has(item.id)) continue
-    const itemEnd = item.from + item.durationInFrames
-    for (const other of remainingItems) {
-      const newFrom = shiftedById.get(other.id)
-      if (newFrom === undefined || other.trackId !== item.trackId) continue
-      const newEnd = newFrom + other.durationInFrames
-      if (newFrom < itemEnd && newEnd > item.from) {
-        coveredIds.push(item.id)
-        break
-      }
-    }
-  }
-
-  const expandedCoveredIds = expandIdsWithLinkedItems(
-    remainingItems,
-    coveredIds,
-    linkedSelectionEnabled,
-  )
-  const allRemoveIds = [...expandedIds, ...expandedCoveredIds]
-  const coveredSet = new Set(expandedCoveredIds)
-  const filteredUpdates =
-    coveredSet.size > 0 ? updates.filter((update) => !coveredSet.has(update.id)) : updates
-
-  const store = useItemsStore.getState()
-  store._removeItems(allRemoveIds)
-  if (filteredUpdates.length > 0) {
-    store._moveItems(filteredUpdates)
-  }
-
-  const syncLockResult = propagateRemovedIntervalsToSyncLockedTracks({
-    editedTrackIds,
-    intervals: removedIntervals,
-  })
-
-  const cascadedRemoveIds = Array.from(new Set([...allRemoveIds, ...syncLockResult.removedIds]))
-  useTransitionsStore.getState()._removeTransitionsForItems(cascadedRemoveIds)
-  useKeyframesStore.getState()._removeKeyframesForItems(cascadedRemoveIds)
-
-  if (filteredUpdates.length > 0) {
-    applyTransitionRepairs(filteredUpdates.map((update) => update.id))
-  }
-
-  const repairedClipIds = Array.from(
-    new Set([...updates.map((update) => update.id), ...syncLockResult.affectedIds]),
-  )
-  if (repairedClipIds.length > 0) {
-    applyTransitionRepairs(repairedClipIds, new Set(cascadedRemoveIds))
-  }
-
-  return {
-    removedIds: cascadedRemoveIds,
-    affectedIds: Array.from(new Set([...repairedClipIds, ...filteredUpdates.map((u) => u.id)])),
-  }
 }
 
 export function removeSilenceFromItems(
@@ -237,6 +111,7 @@ function removeTimelineRangesFromItems(
         originId: item.originId ?? item.id,
       }))
 
+      const batch = createSplitBatch()
       let splitCount = 0
       for (const anchor of anchors) {
         const ranges = rangesByMediaId[anchor.mediaId!]
@@ -255,53 +130,9 @@ function removeTimelineRangesFromItems(
 
         if (splitFrames.length === 0) continue
 
-        const itemsToSplit = getLinkedItemsForEdit(
-          useItemsStore.getState().items,
-          anchor.id,
-          isLinkedSelectionEnabled(),
-        )
-        if (itemsToSplit.length === 0) continue
-
-        for (const frame of splitFrames) {
-          const currentItemsById = useItemsStore.getState().itemById
-          const canSplitFrame = itemsToSplit.every((item) => {
-            const currentItem = currentItemsById[item.id]
-            if (!currentItem) return false
-            if (
-              frame <= currentItem.from ||
-              frame >= currentItem.from + currentItem.durationInFrames
-            ) {
-              return false
-            }
-
-            const relativeFrame = frame - currentItem.from
-            return !isInTransitionOverlap(
-              currentItem.id,
-              relativeFrame,
-              currentItem.durationInFrames,
-            )
-          })
-
-          if (!canSplitFrame) continue
-
-          const frameSplitResults = itemsToSplit
-            .map((item) => ({
-              originalId: item.id,
-              originalLinkedGroupId: item.linkedGroupId,
-              result: useItemsStore.getState()._splitItem(item.id, frame),
-            }))
-            .filter((entry): entry is SplitResultEntry => entry.result !== null)
-
-          if (frameSplitResults.length !== itemsToSplit.length) continue
-
-          applySplitBookkeeping(frameSplitResults)
-          splitCount += 1
-
-          for (const entry of frameSplitResults) {
-            applyTransitionRepairs([entry.result.leftItem.id, entry.result.rightItem.id])
-          }
-        }
+        splitCount += batch.splitAtFrames(anchor.id, splitFrames).length
       }
+      batch.commit()
 
       const currentItems = useItemsStore.getState().items
       const idsToRemove = new Set<string>()
@@ -329,6 +160,7 @@ function removeTimelineRangesFromItems(
       }
 
       if (idsToRemove.size === 0) {
+        if (splitCount > 0) useTimelineSettingsStore.getState().markDirty()
         return {
           analyzedItemCount: anchors.length,
           removedRangeCount: 0,
@@ -337,7 +169,7 @@ function removeTimelineRangesFromItems(
         }
       }
 
-      const removalResult = applyRippleRemoval(Array.from(idsToRemove))
+      const removalResult = applyRippleRemoval(planRippleRemoval(Array.from(idsToRemove))!)
       const affectedIds = Array.from(new Set([...idsToRemove, ...removalResult.affectedIds]))
       requestPostEditWarmForItems(affectedIds)
       useTimelineSettingsStore.getState().markDirty()

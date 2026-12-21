@@ -2,7 +2,14 @@ import { useItemsStore } from '../items-store'
 import type { TimelineItem, TimelineTrack } from '@/types/timeline'
 import { isTrackSyncLockEnabled } from '../../utils/track-sync-lock'
 import type { PreviewItemUpdate } from '../../utils/item-edit-preview'
-import { applySplitBookkeeping } from './split-bookkeeping'
+import {
+  applySplitBookkeeping,
+  getRelinkedHalves,
+  remapTransitionsAfterSplit,
+  splitEach,
+  writeSplitPieces,
+  type SplitResultEntry,
+} from './split-bookkeeping'
 
 export interface RipplePropagationResult {
   affectedIds: string[]
@@ -295,72 +302,6 @@ export function buildInsertedGapPreviewUpdatesForSyncLockedTracks(params: {
   )
 }
 
-function removeItemsOnTrackInterval(
-  trackId: string,
-  interval: TimeInterval,
-): RipplePropagationResult {
-  const store = useItemsStore.getState()
-  const affectedIds: string[] = []
-  const removedIds: string[] = []
-  const overlapping = useItemsStore
-    .getState()
-    .items.filter(
-      (item) =>
-        item.trackId === trackId &&
-        item.from < interval.end &&
-        item.from + item.durationInFrames > interval.start,
-    )
-    .sort((left, right) => left.from - right.from)
-
-  for (const overlappingItem of overlapping) {
-    const current = useItemsStore.getState().itemById[overlappingItem.id]
-    if (!current || current.trackId !== trackId) continue
-
-    const itemEnd = current.from + current.durationInFrames
-    const startsBeforeInterval = current.from < interval.start
-    const endsAfterInterval = itemEnd > interval.end
-
-    if (!startsBeforeInterval && !endsAfterInterval) {
-      store._removeItems([current.id])
-      removedIds.push(current.id)
-      continue
-    }
-
-    if (startsBeforeInterval && endsAfterInterval) {
-      const splitAtStart = splitItemWithBookkeeping(current.id, interval.start)
-      if (!splitAtStart) continue
-      affectedIds.push(splitAtStart.leftItem.id, splitAtStart.rightItem.id)
-
-      const splitAtEnd = splitItemWithBookkeeping(splitAtStart.rightItem.id, interval.end)
-      if (!splitAtEnd) continue
-      store._removeItems([splitAtEnd.leftItem.id])
-      removedIds.push(splitAtEnd.leftItem.id)
-      affectedIds.push(splitAtEnd.rightItem.id)
-      continue
-    }
-
-    if (startsBeforeInterval) {
-      const split = splitItemWithBookkeeping(current.id, interval.start)
-      if (!split) continue
-      store._removeItems([split.rightItem.id])
-      removedIds.push(split.rightItem.id)
-      affectedIds.push(split.leftItem.id)
-      continue
-    }
-
-    const split = splitItemWithBookkeeping(current.id, interval.end)
-    if (!split) continue
-    store._removeItems([split.leftItem.id])
-    removedIds.push(split.leftItem.id)
-    affectedIds.push(split.rightItem.id)
-  }
-
-  return {
-    affectedIds: uniqueIds(affectedIds),
-    removedIds: uniqueIds(removedIds),
-  }
-}
-
 function shiftTrackItems(
   trackId: string,
   predicate: (item: TimelineItem) => boolean,
@@ -386,6 +327,91 @@ function shiftTrackItems(
   return updates.map((update) => update.id)
 }
 
+/** How many of `sorted` are at most `value`. */
+export function countUpTo(sorted: readonly number[], value: number): number {
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (sorted[middle]! <= value) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+interface RemovedIntervalEdit extends RipplePropagationResult {
+  /** The items left on the tracks, new pieces included, where they end up. */
+  pieceById: Map<string, TimelineItem>
+  splitResults: SplitResultEntry[]
+}
+
+/**
+ * Cuts `intervals`, sorted and apart, out of one track and closes the gaps.
+ * Every cut is made at the frame it was asked for, before anything moves, and
+ * each piece then moves once, by the length of all the intervals ahead of it.
+ */
+function removeIntervalsFromTrack(
+  trackItems: TimelineItem[],
+  intervals: TimeInterval[],
+  { pieceById, splitResults, affectedIds, removedIds }: RemovedIntervalEdit,
+): void {
+  const intervalEnds = intervals.map((interval) => interval.end)
+  const removedFramesBefore = [0]
+  for (const { start, end } of intervals) {
+    removedFramesBefore.push(removedFramesBefore.at(-1)! + end - start)
+  }
+  const overlappingByInterval = intervals.map((): TimelineItem[] => [])
+
+  const place = (item: TimelineItem) => {
+    const index = countUpTo(intervalEnds, item.from)
+    const next = intervals[index]
+    const shift = removedFramesBefore[index]!
+    if (next && item.from + item.durationInFrames > next.start) {
+      overlappingByInterval[index]!.push(item)
+      // Holds a new piece's place among them until it's cut.
+      pieceById.set(item.id, item)
+    } else {
+      pieceById.set(item.id, shift > 0 ? { ...item, from: item.from - shift } : item)
+    }
+  }
+  const split = (item: TimelineItem, frame: number) => {
+    const splitResult = splitEach([item], frame)
+    splitResults.push(...splitResult)
+    const [leftItem, rightItem] = getRelinkedHalves(splitResult)
+    return { leftItem: leftItem!, rightItem: rightItem! }
+  }
+
+  trackItems.forEach(place)
+
+  intervals.forEach(({ start, end }, index) => {
+    const overlapping = overlappingByInterval[index]!.sort((left, right) => left.from - right.from)
+    for (const item of overlapping) {
+      const endsAfter = item.from + item.durationInFrames > end
+      let covered = item
+      if (item.from < start) {
+        const { leftItem, rightItem } = split(item, start)
+        affectedIds.push(leftItem.id)
+        place(leftItem)
+        covered = rightItem
+        if (endsAfter) affectedIds.push(rightItem.id)
+      }
+      if (endsAfter) {
+        const { leftItem, rightItem } = split(covered, end)
+        affectedIds.push(rightItem.id)
+        place(rightItem)
+        covered = leftItem
+      }
+      removedIds.push(covered.id)
+      pieceById.delete(covered.id)
+    }
+
+    // The later intervals move only these and pieces listed as they were cut.
+    if (index === 0) {
+      affectedIds.push(...trackItems.filter((item) => item.from >= end).map((item) => item.id))
+    }
+  })
+}
+
 export function propagateRemovedIntervalsToSyncLockedTracks(params: {
   editedTrackIds: Set<string>
   intervals: TimeInterval[]
@@ -395,34 +421,23 @@ export function propagateRemovedIntervalsToSyncLockedTracks(params: {
     return { affectedIds: [], removedIds: [] }
   }
 
-  const candidateTrackIds = getCandidateTrackIds(params.editedTrackIds)
-  const affectedIds: string[] = []
-  const removedIds: string[] = []
-
-  for (const trackId of candidateTrackIds) {
-    let removedFrames = 0
-    for (const interval of intervals) {
-      const currentInterval = {
-        start: interval.start - removedFrames,
-        end: interval.end - removedFrames,
-      }
-      const intervalLength = currentInterval.end - currentInterval.start
-      if (intervalLength <= 0) continue
-
-      const overlapResult = removeItemsOnTrackInterval(trackId, currentInterval)
-      affectedIds.push(...overlapResult.affectedIds)
-      removedIds.push(...overlapResult.removedIds)
-      affectedIds.push(
-        ...shiftTrackItems(trackId, (item) => item.from >= currentInterval.end, -intervalLength),
-      )
-
-      removedFrames += intervalLength
-    }
+  const edit: RemovedIntervalEdit = {
+    pieceById: new Map(),
+    splitResults: [],
+    affectedIds: [],
+    removedIds: [],
+  }
+  const { itemsByTrackId } = useItemsStore.getState()
+  for (const trackId of getCandidateTrackIds(params.editedTrackIds)) {
+    removeIntervalsFromTrack(itemsByTrackId[trackId] ?? [], intervals, edit)
   }
 
+  writeSplitPieces(edit.pieceById, new Set(edit.removedIds))
+  remapTransitionsAfterSplit(edit.splitResults)
+
   return {
-    affectedIds: uniqueIds(affectedIds),
-    removedIds: uniqueIds(removedIds),
+    affectedIds: uniqueIds(edit.affectedIds),
+    removedIds: uniqueIds(edit.removedIds),
   }
 }
 

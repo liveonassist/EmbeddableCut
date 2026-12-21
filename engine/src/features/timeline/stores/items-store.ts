@@ -140,6 +140,149 @@ function updateVisualItemEffects(
   return withItemIndexes(nextItems, state)
 }
 
+/**
+ * The two halves a split of `item` at `splitFrame` leaves, the left one keeping
+ * its id, or null when the frame isn't inside it. Writes nothing.
+ */
+export function splitTimelineItem(
+  item: TimelineItem,
+  splitFrame: number,
+): { leftItem: TimelineItem; rightItem: TimelineItem } | null {
+  const splitAt = roundFrame(splitFrame)
+
+  const itemStart = roundFrame(item.from)
+  const itemDuration = roundDuration(item.durationInFrames)
+  const itemEnd = itemStart + itemDuration
+
+  // Validate split point is within item
+  if (splitAt <= itemStart || splitAt >= itemEnd) return null
+
+  const leftDuration = splitAt - itemStart
+  const rightDuration = itemEnd - splitAt
+  // Ensure split siblings share a stable lineage key.
+  // Legacy clips may not have originId; fall back to current item ID.
+  const splitOriginId = item.originId ?? item.id
+
+  // Create left item (keeps original ID for minimal disruption)
+  const leftItem = {
+    ...item,
+    from: itemStart,
+    originId: splitOriginId,
+    durationInFrames: leftDuration,
+  } as TimelineItem
+
+  // Create right item with new ID
+  const rightItem = {
+    ...item,
+    id: crypto.randomUUID(),
+    originId: splitOriginId,
+    from: splitAt,
+    durationInFrames: rightDuration,
+  } as TimelineItem
+
+  // Subtitle segments own their full cue list — partition it at the split
+  // point so neither half references cues outside its window. Cues are
+  // segment-relative seconds (start = 0 at item.from), so we partition
+  // against `leftDuration / fps`.
+  if (item.type === 'subtitle') {
+    const timelineFps = useTimelineSettingsStore.getState().fps
+    const splitSeconds = leftDuration / timelineFps
+    const leftCues: typeof item.cues = []
+    const rightCues: typeof item.cues = []
+    for (const cue of item.cues) {
+      const startsBeforeSplit = cue.startSeconds < splitSeconds
+      const endsAfterSplit = cue.endSeconds > splitSeconds
+      if (startsBeforeSplit && !endsAfterSplit) {
+        // Wholly in the left half.
+        leftCues.push(cue)
+      } else if (!startsBeforeSplit) {
+        // Wholly in the right half — rebase to the new segment's `from`.
+        rightCues.push({
+          ...cue,
+          startSeconds: cue.startSeconds - splitSeconds,
+          endSeconds: cue.endSeconds - splitSeconds,
+        })
+      } else {
+        // Straddles the cut. Truncate left to splitSeconds, rebase right.
+        leftCues.push({ ...cue, endSeconds: splitSeconds })
+        rightCues.push({
+          ...cue,
+          id: `${cue.id}-r`,
+          startSeconds: 0,
+          endSeconds: cue.endSeconds - splitSeconds,
+        })
+      }
+    }
+    ;(leftItem as typeof item).cues = leftCues
+    ;(rightItem as typeof item).cues = rightCues
+  }
+
+  // Handle sourceStart/sourceEnd for media items (accounting for speed)
+  if (isMediaItem(item)) {
+    const timelineFps = useTimelineSettingsStore.getState().fps
+    const { sourceStart, speed, sourceFps } = getSourceProperties(item)
+    const effectiveSourceFps = sourceFps ?? timelineFps
+    const boundaries = calculateSplitSourceBoundaries(
+      sourceStart,
+      leftDuration,
+      rightDuration,
+      speed,
+      timelineFps,
+      effectiveSourceFps,
+    )
+
+    if (item.isReversed === true) {
+      // Reversed playback runs sourceEnd → sourceStart. The first-played
+      // (timeline-left) half therefore covers the END of the source range,
+      // and the second-played (timeline-right) half covers the START.
+      // The split point in source coords is `sourceEnd - leftSourceFrames`,
+      // i.e. `sourceStart + rightSourceFrames` — NOT the forward split point
+      // (`sourceStart + leftSourceFrames`). They only coincide for 50/50
+      // splits; asymmetric splits need the size of the second-played half
+      // to position the cut correctly.
+      const totalSourceFrames = boundaries.right.sourceEnd - sourceStart
+      const leftSourceFrames = boundaries.left.sourceEnd - sourceStart
+      const rightSourceFrames = totalSourceFrames - leftSourceFrames
+      const splitSourcePoint = sourceStart + rightSourceFrames
+      ;(leftItem as typeof item).sourceStart = splitSourcePoint
+      ;(leftItem as typeof item).sourceEnd = boundaries.right.sourceEnd
+      ;(rightItem as typeof item).sourceStart = sourceStart
+      ;(rightItem as typeof item).sourceEnd = splitSourcePoint
+
+      // Keep both halves pointed at the parent's reverse-conform so that
+      // playback stays on the smooth forward-through-conform path across
+      // the cut (same as forward-split clips reuse one source). Track each
+      // half's offset into the conform so the runtime reads the right slice.
+      if (item.reverseConformPreviewIsSourceLevel === true) {
+        leftItem.reverseConformLocalStart = undefined
+        rightItem.reverseConformLocalStart = undefined
+      } else {
+        const parentConformOffset = item.reverseConformLocalStart ?? 0
+        leftItem.reverseConformLocalStart = parentConformOffset
+        rightItem.reverseConformLocalStart = parentConformOffset + leftDuration
+      }
+    } else {
+      // Explicitly set sourceStart on left item so it has full explicit bounds.
+      // Without this, the left item inherits undefined sourceStart from the original,
+      // breaking hasExplicitSourceBounds detection in _rateStretchItem and causing
+      // rate stretch to use the wrong source duration (full media instead of clip portion).
+      ;(leftItem as typeof item).sourceStart = sourceStart
+      ;(leftItem as typeof item).sourceEnd = boundaries.left.sourceEnd
+      ;(rightItem as typeof item).sourceStart = boundaries.right.sourceStart
+      ;(rightItem as typeof item).sourceEnd = boundaries.right.sourceEnd
+    }
+
+    getLog().debug(
+      `_splitItem: Original sourceStart:${sourceStart} speed:${speed} leftDuration:${leftDuration} rightDuration:${rightDuration} reversed:${item.isReversed === true}`,
+    )
+    getLog().debug(
+      `_splitItem: leftItem.sourceStart:${(leftItem as typeof item).sourceStart} leftItem.sourceEnd:${(leftItem as typeof item).sourceEnd} rightItem.sourceStart:${(rightItem as typeof item).sourceStart} rightItem.sourceEnd:${(rightItem as typeof item).sourceEnd}`,
+    )
+  }
+
+  return { leftItem: normalizeFrameFields(leftItem), rightItem: normalizeFrameFields(rightItem) }
+}
+
 export const useItemsStore = create<ItemsState & ItemsActions>()((set, get) => ({
   // State
   items: [],
@@ -492,149 +635,18 @@ export const useItemsStore = create<ItemsState & ItemsActions>()((set, get) => (
 
   // Split item at frame
   _splitItem: (id, splitFrame) => {
-    const state = get()
-    const item = state.items.find((i) => i.id === id)
-    if (!item) return null
-    const splitAt = roundFrame(splitFrame)
-
-    const itemStart = roundFrame(item.from)
-    const itemDuration = roundDuration(item.durationInFrames)
-    const itemEnd = itemStart + itemDuration
-
-    // Validate split point is within item
-    if (splitAt <= itemStart || splitAt >= itemEnd) return null
-
-    const leftDuration = splitAt - itemStart
-    const rightDuration = itemEnd - splitAt
-    // Ensure split siblings share a stable lineage key.
-    // Legacy clips may not have originId; fall back to current item ID.
-    const splitOriginId = item.originId ?? item.id
-
-    // Create left item (keeps original ID for minimal disruption)
-    const leftItem = {
-      ...item,
-      from: itemStart,
-      originId: splitOriginId,
-      durationInFrames: leftDuration,
-    } as TimelineItem
-
-    // Create right item with new ID
-    const rightItem = {
-      ...item,
-      id: crypto.randomUUID(),
-      originId: splitOriginId,
-      from: splitAt,
-      durationInFrames: rightDuration,
-    } as TimelineItem
-
-    // Subtitle segments own their full cue list — partition it at the split
-    // point so neither half references cues outside its window. Cues are
-    // segment-relative seconds (start = 0 at item.from), so we partition
-    // against `leftDuration / fps`.
-    if (item.type === 'subtitle') {
-      const timelineFps = useTimelineSettingsStore.getState().fps
-      const splitSeconds = leftDuration / timelineFps
-      const leftCues: typeof item.cues = []
-      const rightCues: typeof item.cues = []
-      for (const cue of item.cues) {
-        const startsBeforeSplit = cue.startSeconds < splitSeconds
-        const endsAfterSplit = cue.endSeconds > splitSeconds
-        if (startsBeforeSplit && !endsAfterSplit) {
-          // Wholly in the left half.
-          leftCues.push(cue)
-        } else if (!startsBeforeSplit) {
-          // Wholly in the right half — rebase to the new segment's `from`.
-          rightCues.push({
-            ...cue,
-            startSeconds: cue.startSeconds - splitSeconds,
-            endSeconds: cue.endSeconds - splitSeconds,
-          })
-        } else {
-          // Straddles the cut. Truncate left to splitSeconds, rebase right.
-          leftCues.push({ ...cue, endSeconds: splitSeconds })
-          rightCues.push({
-            ...cue,
-            id: `${cue.id}-r`,
-            startSeconds: 0,
-            endSeconds: cue.endSeconds - splitSeconds,
-          })
-        }
-      }
-      ;(leftItem as typeof item).cues = leftCues
-      ;(rightItem as typeof item).cues = rightCues
-    }
-
-    // Handle sourceStart/sourceEnd for media items (accounting for speed)
-    if (isMediaItem(item)) {
-      const timelineFps = useTimelineSettingsStore.getState().fps
-      const { sourceStart, speed, sourceFps } = getSourceProperties(item)
-      const effectiveSourceFps = sourceFps ?? timelineFps
-      const boundaries = calculateSplitSourceBoundaries(
-        sourceStart,
-        leftDuration,
-        rightDuration,
-        speed,
-        timelineFps,
-        effectiveSourceFps,
-      )
-
-      if (item.isReversed === true) {
-        // Reversed playback runs sourceEnd → sourceStart. The first-played
-        // (timeline-left) half therefore covers the END of the source range,
-        // and the second-played (timeline-right) half covers the START.
-        // The split point in source coords is `sourceEnd - leftSourceFrames`,
-        // i.e. `sourceStart + rightSourceFrames` — NOT the forward split point
-        // (`sourceStart + leftSourceFrames`). They only coincide for 50/50
-        // splits; asymmetric splits need the size of the second-played half
-        // to position the cut correctly.
-        const totalSourceFrames = boundaries.right.sourceEnd - sourceStart
-        const leftSourceFrames = boundaries.left.sourceEnd - sourceStart
-        const rightSourceFrames = totalSourceFrames - leftSourceFrames
-        const splitSourcePoint = sourceStart + rightSourceFrames
-        ;(leftItem as typeof item).sourceStart = splitSourcePoint
-        ;(leftItem as typeof item).sourceEnd = boundaries.right.sourceEnd
-        ;(rightItem as typeof item).sourceStart = sourceStart
-        ;(rightItem as typeof item).sourceEnd = splitSourcePoint
-
-        // Keep both halves pointed at the parent's reverse-conform so that
-        // playback stays on the smooth forward-through-conform path across
-        // the cut (same as forward-split clips reuse one source). Track each
-        // half's offset into the conform so the runtime reads the right slice.
-        if (item.reverseConformPreviewIsSourceLevel === true) {
-          leftItem.reverseConformLocalStart = undefined
-          rightItem.reverseConformLocalStart = undefined
-        } else {
-          const parentConformOffset = item.reverseConformLocalStart ?? 0
-          leftItem.reverseConformLocalStart = parentConformOffset
-          rightItem.reverseConformLocalStart = parentConformOffset + leftDuration
-        }
-      } else {
-        // Explicitly set sourceStart on left item so it has full explicit bounds.
-        // Without this, the left item inherits undefined sourceStart from the original,
-        // breaking hasExplicitSourceBounds detection in _rateStretchItem and causing
-        // rate stretch to use the wrong source duration (full media instead of clip portion).
-        ;(leftItem as typeof item).sourceStart = sourceStart
-        ;(leftItem as typeof item).sourceEnd = boundaries.left.sourceEnd
-        ;(rightItem as typeof item).sourceStart = boundaries.right.sourceStart
-        ;(rightItem as typeof item).sourceEnd = boundaries.right.sourceEnd
-      }
-
-      getLog().debug(
-        `_splitItem: Original sourceStart:${sourceStart} speed:${speed} leftDuration:${leftDuration} rightDuration:${rightDuration} reversed:${item.isReversed === true}`,
-      )
-      getLog().debug(
-        `_splitItem: leftItem.sourceStart:${(leftItem as typeof item).sourceStart} leftItem.sourceEnd:${(leftItem as typeof item).sourceEnd} rightItem.sourceStart:${(rightItem as typeof item).sourceStart} rightItem.sourceEnd:${(rightItem as typeof item).sourceEnd}`,
-      )
-    }
+    const item = get().items.find((i) => i.id === id)
+    const halves = item ? splitTimelineItem(item, splitFrame) : null
+    if (!halves) return null
 
     set((state) => {
       const nextItems = state.items
-        .map((i) => (i.id === id ? normalizeFrameFields(leftItem) : i))
-        .concat(normalizeFrameFields(rightItem))
+        .map((i) => (i.id === id ? halves.leftItem : i))
+        .concat(halves.rightItem)
       return withItemIndexes(nextItems, state)
     })
 
-    return { leftItem: normalizeFrameFields(leftItem), rightItem: normalizeFrameFields(rightItem) }
+    return halves
   },
 
   // Join items

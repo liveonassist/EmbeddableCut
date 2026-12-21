@@ -2,6 +2,7 @@
 
 import { beforeEach, describe, expect, it } from 'vite-plus/test'
 import type { AudioItem, VideoItem } from '@/types/timeline'
+import type { Transition } from '@/types/transition'
 import { useEditorStore } from '@/shared/state/editor'
 import { useSelectionStore } from '@/shared/state/selection'
 import { useKeyframesStore } from '../keyframes-store'
@@ -45,6 +46,21 @@ function makeAudioItem(overrides: Partial<AudioItem> = {}): AudioItem {
     sourceEnd: 300,
     sourceDuration: 300,
     sourceFps: 30,
+    ...overrides,
+  }
+}
+
+function makeFade(overrides: Partial<Transition> = {}): Transition {
+  return {
+    id: 'fade',
+    type: 'crossfade',
+    presentation: 'fade',
+    timing: 'linear',
+    leftClipId: 'left',
+    rightClipId: 'right',
+    trackId: 'video-track',
+    durationInFrames: 10,
+    alignment: 0.5,
     ...overrides,
   }
 }
@@ -127,5 +143,95 @@ describe('removeSilenceFromItems', () => {
     expect(result.removedItemCount).toBe(2)
     expect(sourceSpans('video')).toHaveLength(2)
     expect(sourceSpans('audio')).toHaveLength(2)
+  })
+  it('writes the clips no more often for many cuts, and keeps the transitions around them', () => {
+    const cuts = 12
+    const linked = {
+      from: 60,
+      durationInFrames: 735,
+      sourceStart: 30,
+      sourceEnd: 765,
+      sourceDuration: 900,
+      linkedGroupId: 'group-1',
+    }
+    const neighbour = { durationInFrames: 60, mediaId: 'other', sourceStart: 30, sourceEnd: 90 }
+    useItemsStore
+      .getState()
+      .setItems([
+        makeVideoItem({ id: 'before', originId: 'before', ...neighbour }),
+        makeVideoItem(linked),
+        makeAudioItem(linked),
+        makeVideoItem({ id: 'after', originId: 'after', from: 795, ...neighbour }),
+      ])
+    useTransitionsStore
+      .getState()
+      .setTransitions([
+        makeFade({ id: 'in', leftClipId: 'before', rightClipId: 'video-1' }),
+        makeFade({ id: 'out', leftClipId: 'video-1', rightClipId: 'after' }),
+      ])
+    let writes = 0
+    const stopCounting = useItemsStore.subscribe(() => {
+      writes += 1
+    })
+
+    const result = removeSilenceFromItems(['video-1'], {
+      // Fifteen frames of every sixty.
+      'media-1': Array.from({ length: cuts }, (_, i) => ({ start: 2 + i * 2, end: 2.5 + i * 2 })),
+    })
+    stopCounting()
+
+    expect(result).toMatchObject({ removedRangeCount: cuts, removedItemCount: cuts * 2 })
+    const expectedPieces = [
+      { from: 60, durationInFrames: 30, sourceStart: 30, sourceEnd: 60 },
+      ...Array.from({ length: cuts - 1 }, (_, i) => ({
+        from: 90 + i * 45,
+        durationInFrames: 45,
+        sourceStart: 75 + i * 60,
+        sourceEnd: 120 + i * 60,
+      })),
+      { from: 585, durationInFrames: 30, sourceStart: 735, sourceEnd: 765 },
+    ]
+    expect(sourceSpans('audio')).toEqual(expectedPieces)
+    expect(sourceSpans('video').slice(1, -1)).toEqual(expectedPieces)
+
+    const { items, linkedItemsByItemId } = useItemsStore.getState()
+    const videoPieces = items
+      .filter((item) => item.type === 'video')
+      .toSorted((left, right) => left.from - right.from)
+      .slice(1, -1)
+    for (const piece of videoPieces) {
+      expect(linkedItemsByItemId[piece.id]?.map((item) => [item.type, item.from])).toEqual([
+        ['video', piece.from],
+        ['audio', piece.from],
+      ])
+    }
+    expect(useTransitionsStore.getState().transitions).toEqual([
+      makeFade({ id: 'in', leftClipId: 'before', rightClipId: 'video-1' }),
+      makeFade({ id: 'out', leftClipId: videoPieces.at(-1)?.id, rightClipId: 'after' }),
+    ])
+    expect(writes).toBeLessThan(10)
+  })
+
+  it('marks the project dirty for a cut that leaves nothing silent enough to remove', () => {
+    const source = { sourceDuration: 500, sourceStart: 100, sourceEnd: 400 }
+    useItemsStore
+      .getState()
+      .setItems([
+        makeVideoItem(source),
+        makeVideoItem({ id: 'next', from: 300, mediaId: 'other', ...source }),
+      ])
+    // Reaches 60 frames into the clip, over the far end of the silence.
+    useTransitionsStore
+      .getState()
+      .setTransitions([
+        makeFade({ leftClipId: 'video-1', rightClipId: 'next', durationInFrames: 120 }),
+      ])
+
+    const result = removeSilenceFromItems(['video-1'], {
+      'media-1': [{ start: 220 / 30, end: 350 / 30 }],
+    })
+
+    expect(result).toMatchObject({ splitCount: 1, removedItemCount: 0 })
+    expect(useTimelineSettingsStore.getState().isDirty).toBe(true)
   })
 })

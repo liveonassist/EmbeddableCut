@@ -30,6 +30,7 @@ import { useSelectionStore } from '@/shared/state/selection'
 import { emitUiSound } from '@/shared/ui/ui-sound'
 import { execute, applyTransitionRepairs, warnIfOverlapping } from './shared'
 import { buildLinkedLeftShiftUpdates, expandIdsWithLinkedItems } from './linked-edit'
+import { applyRippleRemoval, planRippleRemoval } from './ripple-removal'
 import { propagateRemovedIntervalsToSyncLockedTracks } from './sync-lock-ripple'
 import {
   canLinkSelection,
@@ -37,7 +38,6 @@ import {
   getLinkedItemIds,
   getSynchronizedLinkedItems,
 } from '../../utils/linked-items'
-import { isTrackSyncLockEnabled } from '../../utils/track-sync-lock'
 import { pruneEmptyLayerGroupHierarchy } from '../../utils/group-utils'
 import { placeItemsWithoutTimelineOverlap } from './item-placement'
 import { useReverseConformDialogStore } from '../reverse-conform-dialog-store'
@@ -943,139 +943,17 @@ export function removeItems(ids: string[]): void {
 }
 
 export function rippleDeleteItems(ids: string[]): void {
-  const items = useItemsStore.getState().items
-  const linkedSelectionEnabled = isLinkedSelectionEnabled()
-  const expandedIds = expandIdsWithLinkedItems(items, ids, linkedSelectionEnabled)
-  if (expandedIds.length === 0) return
-
-  const idsToDelete = new Set(expandedIds)
-  const remainingItems = items.filter((item) => !idsToDelete.has(item.id))
-  const baseShiftByItemId = new Map<string, number>()
-  const editedTrackIds = new Set(
-    items.filter((item) => idsToDelete.has(item.id)).map((item) => item.trackId),
-  )
-  const removedIntervals = items
-    .filter((item) => idsToDelete.has(item.id))
-    .map((item) => ({
-      start: item.from,
-      end: item.from + item.durationInFrames,
-    }))
-
-  // Per-track: shift downstream items on the same track as each deleted item.
-  // Linked counterparts and attached captions on tracks that won't be handled
-  // by sync-lock ripple get shifted manually. Solo clips on unrelated tracks
-  // are left in place.
-  for (const item of remainingItems) {
-    const shiftAmount = items
-      .filter((candidate) => idsToDelete.has(candidate.id))
-      .filter(
-        (deletedItem) =>
-          deletedItem.trackId === item.trackId &&
-          deletedItem.from + deletedItem.durationInFrames <= item.from,
-      )
-      .reduce((sum, deletedItem) => sum + deletedItem.durationInFrames, 0)
-
-    if (shiftAmount > 0) {
-      baseShiftByItemId.set(item.id, shiftAmount)
-    }
-  }
-
-  const trackById = new Map(useItemsStore.getState().tracks.map((track) => [track.id, track]))
-  const itemById = new Map(remainingItems.map((item) => [item.id, item]))
-  const shiftByItemId = new Map<string, number>()
-
-  for (const [itemId, shiftAmount] of baseShiftByItemId) {
-    if (shiftAmount <= 0) continue
-
-    const relatedIds = expandIdsWithLinkedItems(remainingItems, [itemId], linkedSelectionEnabled)
-    for (const relatedId of relatedIds) {
-      const relatedItem = itemById.get(relatedId)
-      if (!relatedItem) continue
-
-      const handledBySyncLock =
-        !editedTrackIds.has(relatedItem.trackId) &&
-        isTrackSyncLockEnabled(trackById.get(relatedItem.trackId))
-      if (handledBySyncLock) {
-        continue
-      }
-
-      shiftByItemId.set(relatedId, Math.max(shiftByItemId.get(relatedId) ?? 0, shiftAmount))
-    }
-  }
-
-  const updates = remainingItems.flatMap((item) => {
-    const shiftAmount = shiftByItemId.get(item.id) ?? 0
-    return shiftAmount > 0 ? [{ id: item.id, from: item.from - shiftAmount }] : []
-  })
-
-  // Detect non-shifted items that would be overlapped by shifted items.
-  // These get deleted rather than creating overlaps.
-  const shiftedById = new Map(updates.map((u) => [u.id, u.from]))
-  const coveredIds: string[] = []
-  for (const item of remainingItems) {
-    if (shiftedById.has(item.id) || idsToDelete.has(item.id)) continue
-    const itemEnd = item.from + item.durationInFrames
-    // Check if any shifted item on the same track would overlap this item
-    for (const other of remainingItems) {
-      const newFrom = shiftedById.get(other.id)
-      if (newFrom === undefined || other.trackId !== item.trackId) continue
-      const newEnd = newFrom + other.durationInFrames
-      if (newFrom < itemEnd && newEnd > item.from) {
-        coveredIds.push(item.id)
-        break
-      }
-    }
-  }
-
-  // Expand covered IDs with linked companions so we don't orphan them
-  const expandedCoveredIds = expandIdsWithLinkedItems(
-    remainingItems,
-    coveredIds,
-    linkedSelectionEnabled,
-  )
-  const allRemoveIds = [...expandedIds, ...expandedCoveredIds]
-
-  // Filter out updates for items that were removed as covered (including their linked companions)
-  const coveredSet = new Set(expandedCoveredIds)
-  const filteredUpdates =
-    coveredSet.size > 0 ? updates.filter((u) => !coveredSet.has(u.id)) : updates
+  const plan = planRippleRemoval(ids)
+  if (!plan) return
 
   execute(
     'RIPPLE_DELETE_ITEMS',
     () => {
-      useItemsStore.getState()._removeItems(allRemoveIds)
-      if (filteredUpdates.length > 0) {
-        useItemsStore.getState()._moveItems(filteredUpdates)
-      }
-
-      const syncLockResult = propagateRemovedIntervalsToSyncLockedTracks({
-        editedTrackIds,
-        intervals: removedIntervals,
-      })
-
-      // Cascade: Remove transitions and keyframes
-      const cascadedRemoveIds = Array.from(new Set([...allRemoveIds, ...syncLockResult.removedIds]))
-      useTransitionsStore.getState()._removeTransitionsForItems(cascadedRemoveIds)
-      useKeyframesStore.getState()._removeKeyframesForItems(cascadedRemoveIds)
-
-      // Repair transitions on moved clips (they may now overlap or gap differently)
-      if (filteredUpdates.length > 0) {
-        applyTransitionRepairs(filteredUpdates.map((u) => u.id))
-      }
-
-      // Repair transitions for surviving clips that were shifted
-      const repairedClipIds = Array.from(
-        new Set([...updates.map((update) => update.id), ...syncLockResult.affectedIds]),
-      )
-      if (repairedClipIds.length > 0) {
-        applyTransitionRepairs(repairedClipIds, new Set(cascadedRemoveIds))
-      }
-
+      applyRippleRemoval(plan)
       pruneLayerGroupsAfterItemRemoval()
-
       useTimelineSettingsStore.getState().markDirty()
     },
-    { ids: allRemoveIds },
+    { ids: plan.removeIds },
   )
 }
 

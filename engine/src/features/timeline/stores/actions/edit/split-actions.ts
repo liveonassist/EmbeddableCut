@@ -1,12 +1,22 @@
 import type { TimelineItem } from '@/types/timeline'
 import { toast } from '@/shared/notifications'
 import { useItemsStore } from '../../items-store'
+import { useTransitionsStore } from '../../transitions-store'
 import { useTimelineSettingsStore } from '../../timeline-settings-store'
 import { useSelectionStore } from '@/shared/state/selection'
 import { execute, applyTransitionRepairs } from '../shared'
 import { getLinkedItemsForEdit } from '../linked-edit'
 import { getUniqueLinkedItemAnchorIds } from '../../../utils/linked-items'
-import { applySplitBookkeeping, type SplitResultEntry } from '../split-bookkeeping'
+import { repairTransitions } from '../../../utils/transition-auto-repair'
+import {
+  applySplitBookkeeping,
+  getHalves,
+  getRelinkedHalves,
+  remapTransitionsAfterSplit,
+  splitEach,
+  writeSplitPieces,
+  type SplitResultEntry,
+} from '../split-bookkeeping'
 import { isLinkedSelectionEnabled, isInTransitionOverlap } from './shared'
 import { emitUiSound } from '@/shared/ui/ui-sound'
 
@@ -65,6 +75,98 @@ export function splitItem(
 }
 
 /**
+ * Splits clips, each with what's linked to it, writing all their pieces to the
+ * store at once on `commit`. It only writes sooner where the store has to be
+ * up to date: for a cut that changes a transition, or to look up what's linked
+ * to a clip the earlier pieces may count as linked to.
+ */
+export function createSplitBatch() {
+  const pieceById = new Map<string, TimelineItem>()
+  const getClip = (id: string) => pieceById.get(id) ?? useItemsStore.getState().itemById[id]
+
+  const commit = () => {
+    if (pieceById.size === 0) return
+    writeSplitPieces(pieceById)
+    pieceById.clear()
+  }
+
+  const getIdsToSplit = (anchorId: string): string[] => {
+    const read = () =>
+      getLinkedItemsForEdit(useItemsStore.getState().items, anchorId, isLinkedSelectionEnabled())
+    const linkedItems = read()
+    const anchor = getClip(anchorId)
+    const mayHaveChanged =
+      linkedItems.some((item) => pieceById.has(item.id)) ||
+      // Clips without a group are linked by being in the same place.
+      [...pieceById.values()].some(
+        (piece) =>
+          piece.from === anchor?.from && piece.durationInFrames === anchor.durationInFrames,
+      )
+    if (mayHaveChanged) commit()
+    return (mayHaveChanged ? read() : linkedItems).map((item) => item.id)
+  }
+
+  const changesTransition = (splitIds: ReadonlySet<string>): boolean =>
+    useTransitionsStore.getState().transitions.some((transition) => {
+      if (splitIds.has(transition.leftClipId)) return true
+      if (!splitIds.has(transition.rightClipId)) return false
+      const clips = [getClip(transition.leftClipId), getClip(transition.rightClipId)]
+      const { valid } = repairTransitions(
+        [transition.rightClipId],
+        clips.filter((clip) => clip !== undefined),
+        [transition],
+        undefined,
+        useTimelineSettingsStore.getState().fps,
+      )
+      return valid.length === 0
+    })
+
+  /**
+   * Splits a clip and what's linked to it at each of `splitFrames` where all of
+   * them can be. The frames go from last to first, so each clip's id stays with
+   * its first piece.
+   *
+   * @returns what each cut made, in the order they were cut.
+   */
+  const splitAtFrames = (anchorId: string, splitFrames: number[]): SplitResultEntry[][] => {
+    const cuts: SplitResultEntry[][] = []
+    const ids = getIdsToSplit(anchorId)
+    const splitIds = new Set(ids)
+
+    for (const frame of splitFrames) {
+      const clips = ids.flatMap((id) => getClip(id) ?? [])
+      const canSplitFrame =
+        clips.length === ids.length &&
+        clips.every(
+          (clip) =>
+            frame > clip.from &&
+            frame < clip.from + clip.durationInFrames &&
+            !isInTransitionOverlap(clip.id, frame - clip.from, clip.durationInFrames),
+        )
+      if (!canSplitFrame) continue
+
+      const splitResults = splitEach(clips, frame)
+      const areAllSplit = splitResults.length === clips.length
+      const halves = areAllSplit ? getRelinkedHalves(splitResults) : getHalves(splitResults)
+      for (const half of halves) pieceById.set(half.id, half)
+      if (!areAllSplit) continue
+      cuts.push(splitResults)
+
+      if (!changesTransition(splitIds)) continue
+      commit()
+      remapTransitionsAfterSplit(splitResults)
+      for (const { result } of splitResults) {
+        applyTransitionRepairs([result.leftItem.id, result.rightItem.id])
+      }
+    }
+
+    return cuts
+  }
+
+  return { splitAtFrames, commit }
+}
+
+/**
  * Split every item crossing a timeline frame in a single undo operation.
  * Used by playhead-based "split across all tracks" shortcuts.
  */
@@ -82,13 +184,16 @@ export function splitAllItemsAtFrame(splitFrame: number): number {
   execute(
     'SPLIT_ALL_ITEMS_AT_FRAME',
     () => {
+      const pieceById = new Map<string, TimelineItem>()
+      const splitResults: SplitResultEntry[] = []
+      let splitIds: string[] = []
+
       for (const anchorId of anchorIds) {
-        const currentItems = useItemsStore.getState().items
         const itemsToSplit = getLinkedItemsForEdit(
-          currentItems,
+          items,
           anchorId,
           isLinkedSelectionEnabled(),
-        )
+        ).filter((item) => !pieceById.has(item.id))
         if (itemsToSplit.length === 0) continue
 
         let blockedByTransition = false
@@ -114,26 +219,21 @@ export function splitAllItemsAtFrame(splitFrame: number): number {
           continue
         }
 
-        const splitResults = itemsToSplit
-          .map((item) => ({
-            originalId: item.id,
-            originalLinkedGroupId: item.linkedGroupId,
-            result: useItemsStore.getState()._splitItem(item.id, splitFrame),
-          }))
-          .filter((entry): entry is SplitResultEntry => entry.result !== null)
+        const groupResults = splitEach(itemsToSplit, splitFrame)
+        const isAnchorSplit = groupResults.some((entry) => entry.originalId === anchorId)
+        const halves = isAnchorSplit ? getRelinkedHalves(groupResults) : getHalves(groupResults)
+        for (const half of halves) pieceById.set(half.id, half)
+        if (!isAnchorSplit) continue
 
-        const anchorResult =
-          splitResults.find((entry) => entry.originalId === anchorId)?.result ?? null
-        if (!anchorResult) continue
-
-        applySplitBookkeeping(splitResults)
-        useSelectionStore
-          .getState()
-          .selectItems(splitResults.map((entry) => entry.result.leftItem.id))
+        splitResults.push(...groupResults)
+        splitIds = groupResults.map((entry) => entry.originalId)
         splitCount += 1
       }
 
+      if (pieceById.size > 0) writeSplitPieces(pieceById)
       if (splitCount > 0) {
+        remapTransitionsAfterSplit(splitResults)
+        useSelectionStore.getState().selectItems(splitIds)
         useTimelineSettingsStore.getState().markDirty()
       }
     },
@@ -159,81 +259,35 @@ export function splitItemAtFrames(id: string, splitFrames: number[]): number {
   execute(
     'SPLIT_ITEM_MULTI',
     () => {
-      const itemsToSplit = getLinkedItemsForEdit(
-        useItemsStore.getState().items,
-        id,
-        isLinkedSelectionEnabled(),
-      )
-      if (itemsToSplit.length === 0) return
+      if (!useItemsStore.getState().itemById[id]) return
 
-      const rightIdsByOriginalId = new Map(itemsToSplit.map((item) => [item.id, [] as string[]]))
-
-      for (const frame of sorted) {
-        const currentItemsById = useItemsStore.getState().itemById
-        const canSplitFrame = itemsToSplit.every((item) => {
-          const currentItem = currentItemsById[item.id]
-          if (!currentItem) return false
-          if (
-            frame <= currentItem.from ||
-            frame >= currentItem.from + currentItem.durationInFrames
-          ) {
-            return false
-          }
-
-          const relativeFrame = frame - currentItem.from
-          return !isInTransitionOverlap(currentItem.id, relativeFrame, currentItem.durationInFrames)
-        })
-
-        if (!canSplitFrame) {
-          continue
-        }
-
-        // Preflight: verify all items still exist and are splittable before mutating
-        const store = useItemsStore.getState()
-        const allSplittable = itemsToSplit.every((item) => {
-          const current = store.itemById[item.id]
-          return current && frame > current.from && frame < current.from + current.durationInFrames
-        })
-        if (!allSplittable) continue
-
-        const frameSplitResults = itemsToSplit
-          .map((item) => ({
-            originalId: item.id,
-            originalLinkedGroupId: item.linkedGroupId,
-            result: useItemsStore.getState()._splitItem(item.id, frame),
-          }))
-          .filter((entry): entry is SplitResultEntry => entry.result !== null)
-
-        if (frameSplitResults.length !== itemsToSplit.length) {
-          continue
-        }
-
-        applySplitBookkeeping(frameSplitResults)
-
-        splitCount++
-
-        for (const entry of frameSplitResults) {
-          rightIdsByOriginalId.get(entry.originalId)?.push(entry.result.rightItem.id)
-          applyTransitionRepairs([entry.result.leftItem.id, entry.result.rightItem.id])
-        }
-      }
+      const batch = createSplitBatch()
+      const cuts = batch.splitAtFrames(id, sorted)
+      batch.commit()
+      splitCount = cuts.length
 
       // Clear fades on inner split edges:
       // - Every right piece gets fadeIn cleared (it's an inner cut, not the clip's original start)
       // - Every right piece except the last (outermost) gets fadeOut cleared
       // - The left piece (original ID) gets fadeOut cleared (its right edge is an inner cut)
       if (splitCount > 0) {
-        for (const [originalId, rightIds] of rightIdsByOriginalId) {
-          for (const rightId of rightIds) {
-            useItemsStore.getState()._updateItem(rightId, { fadeIn: 0 })
+        const fadesById = new Map<string, { fadeIn?: number; fadeOut?: number }>()
+        cuts.forEach((cut, index) => {
+          for (const { originalId, result } of cut) {
+            fadesById.set(originalId, { fadeOut: 0 })
+            fadesById.set(
+              result.rightItem.id,
+              index === 0 ? { fadeIn: 0 } : { fadeIn: 0, fadeOut: 0 },
+            )
           }
-          // Clear fadeOut on all right pieces except the very last one (which has the original clip's end)
-          for (let index = 1; index < rightIds.length; index += 1) {
-            useItemsStore.getState()._updateItem(rightIds[index]!, { fadeOut: 0 })
-          }
-          // Clear fadeOut on the left piece (original ID) — its right edge is now an inner cut
-          useItemsStore.getState()._updateItem(originalId, { fadeOut: 0 })
-        }
+        })
+        const { items, setItems } = useItemsStore.getState()
+        setItems(
+          items.map((item) => {
+            const fades = fadesById.get(item.id)
+            return fades ? { ...item, ...fades } : item
+          }),
+        )
       }
 
       useTimelineSettingsStore.getState().markDirty()

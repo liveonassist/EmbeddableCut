@@ -212,6 +212,67 @@ describe('sync-lock ripple preview helpers', () => {
     ])
   })
 
+  it('cuts several intervals, some touching, out of a bed that a transition ends', () => {
+    useItemsStore
+      .getState()
+      .setTracks([
+        makeTrack({ id: 'edited-track', name: 'Edited', order: 0, kind: 'audio' }),
+        makeTrack({ id: 'video-track', name: 'V1', order: 1, kind: 'video' }),
+        makeTrack({ id: 'free-track', name: 'V2', order: 2, kind: 'video', syncLock: false }),
+      ])
+    const source = { sourceStart: 20, sourceDuration: 400 }
+    useItemsStore
+      .getState()
+      .setItems([
+        makeVideoItem({ id: 'after', from: 200, durationInFrames: 50, ...source, sourceEnd: 70 }),
+        makeVideoItem({ id: 'bed', durationInFrames: 200, ...source, sourceEnd: 220 }),
+        makeVideoItem({ id: 'covered', from: 32, durationInFrames: 5 }),
+        makeVideoItem({ id: 'free', trackId: 'free-track', from: 210 }),
+      ])
+    useTransitionsStore
+      .getState()
+      .setTransitions([makeTransition({ leftClipId: 'bed', rightClipId: 'after' })])
+    let writes = 0
+    const stopCounting = useItemsStore.subscribe(() => {
+      writes += 1
+    })
+
+    const result = propagateRemovedIntervalsToSyncLockedTracks({
+      editedTrackIds: new Set(['edited-track']),
+      intervals: [
+        { start: 100, end: 120 },
+        { start: 30, end: 40 },
+        { start: 40, end: 50 },
+      ],
+    })
+    stopCounting()
+
+    const { items } = useItemsStore.getState()
+    expect(
+      items.map(({ trackId, from, durationInFrames, sourceStart, sourceEnd }) => ({
+        trackId,
+        from,
+        durationInFrames,
+        sourceStart,
+        sourceEnd,
+      })),
+    ).toEqual([
+      { trackId: 'video-track', from: 160, durationInFrames: 50, sourceStart: 20, sourceEnd: 70 },
+      { trackId: 'video-track', from: 0, durationInFrames: 30, sourceStart: 20, sourceEnd: 50 },
+      expect.objectContaining({ trackId: 'free-track', from: 210 }),
+      { trackId: 'video-track', from: 30, durationInFrames: 50, sourceStart: 70, sourceEnd: 120 },
+      { trackId: 'video-track', from: 80, durationInFrames: 80, sourceStart: 140, sourceEnd: 220 },
+    ])
+    expect(useTransitionsStore.getState().transitions).toEqual([
+      expect.objectContaining({ leftClipId: items.at(-1)?.id, rightClipId: 'after' }),
+    ])
+    expect(result.removedIds).toContain('covered')
+    expect(result.affectedIds).toEqual(
+      expect.arrayContaining(['after', 'bed', items.at(-2)?.id, items.at(-1)?.id]),
+    )
+    expect(writes).toBe(1)
+  })
+
   it('clears linked groups when sync lock splits only one clip from a linked set', () => {
     useItemsStore
       .getState()
