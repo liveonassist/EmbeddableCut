@@ -2629,6 +2629,7 @@ export const libraryMethods: NativeMethods = (context) => {
     'export.start': async (params) => {
       exporting?.abort()
       const abort = (exporting = new AbortController())
+      const releaseUrls = blobUrlManager.holdRevocations()
       try {
         const result = await runExport(params as ExportState, abort.signal, (progress) =>
           context.emit('exportDialogProgress', {
@@ -2660,6 +2661,7 @@ export const libraryMethods: NativeMethods = (context) => {
         }
         throw error
       } finally {
+        releaseUrls()
         if (exporting === abort) exporting = null
       }
     },

@@ -496,7 +496,8 @@ function reportValidationWarnings(
 }
 
 function reportProgress(progress: RenderProgress): void {
-  const sink = (globalThis as unknown as { __embeddablecutProgress?: ProgressSink }).__embeddablecutProgress
+  const sink = (globalThis as unknown as { __embeddablecutProgress?: ProgressSink })
+    .__embeddablecutProgress
   if (!sink) return
   try {
     sink(progress)
@@ -656,6 +657,16 @@ async function adaptVideoSettings(
 }
 
 export async function renderTimeline(input: HeadlessTimelineInput): Promise<HeadlessRenderSummary> {
+  // An SDK export runs beside a mounted editor, whose preview can invalidate media.
+  const releaseUrls = blobUrlManager.holdRevocations()
+  try {
+    return await renderHeldTimeline(input)
+  } finally {
+    releaseUrls()
+  }
+}
+
+async function renderHeldTimeline(input: HeadlessTimelineInput): Promise<HeadlessRenderSummary> {
   const {
     tracks,
     items,

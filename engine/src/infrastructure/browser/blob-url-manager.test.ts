@@ -169,6 +169,29 @@ describe('BlobUrlManager', () => {
     })
   })
 
+  describe('holdRevocations', () => {
+    it('keeps an invalidated URL readable until the last holder lets go', () => {
+      const blob = new Blob(['old'])
+      const url = blobUrlManager.acquire('media-1', blob)
+      const releaseFirst = blobUrlManager.holdRevocations()
+      const releaseSecond = blobUrlManager.holdRevocations()
+
+      blobUrlManager.invalidate('media-1')
+      const fresh = blobUrlManager.acquire('media-1', new Blob(['new']))
+
+      expect(fresh).not.toBe(url)
+      releaseFirst()
+      releaseFirst()
+      expect(revokedUrls.has(url)).toBe(false)
+      expect(getObjectUrlBlob(url)).toBe(blob)
+
+      releaseSecond()
+      expect(revokedUrls.has(url)).toBe(true)
+      expect(getObjectUrlBlob(url)).toBeNull()
+      expect(revokedUrls.has(fresh)).toBe(false)
+    })
+  })
+
   describe('getMediaIdByUrl', () => {
     it('resolves an acquired blob URL back to its media id', () => {
       const url = blobUrlManager.acquire('media-1', new Blob(['data']))

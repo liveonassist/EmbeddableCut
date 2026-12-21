@@ -3,8 +3,9 @@
 // The editor app in WebKit, end to end, as a user drives it: the workspace
 // opens in private storage, a clip imported through the file input is copied
 // in and dragged to the timeline, plays, and exports to H.264/AAC from the
-// export dialog. Checks the download with ffprobe and that the page logged no
-// errors. A smoke test of the app's WebKit paths, not of its features.
+// export dialog, with the preview's video failing as the export starts. Checks
+// the download with ffprobe and that the page logged no errors. A smoke test
+// of the app's WebKit paths, not of its features.
 //
 // Usage: node render/webkit-editor-e2e.mjs   (requires web/dist, ffmpeg and
 // WebKit; EMBEDDABLECUT_WEBKIT_PATH names its launcher)
@@ -89,8 +90,8 @@ async function main() {
   const webkit = await launchWebKit({ persistent: true, viewport: { width: 1600, height: 900 } })
   const { page } = webkit
   const errors = []
-  webkit.onConsole(({ level, text }) => {
-    if (level === 'error') errors.push(text)
+  webkit.onConsole(({ level, text, url }) => {
+    if (level === 'error') errors.push(url ? `${text} (${url})` : text)
   })
 
   try {
@@ -133,7 +134,12 @@ async function main() {
     })
     // Where the drop lands decides the timeline's length; the export must have all of it.
     const totalFrames = Number(
-      (await page.getByText(/^\d+ fr$/).first().innerText()).replace(' fr', ''),
+      (
+        await page
+          .getByText(/^\d+ fr$/)
+          .first()
+          .innerText()
+      ).replace(' fr', ''),
     )
     let output
     await step('the export dialog renders H.264/AAC', async () => {
@@ -148,8 +154,19 @@ async function main() {
       }
       await dialog.getByRole('combobox').filter({ hasText: 'H.264' }).waitFor()
       await dialog.getByRole('button', { name: 'Export Video' }).click()
-      const download = page.waitForEvent('download', { timeout: 120_000 })
-      await dialog.getByRole('button', { name: 'Download' }).click({ timeout: 120_000 })
+      // WebKit's video elements fail now and then on a busy machine, and the
+      // preview answers by replacing the clip's URL, which the export is reading.
+      await page.evaluate(() => {
+        for (const video of document.querySelectorAll('video[id^="pooled-video-"]')) {
+          video.dispatchEvent(new Event('error'))
+        }
+      })
+      const save = dialog.getByRole('button', { name: 'Download' })
+      await save.waitFor({ timeout: 120_000 }).catch(async (error) => {
+        throw new Error(`The export didn't finish: ${await dialog.innerText()}`, { cause: error })
+      })
+      const download = page.waitForEvent('download')
+      await save.click()
       output = path.join(dir, 'export.mp4')
       await (await download).saveAs(output)
     })

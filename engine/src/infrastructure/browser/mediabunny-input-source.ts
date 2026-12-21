@@ -126,7 +126,9 @@ export function createMediabunnyInputSource(
     })
   }
 
-  return new mb.UrlSource(src)
+  // What's left is a `blob:` or `data:` URL. One that fails once always will,
+  // and mediabunny's default retries it forever, which hangs the reader.
+  return new mb.UrlSource(src, { getRetryDelay: () => null })
 }
 
 /**

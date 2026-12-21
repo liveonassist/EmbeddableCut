@@ -27,7 +27,7 @@ class MockStreamSource {
 class MockUrlSource {
   constructor(
     public readonly url: string,
-    public readonly options?: { fetchFn?: typeof fetch },
+    public readonly options?: { fetchFn?: typeof fetch; getRetryDelay?: () => number | null },
   ) {}
 }
 
@@ -148,6 +148,12 @@ describe('createMediabunnyInputSource', () => {
     expect(source).toBeInstanceOf(MockUrlSource)
     expect((source as unknown as MockUrlSource).url).toBe('https://example.com/video.mp4?sig=1')
     expect((source as unknown as MockUrlSource).options?.fetchFn).toBeTypeOf('function')
+  })
+
+  it('fails a revoked blob URL at once instead of retrying it forever', () => {
+    const source = createMediabunnyInputSource(mockMediabunny, 'blob:revoked', READ)
+    expect(source).toBeInstanceOf(MockUrlSource)
+    expect((source as unknown as MockUrlSource).options?.getRetryDelay?.()).toBeNull()
   })
 
   it('rejects unregistered blob URLs in workers instead of routing them through UrlSource', () => {

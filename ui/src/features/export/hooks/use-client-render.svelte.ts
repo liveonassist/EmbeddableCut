@@ -47,6 +47,7 @@ import { DEFAULT_PROJECT_HEIGHT, DEFAULT_PROJECT_WIDTH } from '@/shared/projects
 import { resolveMediaUrls } from '@/features/export/deps/media-library'
 import { usePlaybackStore } from '@/shared/state/playback'
 import { createLogger, createOperationId } from '@/shared/logging/logger'
+import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
 
 const log = createLogger('Export')
 
@@ -132,6 +133,7 @@ export function useClientRender(): UseClientRenderReturn {
   const startExport = async (settings: ExportSettings | ExtendedExportSettings) => {
     const opId = createOperationId()
     const event = log.startEvent('render', opId)
+    const releaseUrls = blobUrlManager.holdRevocations()
 
     try {
       const previousResult = resultRef
@@ -347,6 +349,7 @@ export function useClientRender(): UseClientRenderReturn {
         status = 'failed'
       }
     } finally {
+      releaseUrls()
       isExporting = false
       abortController = null
     }

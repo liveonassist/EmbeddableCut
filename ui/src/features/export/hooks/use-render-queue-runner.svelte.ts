@@ -14,6 +14,7 @@
  */
 
 import { createLogger, createOperationId } from '@/shared/logging/logger'
+import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
 import { getNextQueuedJob, useRenderQueueStore } from '@/features/export/stores/render-queue-store'
 import type { RenderJob } from '@/features/export/stores/render-queue-store'
 import type { ClientRenderResult } from '@/features/export/deps/renderer'
@@ -47,6 +48,7 @@ async function renderQueuedJob(job: RenderJob): Promise<void> {
   let temporaryResult: ClientRenderResult | null = null
   registerJobController(job.id, controller)
   store.markRendering(job.id)
+  const releaseUrls = blobUrlManager.holdRevocations()
 
   try {
     // Lazy-load the render engine + deps only when a job actually runs.
@@ -150,6 +152,7 @@ async function renderQueuedJob(job: RenderJob): Promise<void> {
       event.failure(err)
     }
   } finally {
+    releaseUrls()
     try {
       if (temporaryResult) {
         const { releaseTemporaryExportOutput } = await import('@/features/export/deps/renderer')

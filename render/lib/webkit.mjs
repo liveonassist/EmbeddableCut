@@ -72,7 +72,9 @@ export async function launchWebKit({ headless = true, persistent = false, viewpo
   const emit = (entry) => {
     for (const listener of consoleListeners) listener(entry)
   }
-  page.on('console', (message) => emit({ level: message.type(), text: message.text() }))
+  page.on('console', (message) =>
+    emit({ level: message.type(), text: message.text(), url: message.location().url }),
+  )
   page.on('pageerror', (error) => emit({ level: 'error', text: String(error?.stack ?? error) }))
 
   return {

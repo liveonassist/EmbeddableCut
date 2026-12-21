@@ -33,6 +33,9 @@ class BlobUrlManager {
   private version = 0
   private listeners = new Set<() => void>()
   private revokeListeners = new Set<(url: string) => void>()
+  private holders = 0
+  /** Entries dropped while a holder may still open their URLs. */
+  private heldEntries: BlobUrlEntry[] = []
 
   /** Notify React subscribers that blob URLs have changed */
   private notify(): void {
@@ -142,9 +145,31 @@ class BlobUrlManager {
     this.notify()
   }
 
+  /**
+   * Keeps every object URL readable until the returned function is called. A
+   * render opens sources long after it resolved their URLs, and the preview
+   * may invalidate one meanwhile (a `<video>` error, the tab waking up).
+   * Whoever resolves the media again still gets a fresh URL.
+   */
+  holdRevocations(): () => void {
+    this.holders++
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.holders--
+      if (this.holders > 0) return
+      for (const entry of this.heldEntries.splice(0)) this.revokeEntry(entry)
+    }
+  }
+
   /** Revoke an entry's underlying object URL (no-op for external URLs). */
   private revokeEntry(entry: BlobUrlEntry): void {
     if (entry.external) return
+    if (this.holders > 0) {
+      this.heldEntries.push(entry)
+      return
+    }
     unregisterObjectUrl(entry.url)
     clearKeyframeIndex(entry.url)
     URL.revokeObjectURL(entry.url)
