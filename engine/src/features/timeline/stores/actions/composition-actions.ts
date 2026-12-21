@@ -1290,20 +1290,20 @@ export function deleteCompoundClips(compositionIds: string[]): boolean {
   const targetIds = Array.from(new Set(compositionIds.filter(Boolean)))
   if (targetIds.length === 0) return false
 
+  const targetIdSet = new Set(targetIds)
+  const navState = useCompositionNavigationStore.getState()
+  const deletesOpenComposition = navState.breadcrumbs.some(
+    (breadcrumb) => breadcrumb.compositionId !== null && targetIdSet.has(breadcrumb.compositionId),
+  )
+
+  // Ahead of the command: its snapshot has to be of the timeline it's undone in.
+  if (deletesOpenComposition) {
+    navState.resetToRoot()
+  }
+
   return execute(
     'DELETE_COMPOUND_CLIPS',
     () => {
-      const targetIdSet = new Set(targetIds)
-      const navState = useCompositionNavigationStore.getState()
-      const deletesOpenComposition = navState.breadcrumbs.some(
-        (breadcrumb) =>
-          breadcrumb.compositionId !== null && targetIdSet.has(breadcrumb.compositionId),
-      )
-
-      if (deletesOpenComposition) {
-        useCompositionNavigationStore.getState().resetToRoot()
-      }
-
       const currentSnapshot = getCurrentTimelineSnapshot()
       const sanitizedCurrent = sanitizeTimelineSnapshot(currentSnapshot, targetIdSet)
       if (sanitizedCurrent.removedItemIds.length > 0) {

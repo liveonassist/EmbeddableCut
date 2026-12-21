@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vite-plus/test'
-import type { AudioItem, VideoItem } from '@/types/timeline'
+import type { AudioItem, CompositionItem, TimelineItem, VideoItem } from '@/types/timeline'
 import { useSelectionStore } from '@/shared/state/selection'
 import { useProjectStore } from '@/features/timeline/deps/projects'
 import {
@@ -12,7 +12,8 @@ import {
 import { useItemsStore } from '../items-store'
 import { useTransitionsStore } from '../transitions-store'
 import { useKeyframesStore } from '../keyframes-store'
-import { useTimelineCommandStore } from '../timeline-command-store'
+import { ROOT_HISTORY_CONTEXT, useTimelineCommandStore } from '../timeline-command-store'
+import { setEditGuards } from '../edit-guards'
 import { useTimelineSettingsStore } from '../timeline-settings-store'
 import { useCompositionsStore } from '../compositions-store'
 import { useCompositionNavigationStore } from '../composition-navigation-store'
@@ -25,7 +26,7 @@ import {
   getCompoundClipDeletionImpact,
   renameCompoundClip,
 } from './composition-actions'
-import { splitItem } from './item-actions'
+import { splitItem, updateItem } from './item-actions'
 import { extractAudioSegments } from '@/runtime/renderer/audio/planning'
 
 function makeVideoItem(overrides: Partial<VideoItem> = {}): VideoItem {
@@ -825,6 +826,94 @@ describe('composition-actions split wrappers', () => {
     expect(useItemsStore.getState().items.some((item) => item.compositionId === 'comp-a')).toBe(
       false,
     )
+  })
+
+  describe('deleting a compound clip that is open', () => {
+    const wrapperOf = (compositionId: string, id: string): CompositionItem => ({
+      id,
+      type: 'composition',
+      trackId: 'track-v1',
+      from: 60,
+      durationInFrames: 60,
+      label: compositionId,
+      compositionId,
+      compositionWidth: 1920,
+      compositionHeight: 1080,
+    })
+    const mainIds = ['main-clip', 'outer-wrapper']
+    const liveIds = () => useItemsStore.getState().items.map((item) => item.id)
+
+    /** Main holds `outer`, which holds `inner`; one edit in Main, then one in `outer`. */
+    function openCompoundClips(...path: string[]) {
+      setDefaultRootTimelineTracks()
+      const { tracks } = useItemsStore.getState()
+      const composition = (id: string, items: TimelineItem[]) => ({
+        id,
+        name: id,
+        tracks,
+        items,
+        transitions: [],
+        keyframes: [],
+        fps: 30,
+        width: 1920,
+        height: 1080,
+        durationInFrames: 120,
+      })
+      const outerClip = makeVideoItem({ id: 'outer-clip' })
+      useCompositionsStore
+        .getState()
+        .setCompositions([
+          composition('outer', [outerClip, wrapperOf('inner', 'inner-wrapper')]),
+          composition('inner', [makeVideoItem({ id: 'inner-clip' })]),
+        ])
+      useItemsStore
+        .getState()
+        .setItems([makeVideoItem({ id: 'main-clip' }), wrapperOf('outer', 'outer-wrapper')])
+      updateItem('main-clip', { label: 'edited in Main' })
+      for (const id of path) {
+        useCompositionNavigationStore.getState().enterComposition(id, id)
+        updateItem(`${id}-clip`, { label: `edited in ${id}` })
+      }
+    }
+
+    it.each([
+      ['itself open', ['outer']],
+      ['a clip nested in it open', ['outer', 'inner']],
+    ])('undoes to the timeline it was deleted from, with %s', (_, path) => {
+      openCompoundClips(...path)
+
+      deleteCompoundClips(['outer'])
+
+      expect(liveIds()).toEqual(['main-clip'])
+      const history = useTimelineCommandStore.getState()
+      expect(history.activeContextKey).toBe(ROOT_HISTORY_CONTEXT)
+      expect(history.undoStack.map((entry) => entry.command.type)).toEqual([
+        'UPDATE_ITEM',
+        'DELETE_COMPOUND_CLIPS',
+      ])
+
+      history.undo()
+      expect(liveIds()).toEqual(mainIds)
+      expect(
+        useCompositionsStore.getState().compositionById['outer']?.items.map((item) => item.label),
+      ).toEqual(['edited in outer', 'inner'])
+
+      history.undo()
+      expect(liveIds()).toEqual(mainIds)
+      expect(useItemsStore.getState().itemById['main-clip']?.label).toBe('clip.mp4')
+    })
+
+    it('puts the timeline back when an edit guard refuses it', () => {
+      openCompoundClips('outer')
+      setEditGuards({ remove: () => false })
+
+      deleteCompoundClips(['outer'])
+      setEditGuards(null)
+
+      expect(liveIds()).toEqual(mainIds)
+      expect(useCompositionsStore.getState().compositionById['outer']).toBeDefined()
+      expect(useTimelineCommandStore.getState().getLastCommandType()).toBe('UPDATE_ITEM')
+    })
   })
 
   it('renames compound clips across wrapper labels and breadcrumbs', () => {
