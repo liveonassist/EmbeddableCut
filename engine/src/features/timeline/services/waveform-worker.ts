@@ -32,6 +32,12 @@ export interface WaveformProgressResponse {
   progress: number
 }
 
+/** Sent about once a second while the request reads or decodes, so a slow one isn't taken for hung. */
+export interface WaveformAliveResponse {
+  type: 'alive'
+  requestId: string
+}
+
 export interface WaveformInitResponse {
   type: 'init'
   requestId: string
@@ -64,13 +70,21 @@ export interface WaveformErrorResponse {
 type WaveformWorkerMessage = WaveformRequest | { type: 'abort'; requestId: string }
 export type WaveformWorkerResponse =
   | WaveformProgressResponse
+  | WaveformAliveResponse
   | WaveformInitResponse
   | WaveformChunkResponse
   | WaveformCompleteResponse
   | WaveformErrorResponse
 
+const ALIVE_INTERVAL_MS = 1000
+
+interface ActiveRequest {
+  aborted: boolean
+  input?: { dispose(): void }
+}
+
 // Track active requests for abort support
-const activeRequests = new Map<string, { aborted: boolean }>()
+const activeRequests = new Map<string, ActiveRequest>()
 
 async function getMediabunny() {
   return import('mediabunny')
@@ -83,6 +97,8 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
     const state = activeRequests.get(event.data.requestId)
     if (state) {
       state.aborted = true
+      // Ends a read or a decode that would never get back to checking the flag.
+      state.input?.dispose()
     }
     return
   }
@@ -99,10 +115,16 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
     startTimeSec,
     endTimeSec,
   } = event.data
-  const state = { aborted: false }
+  const state: ActiveRequest = { aborted: false }
   activeRequests.set(requestId, state)
 
-  let disposeInput: { dispose?: () => void } | null = null
+  let lastAliveAt = performance.now()
+  const reportAlive = () => {
+    const now = performance.now()
+    if (now - lastAliveAt < ALIVE_INTERVAL_MS) return
+    lastAliveAt = now
+    self.postMessage({ type: 'alive', requestId } as WaveformAliveResponse)
+  }
 
   try {
     // Send initial progress
@@ -115,16 +137,19 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
     if (state.aborted) throw new Error('Aborted')
 
     // Create input from blob URL
+    const source = createMediabunnyInputSource(mediabunny, blobUrl, {
+      read: { purpose: 'waveform' },
+      metadata: sourceMetadata,
+      fallbackBlob: blob,
+    })
+    // Opening a file with no index, or seeking in it, reads far before any sample comes out.
+    source.on('read', reportAlive)
     const input = new Input({
-      source: createMediabunnyInputSource(mediabunny, blobUrl, {
-        read: { purpose: 'waveform' },
-        metadata: sourceMetadata,
-        fallbackBlob: blob,
-      }),
+      source,
       formats: ALL_FORMATS,
       formatOptions: MEDIA_INPUT_FORMAT_OPTIONS,
     })
-    disposeInput = input as { dispose?: () => void }
+    state.input = input
 
     // Get primary audio track
     const audioTrack = await input.getPrimaryAudioTrack()
@@ -316,6 +341,7 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
           lastProgress = progress
           self.postMessage({ type: 'progress', requestId, progress } as WaveformProgressResponse)
         }
+        reportAlive()
       } finally {
         // Always close the sample to prevent resource leaks
         sample.close()
@@ -343,11 +369,11 @@ self.onmessage = async (event: MessageEvent<WaveformWorkerMessage>) => {
     self.postMessage(response)
   } catch (err) {
     const error = err instanceof Error ? err.message : 'Unknown error'
-    if (error !== 'Aborted') {
+    if (!state.aborted) {
       self.postMessage({ type: 'error', requestId, error } as WaveformErrorResponse)
     }
   } finally {
-    disposeInput?.dispose?.()
+    state.input?.dispose()
     activeRequests.delete(requestId)
   }
 }

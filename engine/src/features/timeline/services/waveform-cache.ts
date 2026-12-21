@@ -15,6 +15,7 @@ import { createManagedWorker } from '@/shared/utils/managed-worker'
 import {
   getObjectUrlBlob,
   getObjectUrlDirectFileMetadata,
+  getObjectUrlSourceMetadata,
 } from '@/infrastructure/browser/object-url-registry'
 import {
   waveformOPFSStorage,
@@ -60,6 +61,12 @@ const MAX_BACKGROUND_WAVEFORM_GENERATIONS = 16
 const WAVEFORM_PROGRESS_NOTIFY_INTERVAL_MS = 120
 const WAVEFORM_PROGRESS_NOTIFY_STEP = 2
 const WAVEFORM_NOTIFY_INTERVAL_MS = 180
+// How long the worker may go without a sign of progress on a request, however
+// long the whole of it takes. It reports about once a second while it reads or
+// decodes; a read of the network may wait a few seconds for its turn.
+const WAVEFORM_STALL_TIMEOUT_MS = 30_000
+// The AudioContext fallback holds the whole file and all of its decoded PCM.
+const MAX_FALLBACK_FILE_BYTES = 32 * 1024 * 1024
 
 // Samples per second for waveform generation (highest resolution)
 const SAMPLES_PER_SECOND: number = WAVEFORM_LEVELS[0] // 500 samples/sec
@@ -105,11 +112,32 @@ class AbortError extends Error {
   }
 }
 
+class WorkerTimeoutError extends Error {
+  constructor() {
+    super('Worker timeout')
+    this.name = 'WorkerTimeoutError'
+  }
+}
+
+function canDecodeOnMainThread(url: string): boolean {
+  const metadata = getObjectUrlSourceMetadata(url)
+  if (metadata?.remote || /^https?:/.test(url)) return false
+  const size = getObjectUrlBlob(url)?.size ?? metadata?.fileSize ?? 0
+  return size <= MAX_FALLBACK_FILE_BYTES
+}
+
 interface PendingRequest {
   promise: Promise<CachedWaveform>
   requestId: string
   status: 'queued' | 'running'
   reject: (error: Error) => void
+}
+
+interface PendingRange {
+  promise: Promise<CachedWaveform | null>
+  requestId: string
+  /** Callers still waiting for it; the last one to abort cancels the decode. */
+  waiters: number
 }
 
 interface QueuedGeneration {
@@ -129,7 +157,6 @@ interface WaveformGenerationOptions {
   samplesPerSecond?: number
   persistBins?: boolean
   persistOPFS?: boolean
-  timeoutMs?: number
   startTimeSec?: number
   endTimeSec?: number
   updateMemoryCache?: boolean
@@ -140,7 +167,7 @@ class WaveformCacheService {
   private memoryCache = new SizedAccessedMemoryCache<CachedWaveform>(MAX_CACHE_SIZE_BYTES)
   private levelCache = new SizedAccessedMemoryCache<CachedWaveformLevel>(MAX_LEVEL_CACHE_SIZE_BYTES)
   private pendingLevelRequests = new Map<string, Promise<CachedWaveformLevel | null>>()
-  private pendingRangeRequests = new Map<string, Promise<CachedWaveform | null>>()
+  private pendingRangeRequests = new Map<string, PendingRange>()
   // Generation tokens guard against clearMedia/clearAll racing with an in-flight
   // getDisplayLevel: the async OPFS read captures the token at the start and
   // drops its cache insert if the token moved on, so a late completion can't
@@ -152,6 +179,7 @@ class WaveformCacheService {
   private workerRequestId = 0
   private generationQueue: QueuedGeneration[] = []
   private activeGenerations = new Set<string>()
+  // Every request on the worker, and only those: the fallback has its controllers.
   private workerRejectors = new Map<string, (error: Error) => void>()
   private fallbackAbortControllers = new Map<string, AbortController>()
   private readonly workerManager = createManagedWorker({
@@ -164,6 +192,18 @@ class WaveformCacheService {
    */
   private getWorker(): Worker {
     return this.workerManager.getWorker()
+  }
+
+  /** Ends one request, leaving the others on the worker alone. */
+  private cancelWorkerRequest(requestId: string, error: Error): void {
+    this.workerManager.peekWorker()?.postMessage({ type: 'abort', requestId })
+    this.workerRejectors.get(requestId)?.(error)
+  }
+
+  /** Terminates the worker and rejects every request on it, as none will hear from it again. */
+  private terminateWorker(error: Error): void {
+    this.workerManager.terminate()
+    for (const reject of this.workerRejectors.values()) reject(error)
   }
 
   private enqueueGeneration(
@@ -707,7 +747,6 @@ class WaveformCacheService {
     const samplesPerSecond = options.samplesPerSecond ?? SAMPLES_PER_SECOND
     const persistBins = options.persistBins ?? samplesPerSecond === SAMPLES_PER_SECOND
     const persistOPFS = options.persistOPFS ?? true
-    const timeoutMs = options.timeoutMs ?? 90_000
     const updateMemoryCache = options.updateMemoryCache ?? true
     const isCompleteResult = options.isComplete ?? true
 
@@ -726,7 +765,7 @@ class WaveformCacheService {
       let lastNotifiedLoadedSamples = 0
 
       const cleanup = () => {
-        clearTimeout(timeout)
+        clearTimeout(stallTimer)
         worker.removeEventListener('message', handleMessage)
         worker.removeEventListener('error', handleError)
         this.workerRejectors.delete(requestId)
@@ -796,21 +835,26 @@ class WaveformCacheService {
         }
       }
 
-      // Add timeout - long clips (e.g. 10+ minutes) need more processing time.
-      const timeout = setTimeout(() => {
-        try {
-          worker.postMessage({ type: 'abort', requestId })
-        } catch {
-          // Ignore timeout abort post errors
-        }
-        if (this.workerManager.peekWorker() === worker) {
-          this.workerManager.terminate()
-        }
-        rejectOnce(new Error('Worker timeout'))
-      }, timeoutMs)
+      // Whether the worker has sent another request anything since it last did this one.
+      let workerResponds = false
+      let stallTimer: ReturnType<typeof setTimeout> | undefined
+      const restartStallTimer = () => {
+        workerResponds = false
+        clearTimeout(stallTimer)
+        stallTimer = setTimeout(() => {
+          const error = new WorkerTimeoutError()
+          if (workerResponds) this.cancelWorkerRequest(requestId, error)
+          else this.terminateWorker(error)
+        }, WAVEFORM_STALL_TIMEOUT_MS)
+      }
+      restartStallTimer()
 
       const handleMessage = async (event: MessageEvent<WaveformWorkerResponse>) => {
-        if (event.data.requestId !== requestId) return
+        if (event.data.requestId !== requestId) {
+          workerResponds = true
+          return
+        }
+        restartStallTimer()
         try {
           switch (event.data.type) {
             case 'progress':
@@ -922,7 +966,8 @@ class WaveformCacheService {
 
       const handleError = (event: ErrorEvent) => {
         logger.error('Waveform worker error:', event.message)
-        rejectOnce(new Error(event.message || 'Worker error'))
+        // It may have failed to load, and would leave the next request waiting.
+        this.terminateWorker(new Error(event.message || 'Worker error'))
       }
 
       this.workerRejectors.set(requestId, rejectOnce)
@@ -1184,27 +1229,20 @@ class WaveformCacheService {
     try {
       return await this.generateWaveformWithWorker(mediaId, blobUrl, requestId, onProgress)
     } catch (err) {
-      if (err instanceof AbortError) {
+      if (
+        err instanceof AbortError ||
+        err instanceof WorkerTimeoutError ||
+        !canDecodeOnMainThread(blobUrl)
+      ) {
         throw err
       }
       logger.warn(`Waveform worker failed for ${mediaId}, falling back to AudioContext`, err)
       // Worker may fail in some environments - fallback to AudioContext
       const controller = new AbortController()
-      // Fallback stores an abort trigger (not a direct Promise rejector): callers may invoke
-      // `workerRejectors.get(requestId)?.(new AbortError())`, but that argument is ignored and
-      // we abort via signal instead. `generateWaveformFallback` observes `controller.signal`
-      // (fetch/decode) and throws AbortError from there. This differs from the worker path,
-      // where the stored rejector directly rejects the pending Promise.
-      const fallbackRejector = () => controller.abort()
       this.fallbackAbortControllers.set(requestId, controller)
-      this.workerRejectors.set(requestId, fallbackRejector)
       try {
         return await this.generateWaveformFallback(mediaId, blobUrl, onProgress, controller.signal)
       } finally {
-        const activeRejector = this.workerRejectors.get(requestId)
-        if (activeRejector === fallbackRejector) {
-          this.workerRejectors.delete(requestId)
-        }
         const activeController = this.fallbackAbortControllers.get(requestId)
         if (activeController === controller) {
           this.fallbackAbortControllers.delete(requestId)
@@ -1303,10 +1341,10 @@ class WaveformCacheService {
       samplesPerSecond: WAVEFORM_OVERVIEW_SAMPLES_PER_SECOND,
       persistBins: false,
       persistOPFS: true,
-      timeoutMs: 45_000,
     })
   }
 
+  /** Aborting `signal` gives the range up; its decode stops once every caller waiting for it has. */
   async prepareVisibleWaveformRange(
     mediaId: string,
     blobUrl: string,
@@ -1314,6 +1352,7 @@ class WaveformCacheService {
     endTimeSec: number,
     pixelsPerSecond: number,
     onProgress?: (progress: number) => void,
+    signal?: AbortSignal,
   ): Promise<CachedWaveform | null> {
     const fullMemoryCached = this.getFromMemoryCache(mediaId)
     if (fullMemoryCached?.isComplete && fullMemoryCached.sampleRate === SAMPLES_PER_SECOND) {
@@ -1351,14 +1390,16 @@ class WaveformCacheService {
       )
     }
 
+    if (signal?.aborted) return null
+
     const key = `${mediaId}:${samplesPerSecond}:${safeStart}:${safeEnd}`
     const pending = this.pendingRangeRequests.get(key)
     if (pending) {
-      return pending
+      return this.waitForRange(key, pending, signal)
     }
 
     const requestId = `waveform-range-${++this.workerRequestId}`
-    const request = this.generateWaveformWithWorker(mediaId, blobUrl, requestId, onProgress, {
+    const promise = this.generateWaveformWithWorker(mediaId, blobUrl, requestId, onProgress, {
       samplesPerSecond,
       persistBins: false,
       persistOPFS: false,
@@ -1366,7 +1407,6 @@ class WaveformCacheService {
       isComplete: false,
       startTimeSec: safeStart,
       endTimeSec: safeEnd,
-      timeoutMs: 20_000,
     })
       .then((waveform) => {
         void waveformOPFSStorage
@@ -1384,15 +1424,40 @@ class WaveformCacheService {
         return waveform
       })
       .catch((error) => {
-        logger.warn(`Visible waveform range generation failed for ${mediaId}`, error)
+        if (!(error instanceof AbortError)) {
+          logger.warn(`Visible waveform range generation failed for ${mediaId}`, error)
+        }
         return null
       })
       .finally(() => {
-        this.pendingRangeRequests.delete(key)
+        this.forgetRange(key, range)
       })
 
-    this.pendingRangeRequests.set(key, request)
-    return request
+    const range: PendingRange = { promise, requestId, waiters: 0 }
+    this.pendingRangeRequests.set(key, range)
+    return this.waitForRange(key, range, signal)
+  }
+
+  private waitForRange(
+    key: string,
+    range: PendingRange,
+    signal?: AbortSignal,
+  ): Promise<CachedWaveform | null> {
+    range.waiters++
+    signal?.addEventListener(
+      'abort',
+      () => {
+        if (--range.waiters > 0) return
+        this.forgetRange(key, range)
+        this.cancelWorkerRequest(range.requestId, new AbortError())
+      },
+      { once: true },
+    )
+    return range.promise
+  }
+
+  private forgetRange(key: string, range: PendingRange): void {
+    if (this.pendingRangeRequests.get(key) === range) this.pendingRangeRequests.delete(key)
   }
 
   /**
@@ -1481,20 +1546,8 @@ class WaveformCacheService {
     this.pendingRequests.delete(mediaId)
     this.activeGenerations.delete(mediaId)
 
-    const activeWorker = this.workerManager.peekWorker()
-    if (activeWorker) {
-      activeWorker.postMessage({
-        type: 'abort',
-        requestId: pending.requestId,
-      })
-    }
-    const fallbackController = this.fallbackAbortControllers.get(pending.requestId)
-    fallbackController?.abort()
-
-    const rejector = this.workerRejectors.get(pending.requestId)
-    if (rejector) {
-      rejector(new AbortError())
-    }
+    this.fallbackAbortControllers.get(pending.requestId)?.abort()
+    this.cancelWorkerRequest(pending.requestId, new AbortError())
 
     this.processGenerationQueue()
   }
@@ -1556,12 +1609,10 @@ class WaveformCacheService {
     }
     this.fallbackAbortControllers.clear()
     this.activeGenerations.clear()
-    this.workerRejectors.clear()
     this.pendingRequests.clear()
     this.pendingRangeRequests.clear()
     this.updateCallbacks.clear()
-    // Terminate worker
-    this.workerManager.terminate()
+    this.terminateWorker(new AbortError())
   }
 
   /**

@@ -120,6 +120,8 @@ export function useWaveform(options: () => UseWaveformOptions): UseWaveformResul
   const ownsGenerationRef = { current: false }
   const hasPendingStartRef = { current: false }
   const rangeRequestKeyRef = { current: null } as { current: string | null }
+  // Set while the range of `rangeRequestKeyRef` is being decoded.
+  const rangeAbortRef = { current: null } as { current: AbortController | null }
   const lastMediaIdRef = { current: initialMediaId }
 
   // Reset state when mediaId changes (e.g., after relinking orphaned clip)
@@ -231,6 +233,13 @@ export function useWaveform(options: () => UseWaveformOptions): UseWaveformResul
   )
   const waveformIsComplete = $derived(waveform?.isComplete)
 
+  const abortRangeRequest = () => {
+    if (!rangeAbortRef.current) return
+    rangeAbortRef.current.abort()
+    rangeAbortRef.current = null
+    rangeRequestKeyRef.current = null
+  }
+
   $effect(() => {
     void [
       mediaId,
@@ -245,10 +254,12 @@ export function useWaveform(options: () => UseWaveformOptions): UseWaveformResul
     ]
     return untrack(() => {
       if (!canUseVisibleRange || !blobUrl) {
+        abortRangeRequest()
         return
       }
 
       if (waveform?.isComplete) {
+        abortRangeRequest()
         return
       }
 
@@ -257,11 +268,18 @@ export function useWaveform(options: () => UseWaveformOptions): UseWaveformResul
       const requestKey = `${mediaId}:${levelIndex}:${Math.floor(requestStart * 10)}:${Math.ceil(
         requestEnd * 10,
       )}`
-      if (rangeRequestKeyRef.current === requestKey && waveform) {
+      // A zoom step can leave the range as it was: one still decoding is joined, not restarted.
+      if (rangeRequestKeyRef.current !== requestKey) {
+        abortRangeRequest()
+      } else if (waveform && !rangeAbortRef.current) {
         return
       }
 
       rangeRequestKeyRef.current = requestKey
+      const rangeAbort = (rangeAbortRef.current ??= new AbortController())
+      const settleRange = () => {
+        if (rangeAbortRef.current === rangeAbort) rangeAbortRef.current = null
+      }
       isLoading = true
       error = null
 
@@ -279,7 +297,9 @@ export function useWaveform(options: () => UseWaveformOptions): UseWaveformResul
               requestEnd,
               requestPixelsPerSecond,
               onProgress,
+              rangeAbort.signal,
             )
+            .finally(settleRange)
             .then((result) => {
               if (cancelled || lastMediaIdRef.current !== requestMediaId) {
                 return
@@ -312,6 +332,8 @@ export function useWaveform(options: () => UseWaveformOptions): UseWaveformResul
       }
     })
   })
+
+  $effect(() => abortRangeRequest)
 
   $effect(() => {
     void [
