@@ -18,13 +18,22 @@
   }: Props = $props()
 
   const showWaveforms = select(useSettingsStore, (s) => s.showWaveforms)
-  const geometry = useMediaClipGeometry(() => ({
-    clipLeftFrames,
-    clipWidthFrames,
-    fps,
-    preferImmediateRendering,
+  const geometryParams = {
+    get clipLeftFrames() {
+      return clipLeftFrames
+    },
+    get clipWidthFrames() {
+      return clipWidthFrames
+    },
+    get fps() {
+      return fps
+    },
+    get preferImmediateRendering() {
+      return preferImmediateRendering
+    },
     minVisualWidthPx: WAVEFORM_MIN_WIDTH_PX,
-  }))
+  }
+  const geometry = useMediaClipGeometry(() => geometryParams)
   const source = useMediaSourceTiming(
     () => item,
     () => fps,

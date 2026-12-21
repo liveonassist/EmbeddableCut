@@ -195,21 +195,42 @@
     }),
   )
 
-  const dragVisual = useDragVisualState(() => ({
-    item,
-    gestureMode,
-    isDragging: drag.isDragging,
-    transform,
-    ghost,
-  }))
+  // Hooks read their params one field per `$derived`. An object of getters, built
+  // once, keeps each derived on its own field; one built per read evaluates every
+  // field, so every derived would depend on them all.
+  const dragVisualParams = {
+    get item() {
+      return item
+    },
+    get gestureMode() {
+      return gestureMode
+    },
+    get isDragging() {
+      return drag.isDragging
+    },
+    get transform() {
+      return transform
+    },
+    get ghost() {
+      return ghost
+    },
+  }
+  const dragVisual = useDragVisualState(() => dragVisualParams)
 
-  const smartTrim = useSmartTrimHover(() => ({
-    item,
-    trackLocked,
-    activeTool: activeTool.current,
+  const smartTrimParams = {
+    get item() {
+      return item
+    },
+    get trackLocked() {
+      return trackLocked
+    },
+    get activeTool() {
+      return activeTool.current
+    },
     activeToolRef,
     isAnyDragActiveRef: dragVisual.isAnyDragActiveRef,
-  }))
+  }
+  const smartTrim = useSmartTrimHover(() => smartTrimParams)
 
   // Get FPS for frame-to-time conversion
   const fps = select(useTimelineSettingsStore, (s) => s.fps)
@@ -227,13 +248,24 @@
     ),
   )
 
-  const editPreviewShifts = useEditPreviewShifts(() => ({
-    item,
-    linkedItemsForSync: linkedItemsForSync.current,
-    isDragging: drag.isDragging,
-    isPartOfDrag: dragVisual.isPartOfDrag,
-    gestureMode,
-  }))
+  const editPreviewShiftsParams = {
+    get item() {
+      return item
+    },
+    get linkedItemsForSync() {
+      return linkedItemsForSync.current
+    },
+    get isDragging() {
+      return drag.isDragging
+    },
+    get isPartOfDrag() {
+      return dragVisual.isPartOfDrag
+    },
+    get gestureMode() {
+      return gestureMode
+    },
+  }
+  const editPreviewShifts = useEditPreviewShifts(() => editPreviewShiftsParams)
 
   // Get visual feedback for rate stretch
   const stretchFeedback = $derived(stretch.isStretching ? stretch.getVisualFeedback() : null)
@@ -244,57 +276,148 @@
   // Current speed for badge display
   const currentSpeed = $derived(editPreviewShifts.previewBaseItem.speed || 1)
 
-  const transitionDropPreview = useTransitionDropPreview(() => ({
-    itemId: item.id,
-    previewBaseItem: editPreviewShifts.previewBaseItem,
-  }))
+  const transitionDropPreviewParams = {
+    get itemId() {
+      return item.id
+    },
+    get previewBaseItem() {
+      return editPreviewShifts.previewBaseItem
+    },
+  }
+  const transitionDropPreview = useTransitionDropPreview(() => transitionDropPreviewParams)
 
-  const bounds = useTimelineItemBounds(() => ({
-    previewBaseItem: editPreviewShifts.previewBaseItem,
-    fps: fps.current,
-    isTrimming: trim.isTrimming,
-    trimHandle: trim.trimHandle,
-    trimDelta: trim.trimDelta,
-    isStretching: stretch.isStretching,
-    stretchFeedback,
-    isSlipSlideActive: slipSlide.isSlipSlideActive,
-    slipEditDelta: editPreviewShifts.slipEditDelta,
-    slideEditOffset: editPreviewShifts.slideEditOffset,
-    slideNeighborSide: editPreviewShifts.slideNeighborSide,
-    slideNeighborDelta: editPreviewShifts.slideNeighborDelta,
-    slideLeftNeighborForSlidItem: editPreviewShifts.slideLeftNeighborForSlidItem,
-    slideRightNeighborForSlidItem: editPreviewShifts.slideRightNeighborForSlidItem,
-    rollingEditDelta: editPreviewShifts.rollingEditDelta,
-    rollingEditHandle: editPreviewShifts.rollingEditHandle,
-    rippleEditOffset: editPreviewShifts.rippleEditOffset,
-    rippleEdgeDelta: editPreviewShifts.rippleEdgeDelta,
-    trackPushOffset: editPreviewShifts.trackPushOffset,
-  }))
-  const toolOperationOverlay = useToolOperationOverlay(() => ({
-    item,
-    fps: fps.current,
-    visualLeft: bounds.visualLeft,
-    visualWidth: bounds.visualWidth,
-    isTrimming: trim.isTrimming,
-    trimHandle: trim.trimHandle,
-    trimConstrained: trim.trimConstrained,
-    isRollingEdit: trim.isRollingEdit,
-    isRippleEdit: trim.isRippleEdit,
-    isStretching: stretch.isStretching,
-    stretchHandle: stretch.stretchHandle,
-    stretchConstrained: stretch.stretchConstrained,
-    isSlipSlideActive: slipSlide.isSlipSlideActive,
-    slipSlideMode: slipSlide.slipSlideMode,
-    slipSlideConstraintEdge: slipSlide.slipSlideConstraintEdge,
-    slipSlideConstrained: slipSlide.slipSlideConstrained,
-    slideLeftNeighborForSlidItem: editPreviewShifts.slideLeftNeighborForSlidItem,
-    slideRightNeighborForSlidItem: editPreviewShifts.slideRightNeighborForSlidItem,
-    slideRange: editPreviewShifts.slideRange,
-    isLinkedSlideCompanion: editPreviewShifts.isLinkedSlideCompanion,
-    isLinkedSlipCompanion: editPreviewShifts.isLinkedSlipCompanion,
-    contentPreviewItem: bounds.contentPreviewItem,
-    previewBaseItem: editPreviewShifts.previewBaseItem,
-  }))
+  const boundsParams = {
+    get previewBaseItem() {
+      return editPreviewShifts.previewBaseItem
+    },
+    get fps() {
+      return fps.current
+    },
+    get isTrimming() {
+      return trim.isTrimming
+    },
+    get trimHandle() {
+      return trim.trimHandle
+    },
+    get trimDelta() {
+      return trim.trimDelta
+    },
+    get isStretching() {
+      return stretch.isStretching
+    },
+    get stretchFeedback() {
+      return stretchFeedback
+    },
+    get isSlipSlideActive() {
+      return slipSlide.isSlipSlideActive
+    },
+    get slipEditDelta() {
+      return editPreviewShifts.slipEditDelta
+    },
+    get slideEditOffset() {
+      return editPreviewShifts.slideEditOffset
+    },
+    get slideNeighborSide() {
+      return editPreviewShifts.slideNeighborSide
+    },
+    get slideNeighborDelta() {
+      return editPreviewShifts.slideNeighborDelta
+    },
+    get slideLeftNeighborForSlidItem() {
+      return editPreviewShifts.slideLeftNeighborForSlidItem
+    },
+    get slideRightNeighborForSlidItem() {
+      return editPreviewShifts.slideRightNeighborForSlidItem
+    },
+    get rollingEditDelta() {
+      return editPreviewShifts.rollingEditDelta
+    },
+    get rollingEditHandle() {
+      return editPreviewShifts.rollingEditHandle
+    },
+    get rippleEditOffset() {
+      return editPreviewShifts.rippleEditOffset
+    },
+    get rippleEdgeDelta() {
+      return editPreviewShifts.rippleEdgeDelta
+    },
+    get trackPushOffset() {
+      return editPreviewShifts.trackPushOffset
+    },
+  }
+  const bounds = useTimelineItemBounds(() => boundsParams)
+  const toolOperationOverlayParams = {
+    get item() {
+      return item
+    },
+    get fps() {
+      return fps.current
+    },
+    get visualLeft() {
+      return bounds.visualLeft
+    },
+    get visualWidth() {
+      return bounds.visualWidth
+    },
+    get isTrimming() {
+      return trim.isTrimming
+    },
+    get trimHandle() {
+      return trim.trimHandle
+    },
+    get trimConstrained() {
+      return trim.trimConstrained
+    },
+    get isRollingEdit() {
+      return trim.isRollingEdit
+    },
+    get isRippleEdit() {
+      return trim.isRippleEdit
+    },
+    get isStretching() {
+      return stretch.isStretching
+    },
+    get stretchHandle() {
+      return stretch.stretchHandle
+    },
+    get stretchConstrained() {
+      return stretch.stretchConstrained
+    },
+    get isSlipSlideActive() {
+      return slipSlide.isSlipSlideActive
+    },
+    get slipSlideMode() {
+      return slipSlide.slipSlideMode
+    },
+    get slipSlideConstraintEdge() {
+      return slipSlide.slipSlideConstraintEdge
+    },
+    get slipSlideConstrained() {
+      return slipSlide.slipSlideConstrained
+    },
+    get slideLeftNeighborForSlidItem() {
+      return editPreviewShifts.slideLeftNeighborForSlidItem
+    },
+    get slideRightNeighborForSlidItem() {
+      return editPreviewShifts.slideRightNeighborForSlidItem
+    },
+    get slideRange() {
+      return editPreviewShifts.slideRange
+    },
+    get isLinkedSlideCompanion() {
+      return editPreviewShifts.isLinkedSlideCompanion
+    },
+    get isLinkedSlipCompanion() {
+      return editPreviewShifts.isLinkedSlipCompanion
+    },
+    get contentPreviewItem() {
+      return bounds.contentPreviewItem
+    },
+    get previewBaseItem() {
+      return editPreviewShifts.previewBaseItem
+    },
+  }
+  const toolOperationOverlay = useToolOperationOverlay(() => toolOperationOverlayParams)
 
   // Active edge state for halo rendering (trim, roll, slip, slide, stretch),
   // plus handle cursor classes and ripple tones for the trim overlay.
@@ -358,13 +481,24 @@
   // Uses itemsByTrackId for O(trackItems) instead of O(allItems) lookup.
   const neighbors = useClipNeighbors(() => item)
 
-  const actions = useTimelineItemActions(() => ({
-    item,
-    isBroken: metadata.isBroken,
-    leftNeighbor: neighbors.leftNeighbor,
-    rightNeighbor: neighbors.rightNeighbor,
-    segmentOverlays: metadata.segmentOverlays,
-  }))
+  const actionsParams = {
+    get item() {
+      return item
+    },
+    get isBroken() {
+      return metadata.isBroken
+    },
+    get leftNeighbor() {
+      return neighbors.leftNeighbor
+    },
+    get rightNeighbor() {
+      return neighbors.rightNeighbor
+    },
+    get segmentOverlays() {
+      return metadata.segmentOverlays
+    },
+  }
+  const actions = useTimelineItemActions(() => actionsParams)
 
   const dropHandlers = useTimelineItemDropHandlers(() => ({
     item,
@@ -372,15 +506,26 @@
     addEffects,
   }))
 
-  const fadeEditors = useFadeEditors(() => ({
-    item,
-    fps: fps.current,
-    activeTool: activeTool.current,
-    trackLocked,
+  const fadeEditorsParams = {
+    get item() {
+      return item
+    },
+    get fps() {
+      return fps.current
+    },
+    get activeTool() {
+      return activeTool.current
+    },
+    get trackLocked() {
+      return trackLocked
+    },
     isAnyDragActiveRef: dragVisual.isAnyDragActiveRef,
-    transform,
+    get transform() {
+      return transform
+    },
     updateTimelineItem,
-  }))
+  }
+  const fadeEditors = useFadeEditors(() => fadeEditorsParams)
   const compactInteraction = $derived(
     resolveCompactClipInteraction({
       isCompactWidth,
@@ -406,55 +551,142 @@
     }),
   )
   const clipFadeDurationFrames = $derived(Math.max(1, Math.round(bounds.visualWidthFrames)))
-  const fadeMath = useFadeMath(() => ({
-    item,
-    fps: fps.current,
-    isVisualFadeItem: fadeEditors.isVisualFadeItem,
-    isSelected: isSelected.current,
-    audioVolumeEditActive: fadeEditors.audioVolumeEdit !== null,
-    skipFadeComputation: compactInteraction.skipFadeComputation,
-    clipFadeDurationFrames,
-    displayedVideoFadeIn: fadeEditors.displayedVideoFadeIn,
-    displayedVideoFadeOut: fadeEditors.displayedVideoFadeOut,
-    displayedAudioFadeIn: fadeEditors.displayedAudioFadeIn,
-    displayedAudioFadeOut: fadeEditors.displayedAudioFadeOut,
-    displayedAudioFadeInCurve: fadeEditors.displayedAudioFadeInCurve,
-    displayedAudioFadeOutCurve: fadeEditors.displayedAudioFadeOutCurve,
-    displayedAudioFadeInCurveX: fadeEditors.displayedAudioFadeInCurveX,
-    displayedAudioFadeOutCurveX: fadeEditors.displayedAudioFadeOutCurveX,
-    displayedAudioVolumeDb: fadeEditors.displayedAudioVolumeDb,
-  }))
-  const audioVolumeEditLabel = useAudioVolumeEditLabel(() => ({
-    skipFadeComputation: compactInteraction.skipFadeComputation,
-    audioVolumeEdit: fadeEditors.audioVolumeEdit,
+  const fadeMathParams = {
+    get item() {
+      return item
+    },
+    get fps() {
+      return fps.current
+    },
+    get isVisualFadeItem() {
+      return fadeEditors.isVisualFadeItem
+    },
+    get isSelected() {
+      return isSelected.current
+    },
+    get audioVolumeEditActive() {
+      return fadeEditors.audioVolumeEdit !== null
+    },
+    get skipFadeComputation() {
+      return compactInteraction.skipFadeComputation
+    },
+    get clipFadeDurationFrames() {
+      return clipFadeDurationFrames
+    },
+    get displayedVideoFadeIn() {
+      return fadeEditors.displayedVideoFadeIn
+    },
+    get displayedVideoFadeOut() {
+      return fadeEditors.displayedVideoFadeOut
+    },
+    get displayedAudioFadeIn() {
+      return fadeEditors.displayedAudioFadeIn
+    },
+    get displayedAudioFadeOut() {
+      return fadeEditors.displayedAudioFadeOut
+    },
+    get displayedAudioFadeInCurve() {
+      return fadeEditors.displayedAudioFadeInCurve
+    },
+    get displayedAudioFadeOutCurve() {
+      return fadeEditors.displayedAudioFadeOutCurve
+    },
+    get displayedAudioFadeInCurveX() {
+      return fadeEditors.displayedAudioFadeInCurveX
+    },
+    get displayedAudioFadeOutCurveX() {
+      return fadeEditors.displayedAudioFadeOutCurveX
+    },
+    get displayedAudioVolumeDb() {
+      return fadeEditors.displayedAudioVolumeDb
+    },
+  }
+  const fadeMath = useFadeMath(() => fadeMathParams)
+  const audioVolumeEditLabelParams = {
+    get skipFadeComputation() {
+      return compactInteraction.skipFadeComputation
+    },
+    get audioVolumeEdit() {
+      return fadeEditors.audioVolumeEdit
+    },
     audioVolumePreviewRef: fadeEditors.audioVolumePreviewRef,
-  }))
-  const linkedSyncPreview = useLinkedSyncPreview(() => ({
-    contentPreviewItem: bounds.contentPreviewItem,
-    videoFadeEdit: fadeEditors.videoFadeEdit,
-    linkedItemsForSync: linkedItemsForSync.current,
-    fps: fps.current,
-    linkedSelectionEnabled: metadata.linkedSelectionEnabled,
-    linkedEditPreviewActive: editPreviewShifts.linkedEditPreviewUpdate !== null,
-    isDragging: drag.isDragging,
-    isPartOfDrag: dragVisual.isPartOfDrag,
-    isTrimming: trim.isTrimming,
-    isStretching: stretch.isStretching,
-    isSlipSlideActive: slipSlide.isSlipSlideActive,
-    trimHandle: trim.trimHandle,
-    trimDelta: trim.trimDelta,
-    rollingEditDelta: editPreviewShifts.rollingEditDelta,
-    rollingEditHandle: editPreviewShifts.rollingEditHandle,
-    rippleEditOffset: editPreviewShifts.rippleEditOffset,
-    rippleEdgeDelta: editPreviewShifts.rippleEdgeDelta,
-    slipEditDelta: editPreviewShifts.slipEditDelta,
-    slideEditOffset: editPreviewShifts.slideEditOffset,
-    slideFromOffset: bounds.slideFromOffset,
-    slideNeighborSide: editPreviewShifts.slideNeighborSide,
-    slideNeighborDelta: editPreviewShifts.slideNeighborDelta,
-    moveDragPreviewFromDelta: editPreviewShifts.moveDragPreviewFromDelta,
-    linkedSyncPreviewUpdatesById: editPreviewShifts.linkedSyncPreviewUpdatesById,
-  }))
+  }
+  const audioVolumeEditLabel = useAudioVolumeEditLabel(() => audioVolumeEditLabelParams)
+  const linkedSyncPreviewParams = {
+    get contentPreviewItem() {
+      return bounds.contentPreviewItem
+    },
+    get videoFadeEdit() {
+      return fadeEditors.videoFadeEdit
+    },
+    get linkedItemsForSync() {
+      return linkedItemsForSync.current
+    },
+    get fps() {
+      return fps.current
+    },
+    get linkedSelectionEnabled() {
+      return metadata.linkedSelectionEnabled
+    },
+    get linkedEditPreviewActive() {
+      return editPreviewShifts.linkedEditPreviewUpdate !== null
+    },
+    get isDragging() {
+      return drag.isDragging
+    },
+    get isPartOfDrag() {
+      return dragVisual.isPartOfDrag
+    },
+    get isTrimming() {
+      return trim.isTrimming
+    },
+    get isStretching() {
+      return stretch.isStretching
+    },
+    get isSlipSlideActive() {
+      return slipSlide.isSlipSlideActive
+    },
+    get trimHandle() {
+      return trim.trimHandle
+    },
+    get trimDelta() {
+      return trim.trimDelta
+    },
+    get rollingEditDelta() {
+      return editPreviewShifts.rollingEditDelta
+    },
+    get rollingEditHandle() {
+      return editPreviewShifts.rollingEditHandle
+    },
+    get rippleEditOffset() {
+      return editPreviewShifts.rippleEditOffset
+    },
+    get rippleEdgeDelta() {
+      return editPreviewShifts.rippleEdgeDelta
+    },
+    get slipEditDelta() {
+      return editPreviewShifts.slipEditDelta
+    },
+    get slideEditOffset() {
+      return editPreviewShifts.slideEditOffset
+    },
+    get slideFromOffset() {
+      return bounds.slideFromOffset
+    },
+    get slideNeighborSide() {
+      return editPreviewShifts.slideNeighborSide
+    },
+    get slideNeighborDelta() {
+      return editPreviewShifts.slideNeighborDelta
+    },
+    get moveDragPreviewFromDelta() {
+      return editPreviewShifts.moveDragPreviewFromDelta
+    },
+    get linkedSyncPreviewUpdatesById() {
+      return editPreviewShifts.linkedSyncPreviewUpdatesById
+    },
+  }
+  const linkedSyncPreview = useLinkedSyncPreview(() => linkedSyncPreviewParams)
   const isCompactClipShell = $derived(
     shouldUseCompactClipShell({
       item,
@@ -467,15 +699,30 @@
       hasActiveClipInteraction: compactInteraction.hasActiveClipInteraction,
     }),
   )
-  const readoutLabels = useClipReadoutLabels(() => ({
-    fps: fps.current,
-    isTrimming: trim.isTrimming,
-    trimHandle: trim.trimHandle,
-    trimDelta: trim.trimDelta,
-    visualWidthFrames: bounds.visualWidthFrames,
-    isDragging: drag.isDragging,
-    dragOffsetX: drag.dragOffset.x,
-  }))
+  const readoutLabelsParams = {
+    get fps() {
+      return fps.current
+    },
+    get isTrimming() {
+      return trim.isTrimming
+    },
+    get trimHandle() {
+      return trim.trimHandle
+    },
+    get trimDelta() {
+      return trim.trimDelta
+    },
+    get visualWidthFrames() {
+      return bounds.visualWidthFrames
+    },
+    get isDragging() {
+      return drag.isDragging
+    },
+    get dragOffsetX() {
+      return drag.dragOffset.x
+    },
+  }
+  const readoutLabels = useClipReadoutLabels(() => readoutLabelsParams)
 
   const contextMenuProps = $derived(
     buildTimelineItemContextMenuProps({

@@ -54,8 +54,6 @@ export function useToolOperationOverlay(input: () => ToolOperationOverlayInput):
 } {
   const item = $derived(input().item)
   const fps = $derived(input().fps)
-  const visualLeft = $derived(input().visualLeft)
-  const visualWidth = $derived(input().visualWidth)
   const isTrimming = $derived(input().isTrimming)
   const trimHandle = $derived(input().trimHandle)
   const trimConstrained = $derived(input().trimConstrained)
@@ -77,6 +75,9 @@ export function useToolOperationOverlay(input: () => ToolOperationOverlayInput):
   const previewBaseItem = $derived(input().previewBaseItem)
 
   const overlay = $derived.by((): OperationBoundsVisual | null => {
+    // Not `$derived`: they convert through the zoom without tracking it, and must be
+    // read anew when a gesture starts.
+    const { visualLeft, visualWidth } = input()
     if (visualWidth <= 0) return null
 
     const currentLeftPx = visualLeft

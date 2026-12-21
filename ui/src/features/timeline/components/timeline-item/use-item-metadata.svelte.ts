@@ -120,11 +120,18 @@ export function useItemMetadata(item: () => TimelineItemType): ItemMetadata {
         Object.values(current.textMotion).some((effect) => effect !== undefined))
     )
   })
-  const caption = useCaptionDialogState(() => ({
-    item: item(),
-    isBroken,
-    linkedItemsForCaptionOwnership,
-  }))
+  const captionParams = {
+    get item() {
+      return item()
+    },
+    get isBroken() {
+      return isBroken
+    },
+    get linkedItemsForCaptionOwnership() {
+      return linkedItemsForCaptionOwnership
+    },
+  }
+  const caption = useCaptionDialogState(() => captionParams)
   const reverseMenuShowsUnreverse = $derived.by(() => {
     const current = item()
     if (current.type !== 'video' && current.type !== 'audio') {

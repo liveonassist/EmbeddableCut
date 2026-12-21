@@ -15,13 +15,22 @@
     useSettingsStore,
     (s) => s.showFilmstrips && s.enableFilmstripExtraction,
   )
-  const geometry = useMediaClipGeometry(() => ({
-    clipLeftFrames,
-    clipWidthFrames,
-    fps,
-    preferImmediateRendering,
+  const geometryParams = {
+    get clipLeftFrames() {
+      return clipLeftFrames
+    },
+    get clipWidthFrames() {
+      return clipWidthFrames
+    },
+    get fps() {
+      return fps
+    },
+    get preferImmediateRendering() {
+      return preferImmediateRendering
+    },
     minVisualWidthPx: FILMSTRIP_MIN_WIDTH_PX,
-  }))
+  }
+  const geometry = useMediaClipGeometry(() => geometryParams)
   const source = useMediaSourceTiming(
     () => item,
     () => fps,
