@@ -20,7 +20,11 @@ import { HARNESS_DIST } from './lib/paths.mjs'
 
 const execFileAsync = promisify(execFile)
 const FPS = 30
-const SECONDS = 20
+// About 19 cache blocks, of which a grab reads at most ten: one for the index,
+// one if the read's padding reaches back over a block's edge, and two runs of
+// four. Where the edges fall, and whether the decoder asks for the second run,
+// differ by machine; at half this length that was 80% of the file.
+const SECONDS = 40
 const FRAMES = FPS * SECONDS
 const WIDTH = 640
 const HEIGHT = 360
