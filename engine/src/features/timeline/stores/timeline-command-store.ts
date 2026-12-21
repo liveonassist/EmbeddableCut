@@ -4,6 +4,7 @@ import { captureSnapshot, restoreSnapshot, snapshotsEqual } from './commands/sna
 import { useSettingsStore } from '@/features/timeline/deps/settings'
 import { formatTimelineCommandLabel } from './commands/labels'
 import { emitUiSound } from '@/shared/ui/ui-sound'
+import { useTimelineSettingsStore } from './timeline-settings-store'
 import { findRefusedEdit, reportEditRefused } from './edit-guards'
 
 /**
@@ -185,6 +186,7 @@ export const useTimelineCommandStore = create<CommandStoreState & CommandStoreAc
 
       // Restore previous state
       restoreSnapshot(entry.beforeSnapshot)
+      useTimelineSettingsStore.getState().markDirty()
       emitUiSound('select')
 
       set((state) => ({
@@ -210,6 +212,7 @@ export const useTimelineCommandStore = create<CommandStoreState & CommandStoreAc
 
       // Restore the "after" state (which is stored in beforeSnapshot after undo swapped it)
       restoreSnapshot(entry.beforeSnapshot)
+      useTimelineSettingsStore.getState().markDirty()
       emitUiSound('select')
 
       set((state) => ({

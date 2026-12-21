@@ -18,10 +18,15 @@ vi.mock('@/infrastructure/storage', async (importOriginal) => {
 
 import { useProjectStore } from '@/features/timeline/deps/projects'
 import { usePlaybackStore } from '@/shared/state/playback'
-import { resetTimelineCompositionTestState, setTimelineState } from '../test-helpers'
+import {
+  makeTimelineAudioItem,
+  resetTimelineCompositionTestState,
+  setTimelineState,
+} from '../test-helpers'
 import { useItemsStore } from './items-store'
 import { useTimelineCommandStore } from './timeline-command-store'
 import { captureSnapshot } from './commands/snapshot'
+import { useTimelineSettingsStore } from './timeline-settings-store'
 import { rateStretchItemWithoutHistory } from './actions/item-edit-actions'
 import { updateItem } from './actions/item-actions'
 
@@ -104,6 +109,28 @@ describe('timeline-command-store undo/redo', () => {
 
     expect(useItemsStore.getState().itemById['audio-1']?.volume).toBe(0)
     expect(useItemsStore.getState().itemById['audio-2']).toBe(untouched)
+  })
+
+  it('leaves a saved project unsaved after an undo or a redo, but not after neither', () => {
+    const { undo, redo } = useTimelineCommandStore.getState()
+    const { markClean } = useTimelineSettingsStore.getState()
+    const isDirty = () => useTimelineSettingsStore.getState().isDirty
+    setTimelineState({ items: [makeTimelineAudioItem({ volume: 0 })] })
+    updateItem('audio-1', { volume: -9.5 })
+
+    markClean()
+    redo()
+    expect(isDirty()).toBe(false)
+
+    undo()
+    expect(isDirty()).toBe(true)
+
+    markClean()
+    undo()
+    expect(isDirty()).toBe(false)
+
+    redo()
+    expect(isDirty()).toBe(true)
   })
 
   it('leaves the playhead where it is on undo and redo', () => {
