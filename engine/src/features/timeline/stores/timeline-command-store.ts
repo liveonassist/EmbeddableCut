@@ -1,11 +1,14 @@
-import { create } from '@/shared/state/bound-store'
+import { create, holdListenerErrors } from '@/shared/state/bound-store'
+import { createLogger } from '@/shared/logging/logger'
 import type { TimelineCommand, CommandEntry, TimelineSnapshot } from './commands/types'
 import { captureSnapshot, restoreSnapshot, snapshotsEqual } from './commands/snapshot'
 import { useSettingsStore } from '@/features/timeline/deps/settings'
 import { formatTimelineCommandLabel } from './commands/labels'
 import { emitUiSound } from '@/shared/ui/ui-sound'
 import { useTimelineSettingsStore } from './timeline-settings-store'
-import { findRefusedEdit, reportEditRefused } from './edit-guards'
+import { findRefusedEdit, reportEditRefused, type RefusedEdit } from './edit-guards'
+
+const logger = createLogger('TimelineCommandStore')
 
 /**
  * Sentinel context key for the Main timeline (activeCompositionId === null).
@@ -60,7 +63,8 @@ interface CommandStoreState {
 interface CommandStoreActions {
   /**
    * Execute a command with automatic undo support.
-   * Captures a snapshot before running the action, enabling undo.
+   * Captures a snapshot before running the action, enabling undo. An action
+   * that throws is rolled back, with no undo step, and the error rethrown.
    *
    * @param command - Metadata about the command being executed
    * @param action - The function that performs the actual state changes
@@ -143,17 +147,41 @@ export const useTimelineCommandStore = create<CommandStoreState & CommandStoreAc
     // Execute a command
     execute: <T>(command: TimelineCommand, action: () => T): T => {
       const beforeSnapshot = captureSnapshot()
+      const { undoStack, redoStack, canUndo, canRedo, stacksByContext } = get()
+      const { isDirty } = useTimelineSettingsStore.getState()
 
-      // Execute the action
-      const result = action()
+      const rollBack = () => {
+        // What threw may be a store listener, which would throw again here and
+        // leave the timeline half restored.
+        const errors = holdListenerErrors(() => {
+          restoreSnapshot(beforeSnapshot)
+          // Commands run inside this one recorded steps for edits now undone.
+          set({ undoStack, redoStack, canUndo, canRedo, stacksByContext })
+          useTimelineSettingsStore.getState().setIsDirty(isDirty)
+        })
+        if (errors.length > 0) {
+          logger.error(`Listeners failed while ${command.type} was rolled back:`, errors[0])
+        }
+      }
 
-      // Capture after state to check if anything changed
-      const afterSnapshot = captureSnapshot()
+      let result: T
+      let afterSnapshot: TimelineSnapshot
+      let refusal: RefusedEdit | null
+      try {
+        // Execute the action
+        result = action()
+
+        // Capture after state to check if anything changed
+        afterSnapshot = captureSnapshot()
+        refusal = findRefusedEdit(command, beforeSnapshot, afterSnapshot)
+      } catch (error) {
+        rollBack()
+        throw error
+      }
 
       // An edit the host's guards refuse leaves no trace, not even an undo step.
-      const refusal = findRefusedEdit(command, beforeSnapshot, afterSnapshot)
       if (refusal) {
-        restoreSnapshot(beforeSnapshot)
+        rollBack()
         reportEditRefused(refusal)
         return result
       }

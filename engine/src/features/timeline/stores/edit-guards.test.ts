@@ -64,6 +64,7 @@ describe('edit guards', () => {
     unsubscribe()
     expect(useItemsStore.getState().items.map((item) => item.id)).toEqual(['stream', 'overlay'])
     expect(useTimelineCommandStore.getState().canUndo).toBe(false)
+    expect(useTimelineSettingsStore.getState().isDirty).toBe(false)
     expect(refused).toHaveBeenCalledTimes(2)
     expect(refused.mock.calls[0]![0]).toMatchObject({
       type: 'REMOVE_ITEMS',

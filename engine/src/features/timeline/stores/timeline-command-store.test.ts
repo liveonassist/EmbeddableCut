@@ -20,10 +20,14 @@ import { useProjectStore } from '@/features/timeline/deps/projects'
 import { usePlaybackStore } from '@/shared/state/playback'
 import {
   makeTimelineAudioItem,
+  makeTimelineTrack,
   resetTimelineCompositionTestState,
   setTimelineState,
 } from '../test-helpers'
 import { useItemsStore } from './items-store'
+import { useKeyframesStore } from './keyframes-store'
+import { useMarkersStore } from './markers-store'
+import { useTransitionsStore } from './transitions-store'
 import { useTimelineCommandStore } from './timeline-command-store'
 import { captureSnapshot } from './commands/snapshot'
 import { useTimelineSettingsStore } from './timeline-settings-store'
@@ -328,5 +332,109 @@ describe('timeline-command-store undo/redo', () => {
       durationInFrames: 120,
       speed: 1,
     })
+  })
+})
+
+describe('a command that throws', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    resetTimelineCompositionTestState()
+    setTimelineState({ items: [makeTimelineAudioItem({ volume: 0 })], inPoint: 10, outPoint: 40 })
+    // One step to undo and one to redo, on a saved project.
+    updateItem('audio-1', { volume: -3 })
+    updateItem('audio-1', { volume: -6 })
+    useTimelineCommandStore.getState().undo()
+    useTimelineSettingsStore.getState().markClean()
+  })
+
+  const execute = (action: () => void) =>
+    useTimelineCommandStore.getState().execute({ type: 'TEST' }, action)
+  const history = () => {
+    const { undoStack, redoStack, canUndo, canRedo } = useTimelineCommandStore.getState()
+    return { undoStack, redoStack, canUndo, canRedo }
+  }
+
+  const updateItemWithoutHistory = (updates: { volume: number }) =>
+    useItemsStore.getState()._updateItem('audio-1', updates)
+
+  function editEveryStore() {
+    updateItemWithoutHistory({ volume: -20 })
+    useItemsStore.getState().setTracks([makeTimelineTrack({ id: 'new', name: 'V1', order: 0 })])
+    useTransitionsStore.getState()._addTransition('audio-1', 'audio-2', 'new')
+    useKeyframesStore.getState()._addKeyframe('audio-1', 'volume', 0, 1)
+    useMarkersStore.getState().setInOutPoints(null, null)
+    useTimelineSettingsStore.getState().setFps(60)
+    useTimelineSettingsStore.getState().markDirty()
+  }
+
+  it('leaves the timeline, the history and the dirty flag as they were', () => {
+    const before = captureSnapshot()
+    const historyBefore = history()
+
+    expect(() =>
+      execute(() => {
+        editEveryStore()
+        throw new Error('half way')
+      }),
+    ).toThrow('half way')
+
+    expect(captureSnapshot()).toEqual(before)
+    expect(useKeyframesStore.getState().keyframesByItemId).toEqual({})
+    expect(history()).toEqual(historyBefore)
+    expect(useTimelineSettingsStore.getState().isDirty).toBe(false)
+
+    useTimelineCommandStore.getState().redo()
+    expect(useItemsStore.getState().itemById['audio-1']?.volume).toBe(-6)
+  })
+
+  it('takes the steps of the commands inside it along', () => {
+    const before = captureSnapshot()
+    const historyBefore = history()
+
+    expect(() =>
+      execute(() => {
+        updateItem('audio-1', { volume: -20 })
+        throw new Error('after a nested command')
+      }),
+    ).toThrow('after a nested command')
+
+    expect(captureSnapshot()).toEqual(before)
+    expect(history()).toEqual(historyBefore)
+  })
+
+  it('only undoes its own edits when the command around it carries on', () => {
+    execute(() => {
+      updateItemWithoutHistory({ volume: -20 })
+      expect(() =>
+        execute(() => {
+          updateItemWithoutHistory({ volume: -30 })
+          throw new Error('nested')
+        }),
+      ).toThrow('nested')
+    })
+
+    expect(useItemsStore.getState().itemById['audio-1']?.volume).toBe(-20)
+    expect(history().undoStack).toHaveLength(2)
+  })
+
+  it('is rolled back in full while the listener that made it throw still throws', () => {
+    const before = captureSnapshot()
+    const historyBefore = history()
+    const stopThrowing = useItemsStore.subscribe(() => {
+      throw new Error('the UI broke')
+    })
+    let shownVolume: number | undefined
+    const stopShowing = useItemsStore.subscribe((state) => {
+      shownVolume = state.itemById['audio-1']?.volume
+    })
+
+    expect(() => execute(editEveryStore)).toThrow('the UI broke')
+    stopThrowing()
+    stopShowing()
+
+    expect(captureSnapshot()).toEqual(before)
+    expect(history()).toEqual(historyBefore)
+    expect(useTimelineSettingsStore.getState().isDirty).toBe(false)
+    expect(shownVolume).toBe(-3)
   })
 })

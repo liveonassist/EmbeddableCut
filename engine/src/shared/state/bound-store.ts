@@ -62,6 +62,25 @@ export function bindListenerScope(scope: ListenerScope | null): void {
   listenerScope = scope ?? ((run) => run())
 }
 
+let heldErrors: unknown[] | null = null
+
+/**
+ * Runs `write` with what store listeners throw returned instead of thrown into
+ * it, so that a sequence of writes that has to finish does, and one listener's
+ * failure doesn't keep the others from hearing of them.
+ */
+export function holdListenerErrors(write: () => void): unknown[] {
+  const outer = heldErrors
+  const errors: unknown[] = []
+  heldErrors = errors
+  try {
+    write()
+  } finally {
+    heldErrors = outer
+  }
+  return errors
+}
+
 const identity = <T>(value: T): T => value
 
 const createdStores = new Set<StoreApi<unknown>>()
@@ -91,9 +110,14 @@ function createBoundStore<T, Mos extends [StoreMutatorIdentifier, unknown][]>(
         typeof arg === 'function'
           ? (...params: unknown[]) => {
               let result: unknown
-              listenerScope(() => {
-                result = (arg as (...p: unknown[]) => unknown)(...params)
-              })
+              try {
+                listenerScope(() => {
+                  result = (arg as (...p: unknown[]) => unknown)(...params)
+                })
+              } catch (error) {
+                if (!heldErrors) throw error
+                heldErrors.push(error)
+              }
               return result
             }
           : arg,
