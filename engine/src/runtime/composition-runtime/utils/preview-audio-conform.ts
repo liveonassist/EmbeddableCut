@@ -64,10 +64,12 @@ export async function resolvePreviewAudioConformUrl(mediaId: string): Promise<st
 
       const workspaceBlob = await readWorkspaceBlob(previewAudioPath(mediaId))
       if (workspaceBlob) {
-        return blobUrlManager.acquire(
-          cacheKey,
-          new Blob([await workspaceBlob.arrayBuffer()], { type: mimeType }),
-        )
+        // A copy only where `persistConform` may still rewrite the file, as it
+        // does for one hydrated from OPFS: that kills a blob backed by it.
+        const wav = media.previewAudioConformedAt
+          ? workspaceBlob.slice(0, workspaceBlob.size, mimeType)
+          : new Blob([await workspaceBlob.arrayBuffer()], { type: mimeType })
+        return blobUrlManager.acquire(cacheKey, wav)
       }
 
       // Legacy fallback: older sessions wrote only to OPFS under a sharded
