@@ -20,6 +20,7 @@ import {
   getObjectUrlBlob,
   getObjectUrlDirectFileMetadata,
   getObjectUrlSourceMetadata,
+  isLiveObjectUrl,
 } from '@/infrastructure/browser/object-url-registry'
 import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
 import { updateMedia } from '@/infrastructure/storage'
@@ -40,6 +41,7 @@ const MAX_INFLIGHT_PER_WORKER = 1
 const MAX_WAITING_BATCHES_PER_WORKER = 2
 /** As many as a worker keeps open (`MAX_EXTRACTORS_PER_WORKER` there). */
 const MAX_ASSIGNED_SOURCES_PER_WORKER = 8
+const MAX_KEYFRAME_INDEXES_PER_WORKER = 64
 const MAX_ACTIVE_PREVIEW_INFLIGHT = 2
 const MAX_QUEUED_ACTIVE_PREVIEW_SOURCES = 2
 const PRESEEK_REQUEST_REUSE_TOLERANCE_SECONDS = 1 / 240
@@ -233,7 +235,7 @@ if (import.meta.env.DEV && typeof window !== 'undefined') {
   ;(window as unknown as Record<string, unknown>).__PREWARM_CACHE__ = bitmapCache
 }
 
-function handleWorkerMessage(event: MessageEvent): void {
+function handleWorkerMessage(worker: Worker, event: MessageEvent): void {
   const msg = event.data
   if (msg.type === 'debug') {
     if (msg.step === 'active_extractors' && Number.isFinite(msg.count)) {
@@ -256,10 +258,15 @@ function handleWorkerMessage(event: MessageEvent): void {
     return
   }
   if (msg.type === 'keyframes_extracted') {
+    // Its URL can be revoked while the worker reads the file.
+    if (msg.src.startsWith('blob:') && !isLiveObjectUrl(msg.src)) {
+      worker.postMessage({ type: 'release_keyframes', src: msg.src })
+      return
+    }
     // Worker extracted keyframes for a source that had none.
     // Register in main-thread registry for the export/edit overlay path.
     registerKeyframeIndex(msg.src, msg.keyframeTimestamps)
-    keyframesSentForSrc.add(msg.src)
+    noteWorkerHoldsKeyframes(worker, msg.src)
     // URL and session media have no workspace record to update.
     const source = getObjectUrlSourceMetadata(msg.src)
     if (source?.mediaId && source.storageType !== 'url' && source.storageType !== 'memory') {
@@ -313,7 +320,8 @@ function createPoolWorker(): PoolWorker | null {
     const w = new Worker(new URL('../workers/decoder-prewarm-worker.ts', import.meta.url), {
       type: 'module',
     })
-    w.onmessage = handleWorkerMessage
+    keyframeSrcsByWorker.set(w, new Set())
+    w.onmessage = (event) => handleWorkerMessage(w, event)
     w.onerror = (error) => {
       log.warn('Decoder prewarm worker error', {
         message: error.message,
@@ -934,8 +942,36 @@ function drainQueuedPreseeks(): void {
 /** Cache of fetched blobs to avoid re-fetching for the same source. */
 const blobByUrl = new Map<string, Blob>()
 
-/** Track sources whose keyframe index has been sent to at least one worker */
-const keyframesSentForSrc = new Set<string>()
+/** The sources whose keyframe index each worker holds, least recently used first. */
+const keyframeSrcsByWorker = new Map<Worker, Set<string>>()
+
+function noteWorkerHoldsKeyframes(worker: Worker, src: string): void {
+  const held = keyframeSrcsByWorker.get(worker)
+  if (!held) return
+  held.delete(src)
+  held.add(src)
+  // Remote and proxy URLs go without a revocation notice, so only this drops their indexes.
+  if (held.size > MAX_KEYFRAME_INDEXES_PER_WORKER) {
+    releaseWorkerKeyframes(worker, held.keys().next().value!)
+  }
+}
+
+function releaseWorkerKeyframes(worker: Worker, src: string): void {
+  if (keyframeSrcsByWorker.get(worker)?.delete(src)) {
+    worker.postMessage({ type: 'release_keyframes', src })
+  }
+}
+
+/**
+ * The keyframe index to post to `worker` with a request for `src`, if it doesn't
+ * hold it yet. Without it the worker reads the whole file for its own.
+ */
+function takeKeyframesForWorker(worker: Worker, src: string): number[] | undefined {
+  const held = keyframeSrcsByWorker.get(worker)?.has(src)
+  const keyframeTimestamps = held ? undefined : getKeyframeTimestamps(src)
+  if (held || keyframeTimestamps) noteWorkerHoldsKeyframes(worker, src)
+  return keyframeTimestamps
+}
 
 // A revoked blob URL can never be drawn or fetched again, and re-resolving the
 // same media mints a new URL — so every cache entry keyed by the old URL is
@@ -945,7 +981,7 @@ blobUrlManager.onRevoke((url) => {
   const hadBlob = blobByUrl.delete(url)
   const hadBitmap = bitmapCache.has(url) || fallbackBitmapCache.has(url)
   unavailableBlobUrls.delete(url)
-  keyframesSentForSrc.delete(url)
+  for (const worker of keyframeSrcsByWorker.keys()) releaseWorkerKeyframes(worker, url)
   if (hadBlob || hadBitmap) {
     clearPredecodedCache(url)
   }
@@ -1206,12 +1242,6 @@ function startActivePreviewRequest(request: ActivePreviewRequestState): void {
   }, 5000)
   pendingRequests.set(id, { resolve: finish })
 
-  let keyframeTimestamps: number[] | undefined
-  if (!keyframesSentForSrc.has(inflight.src)) {
-    keyframeTimestamps = getKeyframeTimestamps(inflight.src)
-    if (keyframeTimestamps) keyframesSentForSrc.add(inflight.src)
-  }
-
   const sourceMetadata = getDirectSourceMetadata(inflight.src)
   const postRequest = (blob?: Blob) => {
     if (!pendingRequests.has(id)) return
@@ -1219,6 +1249,7 @@ function startActivePreviewRequest(request: ActivePreviewRequestState): void {
     decoderPrewarmMetrics.activeWorkerPosts += 1
     const maxDimension = getPredecodedFrameMaxDimension(inflight.src) ?? undefined
     inflight.inflightEntry.previewLimit = maxDimension
+    const keyframeTimestamps = takeKeyframesForWorker(worker, inflight.src)
     worker.postMessage(
       blob
         ? {
@@ -1570,20 +1601,13 @@ function startBackgroundPreseek(
     // Blobs are transferred via structured clone — fast and avoids re-fetch.
     const w = pw.worker
 
-    // Include keyframe index on first preseek per source so worker can
-    // do adaptive backtracking instead of fixed 1-second backtrack
-    let keyframeTimestamps: number[] | undefined
-    if (!keyframesSentForSrc.has(src)) {
-      keyframeTimestamps = getKeyframeTimestamps(src)
-      if (keyframeTimestamps) keyframesSentForSrc.add(src)
-    }
-
     const sourceMetadata = getDirectSourceMetadata(src)
     const postRequest = (blob?: Blob) => {
       if (!pendingRequests.has(id)) {
         return
       }
       decoderPrewarmMetrics.workerPosts += 1
+      const keyframeTimestamps = takeKeyframesForWorker(w, src)
       w.postMessage(
         blob
           ? {
@@ -1698,12 +1722,6 @@ export function backgroundBatchPreseek(
       }
       const id = `batch-preseek-${++requestId}`
 
-      let keyframeTimestamps: number[] | undefined
-      if (!keyframesSentForSrc.has(src)) {
-        keyframeTimestamps = getKeyframeTimestamps(src)
-        if (keyframeTimestamps) keyframesSentForSrc.add(src)
-      }
-
       let settled = false
       let requestPosted = false
       let requestCancelled = false
@@ -1763,6 +1781,7 @@ export function backgroundBatchPreseek(
         }
         requestPosted = true
         decoderPrewarmMetrics.workerPosts += 1
+        const keyframeTimestamps = takeKeyframesForWorker(w, src)
         const msg = blob
           ? {
               type: 'batch_preseek',
@@ -1919,7 +1938,6 @@ function clearPredecodedCache(src?: string): void {
     fallbackBitmapCache.delete(src)
     blobByUrl.delete(src)
     unavailableBlobUrls.delete(src)
-    keyframesSentForSrc.delete(src)
   } else {
     for (const entries of bitmapCache.values()) {
       for (const entry of entries) entry.bitmap.close()
@@ -1932,7 +1950,6 @@ function clearPredecodedCache(src?: string): void {
     fallbackBitmapCache.clear()
     blobByUrl.clear()
     unavailableBlobUrls.clear()
-    keyframesSentForSrc.clear()
   }
 }
 
@@ -1983,6 +2000,7 @@ export function disposePrewarmWorker(): void {
   }
   workerPool = []
   workerBySrc.clear()
+  keyframeSrcsByWorker.clear()
   poolInitialized = false
   decoderPrewarmMetrics.poolSize = 0
   for (const queued of queuedPreseekBySrc.values()) {

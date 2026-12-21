@@ -26,7 +26,11 @@ const ACTIVE_PREVIEW_CANCELLED = Symbol('active-preview-cancelled')
 /** Per source, the generation below which held-scrub reads are cancelled. */
 const activePreviewCancelBeforeBySrc = new Map<string, number>()
 
-/** Per-source keyframe index received from main thread */
+/**
+ * Per-source keyframe index, received from the main thread or extracted here. It
+ * outlives the source's extractor: the main thread sends it once, and says when to
+ * drop it.
+ */
 const keyframeIndexBySrc = new Map<string, number[]>()
 
 // Lazy-load mediabunny (same pattern as filmstrip and proxy workers)
@@ -62,6 +66,9 @@ interface ExtractorState {
   idleTimer: ReturnType<typeof setTimeout> | null
   /** The file timestamp of source time 0: requests arrive in source time. */
   origin: number
+  /** The track to index the keyframes of, until that starts or where it isn't worth it. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  unindexedTrack: any
 }
 
 const extractors = new Map<string, ExtractorState>()
@@ -158,36 +165,10 @@ async function getExtractor(
 
       const origin = await getMediaTimeOrigin(input)
 
-      // Lazy-extract a keyframe index for sources that arrive without one.
-      // The main thread persists it for other preview/proxy consumers; the
-      // VideoSampleSink range path performs its own verified keyframe lookup.
       // Only an MP4's index is free: walking a remote HLS stream's (or MPEG-TS
       // file's) key packets would download all of it.
-      const indexed =
+      const indexable =
         !/^https?:/.test(src) || (await input.getFormat()) instanceof mediabunny.IsobmffInputFormat
-      if (indexed && !keyframeIndexBySrc.has(src)) {
-        try {
-          const eps = new mediabunny.EncodedPacketSink(videoTrack)
-          const kfTimestamps: number[] = []
-          const metadataOpts = { metadataOnly: true } as const
-          let pkt = await eps.getFirstKeyPacket(metadataOpts)
-          while (pkt) {
-            kfTimestamps.push(pkt.timestamp - origin)
-            pkt = await eps.getNextKeyPacket(pkt, metadataOpts)
-          }
-          eps.dispose?.()
-          if (kfTimestamps.length > 0) {
-            keyframeIndexBySrc.set(src, kfTimestamps)
-            self.postMessage({
-              type: 'keyframes_extracted',
-              src,
-              keyframeTimestamps: kfTimestamps,
-            })
-          }
-        } catch {
-          // Non-fatal — falls back to fixed 1s backtrack
-        }
-      }
 
       const sink = new mediabunny.VideoSampleSink(
         videoTrack,
@@ -226,6 +207,7 @@ async function getExtractor(
         reads: 0,
         idleTimer: null,
         origin,
+        unindexedTrack: indexable ? videoTrack : null,
       }
       extractors.set(src, state)
       pruneOldExtractors(
@@ -251,6 +233,40 @@ async function getExtractor(
     return await promise
   } finally {
     initPromises.delete(src)
+  }
+}
+
+/**
+ * Lazy-extract a keyframe index for a source that arrived without one. The main
+ * thread persists it for other preview/proxy consumers; the VideoSampleSink
+ * range path performs its own verified keyframe lookup. Most containers have to
+ * be read end to end for it, so it waits for the source's first frame.
+ */
+async function extractKeyframeIndex(state: ExtractorState): Promise<void> {
+  const { src, origin, unindexedTrack } = state
+  state.unindexedTrack = null
+  if (!unindexedTrack || keyframeIndexBySrc.has(src)) return
+  try {
+    const { EncodedPacketSink } = await getMediabunny()
+    const eps = new EncodedPacketSink(unindexedTrack)
+    const kfTimestamps: number[] = []
+    const metadataOpts = { metadataOnly: true } as const
+    let pkt = await eps.getFirstKeyPacket(metadataOpts)
+    while (pkt) {
+      kfTimestamps.push(pkt.timestamp - origin)
+      pkt = await eps.getNextKeyPacket(pkt, metadataOpts)
+    }
+    eps.dispose?.()
+    if (kfTimestamps.length > 0) {
+      keyframeIndexBySrc.set(src, kfTimestamps)
+      self.postMessage({
+        type: 'keyframes_extracted',
+        src,
+        keyframeTimestamps: kfTimestamps,
+      })
+    }
+  } catch {
+    // Non-fatal — falls back to fixed 1s backtrack
   }
 }
 
@@ -282,7 +298,6 @@ function pruneOldExtractors(activeSrc: string, maxExtractors = MAX_EXTRACTORS_PE
 
     const oldest = extractors.get(oldestSrc)
     extractors.delete(oldestSrc)
-    keyframeIndexBySrc.delete(oldestSrc)
     if (oldest) {
       disposeExtractorState(oldest)
     }
@@ -564,6 +579,7 @@ function withStreamLock<T>(state: ExtractorState, read: () => Promise<T>): Promi
   )
   state.drawLock = settled
   void settled.then(() => {
+    void extractKeyframeIndex(state)
     state.reads -= 1
     if (state.reads > 0) return
     state.idleTimer = setTimeout(() => {
@@ -685,6 +701,11 @@ self.onmessage = async (event: MessageEvent) => {
     if (msg.src && Array.isArray(msg.keyframeTimestamps)) {
       keyframeIndexBySrc.set(msg.src, msg.keyframeTimestamps)
     }
+    return
+  }
+
+  if (msg.type === 'release_keyframes') {
+    keyframeIndexBySrc.delete(msg.src)
     return
   }
 

@@ -26,7 +26,12 @@ import {
   clearObjectUrlRegistry,
   registerObjectUrl,
 } from '@/infrastructure/browser/object-url-registry'
-import { clearKeyframeIndex, registerKeyframeIndex } from '@/shared/utils/keyframe-index-registry'
+import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
+import {
+  clearKeyframeIndex,
+  getKeyframeTimestamps,
+  registerKeyframeIndex,
+} from '@/shared/utils/keyframe-index-registry'
 
 type MockWorkerMessage = {
   type: string
@@ -42,6 +47,7 @@ type MockWorkerMessage = {
     fileSize?: number
   }
   maxDimension?: number
+  keyframeTimestamps?: number[]
 }
 
 class MockWorker {
@@ -111,8 +117,18 @@ beforeEach(() => {
   vi.stubGlobal('Worker', WorkerStub as unknown as typeof Worker)
 })
 
+function keyframePosts(src: string) {
+  return createdWorkers.flatMap((worker, index) =>
+    worker.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.src === src && message.type !== 'active_cancel')
+      .map(({ type, keyframeTimestamps }) => ({ worker: index, type, keyframeTimestamps })),
+  )
+}
+
 afterEach(() => {
   disposePrewarmWorker()
+  blobUrlManager.releaseAll()
   setPredecodedFrameMaxDimension(null)
   clearObjectUrlRegistry()
   clearKeyframeIndex()
@@ -1107,5 +1123,65 @@ describe('decoder prewarm', () => {
     } as MessageEvent)
 
     expect(mockBitmap.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends the keyframe index once to each worker that reads the source, and again to new ones', async () => {
+    const src = 'https://media.test/a.mkv'
+    registerKeyframeIndex(src, [0, 2])
+
+    await activePreviewPreseek({ src, timestamp: 1 })
+    await backgroundPreseek(src, 3)
+    await backgroundBatchPreseek(src, [4, 5])
+    await activePreviewPreseek({ src, timestamp: 6 })
+    const held = createdWorkers.indexOf(
+      createdWorkers.find((worker) =>
+        worker.postMessage.mock.calls.some(([message]) => message.type === 'active_preseek'),
+      )!,
+    )
+    const pool = held === 0 ? 1 : 0
+    expect(keyframePosts(src).filter((post) => post.worker === held)).toEqual([
+      { worker: held, type: 'active_preseek', keyframeTimestamps: [0, 2] },
+      { worker: held, type: 'active_preseek', keyframeTimestamps: undefined },
+    ])
+    expect(keyframePosts(src).filter((post) => post.worker !== held)).toEqual([
+      { worker: pool, type: 'preseek', keyframeTimestamps: [0, 2] },
+      { worker: pool, type: 'batch_preseek', keyframeTimestamps: undefined },
+    ])
+
+    disposePrewarmWorker()
+    createdWorkers = []
+    await backgroundPreseek(src, 3)
+    expect(keyframePosts(src)).toEqual([{ worker: 0, type: 'preseek', keyframeTimestamps: [0, 2] }])
+  })
+
+  it('drops a revoked source’s keyframe index from the workers that hold it', async () => {
+    const src = blobUrlManager.acquire('media-a', new Blob(['a']))
+    registerKeyframeIndex(src, [0, 2])
+    await backgroundPreseek(src, 1)
+
+    blobUrlManager.invalidate('media-a')
+    expect(keyframePosts(src).map((post) => post.type)).toEqual(['preseek', 'release_keyframes'])
+
+    // The worker may still have been reading the file for an index of its own.
+    createdWorkers[0]!.onmessage?.({
+      data: { type: 'keyframes_extracted', src, keyframeTimestamps: [0, 2] },
+    } as MessageEvent)
+    expect(keyframePosts(src).at(-1)?.type).toBe('release_keyframes')
+    expect(getKeyframeTimestamps(src)).toBeUndefined()
+  })
+
+  it('sends an index again once a worker dropped it for newer sources', async () => {
+    const sources = Array.from({ length: 65 }, (_, index) => `https://media.test/${index}.mkv`)
+    for (const src of sources) {
+      registerKeyframeIndex(src, [0, 2])
+      await activePreviewPreseek({ src, timestamp: 1 })
+    }
+    expect(keyframePosts(sources[0]!).map((post) => post.type)).toEqual([
+      'active_preseek',
+      'release_keyframes',
+    ])
+
+    await activePreviewPreseek({ src: sources[0]!, timestamp: 3 })
+    expect(keyframePosts(sources[0]!).at(-1)?.keyframeTimestamps).toEqual([0, 2])
   })
 })
