@@ -2,7 +2,8 @@
 // @vitest-environment jsdom
 
 import { fireEvent, screen } from '@testing-library/svelte'
-import { afterEach, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test'
+import { resolveGpuSelection } from '@/infrastructure/gpu-shared/gpu-adapter-choice'
 import { mountApp, type MountedApp } from './mount-app'
 
 let mounted: MountedApp | null = null
@@ -20,6 +21,7 @@ beforeAll(() => {
 afterEach(async () => {
   await mounted?.unmount()
   mounted = null
+  vi.unstubAllGlobals()
   document.body.innerHTML = ''
   window.history.replaceState(null, '', '/')
 })
@@ -44,6 +46,28 @@ describe('mountApp', () => {
       await screen.findByRole('heading', { name: 'User Guide' }, ROUTE_LOAD),
     ).toBeInTheDocument()
     expect(window.location.pathname).toBe('/docs')
+  }, 30_000)
+
+  it('asks which GPU to use once there are two, on whichever page is open', async () => {
+    vi.stubGlobal('navigator', {
+      ...window.navigator,
+      gpu: {
+        requestAdapter: async (options?: GPURequestAdapterOptions) => ({
+          info: { vendor: options?.powerPreference === 'low-power' ? 'intel' : 'nvidia' },
+        }),
+      },
+    })
+    const target = document.createElement('div')
+    document.body.append(target)
+    mounted = await mountApp(target)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+
+    await resolveGpuSelection()
+
+    expect(await screen.findByRole('alertdialog', {}, ROUTE_LOAD)).toBeInTheDocument()
+    expect(screen.getByTestId('gpu-choice-low-power')).toBeInTheDocument()
+    await fireEvent.click(screen.getByTestId('gpu-choice-high-performance'))
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
   }, 30_000)
 
   it('removes everything it mounted on unmount', async () => {

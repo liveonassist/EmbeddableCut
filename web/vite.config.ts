@@ -50,6 +50,11 @@ const sharedChunks = [
       '/src/infrastructure/browser/object-url-registry.ts',
       '/src/shared/utils/keyframe-index-registry.ts',
       '/src/shared/utils/mp4-keyframe-parser.ts',
+      // The app's root reads whether there's a GPU to ask about, on every page.
+      '/src/infrastructure/gpu-shared/gpu-adapter-choice.ts',
+      '/src/infrastructure/gpu-shared/gpu-identity.ts',
+      '/src/infrastructure/gpu-shared/gpu-status.ts',
+      '/src/infrastructure/gpu-shared/software-adapter.ts',
       'vite/preload-helper',
     ],
   },
@@ -119,6 +124,45 @@ function sharedChunksPlugin(): Plugin {
             { name: manualChunks },
           ],
         },
+      }
+    },
+  }
+}
+
+// Fails the build when the app loads the editor before a route asks for it. One
+// import from the app's root, or a shared module left loose, puts 2 MB of editor
+// on the landing page and the docs, and nothing else shows it.
+function landingChunksPlugin(): Plugin {
+  return {
+    name: 'embeddablecut-landing-chunks',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const chunkOf = (fileName: string) => {
+        const output = bundle[fileName]
+        return output?.type === 'chunk' ? output : null
+      }
+      const entry = Object.values(bundle).find(
+        (output) => output.type === 'chunk' && output.isEntry && output.name === 'main',
+      )
+      // The entry is `bootstrap.ts`, which imports the app itself dynamically.
+      const app = entry?.type === 'chunk' ? entry.dynamicImports : []
+      if (app.length === 0) this.error('landingChunksPlugin: no app chunk found')
+      const pending = [...app]
+      const importerOf = new Map<string, string | null>(pending.map((name) => [name, null]))
+      for (const fileName of pending) {
+        const chunk = chunkOf(fileName)
+        if (chunk?.name.startsWith('feature-editing')) {
+          const chain = [fileName]
+          for (let from = importerOf.get(fileName); from; from = importerOf.get(from)) {
+            chain.unshift(from)
+          }
+          this.error(`The landing page loads the editor: ${chain.join(' -> ')}`)
+        }
+        for (const imported of chunk?.imports ?? []) {
+          if (importerOf.has(imported)) continue
+          importerOf.set(imported, fileName)
+          pending.push(imported)
+        }
       }
     },
   }
@@ -194,6 +238,7 @@ export default defineConfig({
     tailwindcss(),
     serviceWorkerVersionPlugin(),
     sharedChunksPlugin(),
+    landingChunksPlugin(),
   ]),
   resolve: {
     alias: {
