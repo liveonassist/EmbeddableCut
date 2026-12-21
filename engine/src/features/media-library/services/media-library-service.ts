@@ -372,6 +372,32 @@ function getProjectMediaForBatch(
   return scanOncePerBatch(batch, `project:${projectId}`, () => getMediaForProjectDB(projectId))
 }
 
+// EmbeddableCut: one scan per deletion of the records that may share its items'
+// proxies. Each item read every record again. Items leave the scan only once
+// their record is gone, so two that share a proxy delete it with the last, and
+// one whose deletion failed keeps it. Project links are read afresh for each
+// item: one can be linked again while the batch runs, and its source goes with
+// its record.
+interface DeletionScan {
+  records?: MediaMetadata[]
+}
+
+async function hasSharedProxyAlias(
+  media: MediaMetadata,
+  proxyKey: string,
+  scan: DeletionScan,
+): Promise<boolean> {
+  scan.records ??= await getAllMediaMetadataDB()
+  return scan.records.some(
+    (entry) => entry.id !== media.id && getSharedProxyKey(entry) === proxyKey,
+  )
+}
+
+async function deleteScannedMediaRecord(id: string, scan: DeletionScan): Promise<void> {
+  await deleteMediaDB(id)
+  scan.records = scan.records?.filter((entry) => entry.id !== id)
+}
+
 class MediaLibraryService {
   /**
    * In-memory cache for thumbnail blob URLs to prevent flicker on re-renders.
@@ -515,22 +541,12 @@ class MediaLibraryService {
     }
   }
 
-  private async deleteProxySafely(
-    media: MediaMetadata,
-    options?: { preserveSharedAliases?: boolean },
-  ): Promise<void> {
+  private async deleteProxySafely(media: MediaMetadata, scan: DeletionScan): Promise<void> {
     try {
       const sharedProxyKey = getSharedProxyKey(media)
-      if (options?.preserveSharedAliases) {
-        const allMedia = await getAllMediaDB()
-        const hasSharedAlias = allMedia.some(
-          (entry) => entry.id !== media.id && getSharedProxyKey(entry) === sharedProxyKey,
-        )
-
-        if (hasSharedAlias) {
-          proxyService.clearProxyKey(media.id)
-          return
-        }
+      if (await hasSharedProxyAlias(media, sharedProxyKey, scan)) {
+        proxyService.clearProxyKey(media.id)
+        return
       }
 
       await proxyService.deleteProxy(media.id, sharedProxyKey)
@@ -578,14 +594,17 @@ class MediaLibraryService {
     }
   }
 
-  private async cleanupMediaIfUnreferenced(media: MediaMetadata): Promise<void> {
+  private async cleanupMediaIfUnreferenced(
+    media: MediaMetadata,
+    scan: DeletionScan,
+  ): Promise<void> {
     const remainingProjects = await getProjectsUsingMedia(media.id)
 
     if (remainingProjects.length > 0) {
       return
     }
 
-    await deleteMediaDB(media.id)
+    await deleteScannedMediaRecord(media.id, scan)
 
     await this.deleteTranscriptSafely(media.id)
     await this.deleteCaptionsSafely(media.id)
@@ -595,7 +614,7 @@ class MediaLibraryService {
     await this.clearFilmstripCacheSafely(media.id)
     await this.clearWaveformCacheSafely(media.id)
     await deletePreviewAudioConform(media, { clearMetadata: false })
-    await this.deleteProxySafely(media, { preserveSharedAliases: true })
+    await this.deleteProxySafely(media, scan)
     await this.deleteOpfsContentIfUnreferenced(media)
   }
 
@@ -1721,7 +1740,7 @@ class MediaLibraryService {
     // Remove project-media association
     await removeMediaFromProjectDB(projectId, mediaId)
 
-    await this.cleanupMediaIfUnreferenced(media)
+    await this.cleanupMediaIfUnreferenced(media, {})
   }
 
   /**
@@ -1769,11 +1788,12 @@ class MediaLibraryService {
 
     // After the atomic unlink, slow cleanup can stay serialized to avoid races
     // on shared proxy aliases, content ref-counts, and OPFS deletes.
+    const scan: DeletionScan = {}
     for (const mediaId of unlinkIds) {
       try {
         const media = mediaById.get(mediaId)
         if (!media) continue
-        await this.cleanupMediaIfUnreferenced(media)
+        await this.cleanupMediaIfUnreferenced(media, scan)
       } catch (error) {
         logger.error(`Failed to delete media ${mediaId}:`, error)
         errors.push({ id: mediaId, error })
@@ -1821,6 +1841,10 @@ class MediaLibraryService {
    * "delete everywhere" action.
    */
   async deleteMedia(id: string): Promise<void> {
+    await this.deleteMediaEverywhere(id, {})
+  }
+
+  private async deleteMediaEverywhere(id: string, scan: DeletionScan): Promise<void> {
     const media = await getMediaDB(id)
     if (!media) {
       throw new Error(`Media not found: ${id}`)
@@ -1836,22 +1860,23 @@ class MediaLibraryService {
       }
     }
 
-    // Handle OPFS storage cleanup
-    await this.deleteOpfsContentIfUnreferenced(media)
-    // Handle storage: nothing to delete, file stays on disk
-
     await this.deleteThumbnailsSafely(id)
     await this.clearGifFrameCacheSafely(id)
     await this.clearFilmstripCacheSafely(id)
     await this.clearWaveformCacheSafely(id)
     await deletePreviewAudioConform(media, { clearMetadata: false })
-    await this.deleteProxySafely(media)
+    await this.deleteProxySafely(media, scan)
 
-    await deleteMediaDB(id)
+    await deleteScannedMediaRecord(id, scan)
 
     await this.deleteTranscriptSafely(id)
     await this.deleteCaptionsSafely(id)
     await this.deleteScenesSafely(id)
+
+    // Once the record is gone: a deletion that failed and is tried again must
+    // not give up its reference to shared content twice.
+    // Handle storage: nothing to delete, file stays on disk
+    await this.deleteOpfsContentIfUnreferenced(media)
   }
 
   /**
@@ -1860,10 +1885,11 @@ class MediaLibraryService {
    */
   async deleteMediaBatch(ids: string[]): Promise<void> {
     const errors: Array<{ id: string; error: unknown }> = []
+    const scan: DeletionScan = {}
 
     for (const id of ids) {
       try {
-        await this.deleteMedia(id)
+        await this.deleteMediaEverywhere(id, scan)
       } catch (error) {
         logger.error(`Failed to delete media ${id}:`, error)
         errors.push({ id, error })

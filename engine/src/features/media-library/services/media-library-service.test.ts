@@ -162,7 +162,9 @@ vi.mock('../utils/validation', () => ({
 }))
 
 vi.mock('../utils/proxy-key', () => ({
-  getSharedProxyKey: vi.fn((media: { id: string }) => `proxy-${media.id}`),
+  getSharedProxyKey: vi.fn(
+    (media: { id: string; contentHash?: string }) => `proxy-${media.contentHash ?? media.id}`,
+  ),
 }))
 
 import { mediaLibraryService, FileAccessError } from './media-library-service'
@@ -867,6 +869,113 @@ describe('MediaLibraryService', () => {
       await expect(
         mediaLibraryService.deleteMediaBatchFromProject('project-1', ['m1', 'm2']),
       ).rejects.toThrow('Failed to delete all')
+    })
+  })
+
+  describe('deleting several items', () => {
+    /** Records, links and content counts that change as the service deletes. */
+    function makeWorkspace(records: MediaMetadata[], contentRefs: Record<string, number> = {}) {
+      const media = new Map(records.map((record) => [record.id, record]))
+      const links = new Map([['project-1', new Set(media.keys())]])
+      const refs = new Map(Object.entries(contentRefs))
+      indexedDbMocks.getMedia.mockImplementation(async (id: string) => media.get(id))
+      indexedDbMocks.getAllMedia.mockImplementation(async () => [...media.values()])
+      indexedDbMocks.deleteMedia.mockImplementation(async (id: string) => void media.delete(id))
+      indexedDbMocks.getProjectsUsingMedia.mockImplementation(async (id: string) =>
+        [...links].filter(([, ids]) => ids.has(id)).map(([projectId]) => projectId),
+      )
+      indexedDbMocks.removeMediaFromProject.mockImplementation(
+        async (projectId: string, id: string) => void links.get(projectId)?.delete(id),
+      )
+      indexedDbMocks.removeMediaBatchFromProject.mockImplementation(
+        async (projectId: string, ids: string[]) => {
+          for (const id of ids) links.get(projectId)?.delete(id)
+        },
+      )
+      indexedDbMocks.decrementContentRef.mockImplementation(async (hash: string) => {
+        const count = refs.get(hash)! - 1
+        refs.set(hash, count)
+        return count
+      })
+      return { media, links }
+    }
+
+    function shared(id: string): MediaMetadata {
+      return makeMediaMetadata({
+        id,
+        storageType: 'opfs',
+        contentHash: 'shared',
+        opfsPath: 'content/sh/ar/shared/data',
+      })
+    }
+
+    const deletions = [
+      [
+        'from a project',
+        (ids: string[]) => mediaLibraryService.deleteMediaBatchFromProject('project-1', ids),
+      ],
+      ['everywhere', (ids: string[]) => mediaLibraryService.deleteMediaBatch(ids)],
+    ] as const
+
+    describe.each(deletions)('%s', (_name, deleteBatch) => {
+      it('reads the workspace media once, and deletes shared files with their last user', async () => {
+        const { media } = makeWorkspace([shared('m1'), shared('m2'), shared('m3')], { shared: 3 })
+        const usersAtDeletion: number[] = []
+        opfsMocks.deleteFile.mockImplementation(async () => void usersAtDeletion.push(media.size))
+
+        await deleteBatch(['m1', 'm2'])
+
+        expect([...media.keys()]).toEqual(['m3'])
+        expect(indexedDbMocks.getAllMediaMetadata).toHaveBeenCalledTimes(1)
+        expect(proxyMocks.deleteProxy).not.toHaveBeenCalled()
+        expect(usersAtDeletion).toEqual([])
+
+        await deleteBatch(['m3'])
+
+        expect(proxyMocks.deleteProxy.mock.calls).toEqual([['m3', 'proxy-shared']])
+        expect(usersAtDeletion).toEqual([0])
+      })
+
+      it('deletes what only the batch shares once, after its last item', async () => {
+        const { media } = makeWorkspace([shared('m1'), shared('m2')], { shared: 2 })
+        const usersAtDeletion: number[] = []
+        opfsMocks.deleteFile.mockImplementation(async () => void usersAtDeletion.push(media.size))
+
+        await deleteBatch(['m1', 'm2'])
+
+        expect(proxyMocks.deleteProxy.mock.calls).toEqual([['m2', 'proxy-shared']])
+        expect(usersAtDeletion).toEqual([0])
+      })
+
+      it('keeps shared files for an item it failed to delete, through a retry', async () => {
+        const { media } = makeWorkspace([shared('m1'), shared('m2'), shared('m3')], { shared: 3 })
+        const deleteRecord = indexedDbMocks.deleteMedia.getMockImplementation()!
+        indexedDbMocks.deleteMedia.mockRejectedValueOnce(new Error('locked'))
+
+        await deleteBatch(['m1', 'm2'])
+        expect([...media.keys()]).toEqual(['m1', 'm3'])
+
+        indexedDbMocks.deleteMedia.mockImplementation(deleteRecord)
+        await deleteBatch(['m1'])
+
+        expect([...media.keys()]).toEqual(['m3'])
+        expect(proxyMocks.deleteProxy).not.toHaveBeenCalled()
+        expect(opfsMocks.deleteFile).not.toHaveBeenCalled()
+      })
+    })
+
+    it('keeps an item linked again while the batch runs', async () => {
+      const { media, links } = makeWorkspace([
+        makeMediaMetadata({ id: 'm1' }),
+        makeMediaMetadata({ id: 'm2' }),
+      ])
+      gifFrameCacheMocks.clearMedia.mockImplementationOnce(async () => {
+        links.set('project-2', new Set(['m2']))
+      })
+
+      await mediaLibraryService.deleteMediaBatchFromProject('project-1', ['m1', 'm2'])
+
+      expect([...media.keys()]).toEqual(['m2'])
     })
   })
 
