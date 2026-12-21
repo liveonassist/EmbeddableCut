@@ -45,6 +45,12 @@ export const REMOTE_BLOCK_SIZE = 1 << 20
  * remote media e2e: 1, 2 and 4 read the same bytes, in 7, 4 and 3 requests.
  */
 const RUN_BLOCKS = 4
+/**
+ * A response read past this many blocks is a stream, whose next run is
+ * fetched while the last one arrives. A seek ends before it: mediabunny asks
+ * for more than 8 MiB, nine blocks, only once 4 MiB of it are used.
+ */
+const STREAMING_BLOCKS = 2 * RUN_BLOCKS
 
 let hooks: RemoteUrlHooks | null = null
 let budgetBytes = 2 * 1024 ** 3
@@ -152,7 +158,10 @@ function usageUrl(cacheKey: string): string {
   return `https://embeddablecut.invalid/remote-media/${encodeURIComponent(cacheKey)}/usage`
 }
 
-/** Caps the block cache; past it, whole assets go, least recently used first. Default 2 GiB. */
+/**
+ * Caps the block cache; past it, whole assets go, least recently used first,
+ * and the asset being stored loses only its oldest blocks. Default 2 GiB.
+ */
 export function setRemoteMediaCacheBudget(bytes: number): void {
   budgetBytes = bytes
 }
@@ -162,7 +171,11 @@ async function touch(cache: Cache, cacheKey: string, storedBytes: number): Promi
   const now = Date.now()
   if (storedBytes === 0 && now - (lastTouched.get(cacheKey) ?? 0) < 60_000) return
   lastTouched.set(cacheKey, now)
-  await recordUsage(cache, cacheKey, storedBytes)
+  try {
+    await recordUsage(cache, cacheKey, storedBytes)
+  } catch {
+    // Only eviction reads it; the media is there without it.
+  }
 }
 
 async function recordUsage(cache: Cache, cacheKey: string, addedBytes: number): Promise<void> {
@@ -173,7 +186,7 @@ async function recordUsage(cache: Cache, cacheKey: string, addedBytes: number): 
     Response.json({ bytes: usage.bytes + addedBytes, lastUsed: Date.now() }),
   )
   // Best effort across contexts: concurrent writers can undercount a little.
-  if (Date.now() - lastBudgetCheck < 10_000) return
+  if (addedBytes === 0 || Date.now() - lastBudgetCheck < 10_000) return
   lastBudgetCheck = Date.now()
   const usages: Array<{ prefix: string; bytes: number; lastUsed: number }> = []
   for (const request of await cache.keys()) {
@@ -191,13 +204,24 @@ async function recordUsage(cache: Cache, cacheKey: string, addedBytes: number): 
   let total = usages.reduce((sum, entry) => sum + entry.bytes, 0)
   if (total <= budgetBytes) return
   const keys = await cache.keys()
+  const storing = usageUrl(cacheKey).slice(0, -'usage'.length)
   for (const entry of usages.sort((a, b) => a.lastUsed - b.lastUsed)) {
-    if (total <= budgetBytes) break
+    if (total <= budgetBytes) return
+    if (entry.prefix === storing) continue
     await Promise.all(
       keys.filter((r) => r.url.startsWith(entry.prefix)).map((r) => cache.delete(r)),
     )
     total -= entry.bytes
   }
+  if (total <= budgetBytes) return
+  // Larger than the budget by itself. Keys come in the order they were stored.
+  const blocks = keys.filter((r) => r.url.startsWith(storing) && /\/\d+$/.test(r.url))
+  const excess = blocks.splice(0, Math.ceil((total - budgetBytes) / REMOTE_BLOCK_SIZE))
+  await Promise.all(excess.map((r) => cache.delete(r)))
+  await cache.put(
+    usageUrl(cacheKey),
+    Response.json({ bytes: blocks.length * REMOTE_BLOCK_SIZE, lastUsed: Date.now() }),
+  )
 }
 
 async function openCache(): Promise<Cache | null> {
@@ -295,11 +319,8 @@ export function createRemoteFetch(
       signal: init?.signal ?? request?.signal,
     }
     let cancelled = false
-    const claim: NetworkClaim = {
-      read,
-      mediaId: metadata.mediaId,
-      orphaned: () => cancelled || requestInit.signal?.aborted === true,
-    }
+    const orphaned = () => cancelled || requestInit.signal?.aborted === true
+    const claim: NetworkClaim = { read, mediaId: metadata.mediaId, orphaned }
     const range = parseRange(new Headers(requestInit.headers).get('Range'))
     // A playlist can grow while it's read (a live stream's does), so its
     // bytes are never cached; they're small and read once per input.
@@ -325,7 +346,9 @@ export function createRemoteFetch(
 
     const cachedBlock = async (index: number): Promise<Uint8Array | null> => {
       const hit = await cache.match(blockUrl(cacheKey, index))
-      return hit ? new Uint8Array(await hit.arrayBuffer()) : null
+      if (!hit) return null
+      void touch(cache, cacheKey, 0)
+      return new Uint8Array(await hit.arrayBuffer())
     }
 
     // Fetches blocks `from..to` with one request, holding `ticket` and the
@@ -445,9 +468,50 @@ export function createRemoteFetch(
       return head.promise
     }
 
+    // Starts a run at block `index` once the scheduler lets `runClaim` use the
+    // link. Resolves with the block if another reader fetched it meanwhile, or
+    // with a response to pass on. `unwanted` marks a run ahead of the reader:
+    // it's dropped if that holds before it starts, or another reader has its block.
+    const requestRun = async (
+      index: number,
+      last: number,
+      runClaim: NetworkClaim,
+      unwanted?: () => boolean,
+    ): Promise<Uint8Array | Response | null> => {
+      const ticket = await scheduler.admit(runClaim, requestInit.signal)
+      let started = false
+      const locks: Array<() => void> = []
+      try {
+        const first = await holdBlockLock(cacheKey, index, unwanted !== undefined)
+        if (!first) return null
+        locks.push(first)
+        // Another reader (a worker, another tab) may have fetched it meanwhile.
+        const fetchedMeanwhile = await cachedBlock(index)
+        if (fetchedMeanwhile) return fetchedMeanwhile
+        let end = index
+        const most = Math.min(RUN_BLOCKS, ticket.maxBlocks)
+        while (end < last && end - index + 1 < most && !arriving.has(end + 1)) {
+          if (await cache.match(blockUrl(cacheKey, end + 1))) break
+          // A block another reader is fetching ends the run: it'll be in the cache.
+          const lock = await holdBlockLock(cacheKey, end + 1, true)
+          if (!lock) break
+          locks.push(lock)
+          end++
+        }
+        if (unwanted?.()) return null
+        started = true
+        return await startRun(index, end, ticket, locks)
+      } finally {
+        if (!started) {
+          for (const unlock of locks) unlock()
+          ticket.release()
+        }
+      }
+    }
+
     // Block `index` for this reader: from a run in progress, the cache, or a
-    // new run, once the scheduler lets this read use the link. A run cut for
-    // a more urgent read keeps the blocks it completed; the rest are asked for again.
+    // new run. A run cut for a more urgent read keeps the blocks it completed;
+    // the rest are asked for again.
     const obtain = async (index: number, last: number): Promise<Uint8Array | Response> => {
       for (;;) {
         const coming = arriving.get(index)
@@ -456,33 +520,8 @@ export function createRemoteFetch(
         const block = delivered ?? (await cachedBlock(index))
         if (block) return block
         if (requestInit.signal?.aborted) throw requestInit.signal.reason
-        const ticket = await scheduler.admit(claim, requestInit.signal)
-        let started = false
-        const locks: Array<() => void> = []
-        try {
-          locks.push((await holdBlockLock(cacheKey, index, false))!)
-          // Another reader (a worker, another tab) may have fetched it meanwhile.
-          const fetchedMeanwhile = await cachedBlock(index)
-          if (fetchedMeanwhile) return fetchedMeanwhile
-          let end = index
-          const most = Math.min(RUN_BLOCKS, ticket.maxBlocks)
-          while (end < last && end - index + 1 < most && !arriving.has(end + 1)) {
-            if (await cache.match(blockUrl(cacheKey, end + 1))) break
-            // A block another reader is fetching ends the run: it'll be in the cache.
-            const lock = await holdBlockLock(cacheKey, end + 1, true)
-            if (!lock) break
-            locks.push(lock)
-            end++
-          }
-          started = true
-          const refused = await startRun(index, end, ticket, locks)
-          if (refused) return refused
-        } finally {
-          if (!started) {
-            for (const unlock of locks) unlock()
-            ticket.release()
-          }
-        }
+        const got = await requestRun(index, last, claim)
+        if (got) return got
       }
     }
 
@@ -511,6 +550,24 @@ export function createRemoteFetch(
     // the default pulls the next as each is taken, and a reader that stops
     // there started a run it never wanted.
     let next = firstBlock
+    // Fetches the run after those arriving, so a stream doesn't wait a round
+    // trip for each. Nobody waits for it until the reader gets there, so till
+    // then it's background, and the reader's own blocks come first. If it's
+    // still held back by then, the reader asks for itself.
+    let aheadFrom = 0
+    const lookAhead = async (): Promise<void> => {
+      let from = next + 1
+      while (arriving.has(from)) from++
+      if (from > lastBlock) return
+      aheadFrom = from
+      const got = await requestRun(
+        from,
+        lastBlock,
+        { ...claim, orphaned: () => orphaned() || next < from },
+        () => orphaned() || next >= from,
+      )
+      if (got instanceof Response) await got.body?.cancel()
+    }
     const body = new ReadableStream<Uint8Array>(
       {
         async pull(controller) {
@@ -518,10 +575,14 @@ export function createRemoteFetch(
             controller.close()
             return
           }
+          const streaming = next - firstBlock > STREAMING_BLOCKS && arriving.has(next)
+          // One run ahead at a time: the next waits until the reader reaches the last.
+          if (streaming && next >= aheadFrom) void lookAhead().catch(() => {})
           let block: Uint8Array | Response
           try {
             block = await obtain(next, lastBlock)
           } catch (error) {
+            cancelled = true
             controller.error(error)
             return
           }

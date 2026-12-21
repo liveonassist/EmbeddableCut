@@ -229,6 +229,53 @@ describe('remote media fetch', () => {
     })
   })
 
+  it('counts a read served from the cache as use', async () => {
+    const start = Date.now() + 2 * 3_600_000
+    vi.useFakeTimers({ toFake: ['Date'] })
+    setRemoteMediaCacheBudget(REMOTE_BLOCK_SIZE * 2.5)
+    const readAt = async (minute: number, key: string) => {
+      const now = start + minute * 60_000
+      vi.setSystemTime(now)
+      await read(createRemoteFetch({ cacheKey: key }), `https://cdn.test/${key}.mp4`, 0, 9)
+      await vi.waitFor(async () => {
+        const usage = await cache.match(`https://embeddablecut.invalid/remote-media/${key}/usage`)
+        expect(await usage?.json()).toMatchObject({ lastUsed: now })
+      })
+    }
+    await readAt(0, 'reused')
+    await readAt(1, 'once')
+    await readAt(2, 'reused')
+    expect(requests).toHaveLength(2)
+    await readAt(3, 'latest')
+
+    await vi.waitFor(() => {
+      const blocks = [...cache.entries.keys()].filter((url) => url.endsWith('/0'))
+      expect(blocks).toEqual([
+        'https://embeddablecut.invalid/remote-media/reused/0',
+        'https://embeddablecut.invalid/remote-media/latest/0',
+      ])
+    })
+  })
+
+  it('drops only the oldest blocks of an asset larger than the budget, after other assets', async () => {
+    const start = Date.now() + 3 * 3_600_000
+    vi.useFakeTimers({ toFake: ['Date'] })
+    setRemoteMediaCacheBudget(REMOTE_BLOCK_SIZE * 2.5)
+    vi.setSystemTime(start)
+    await read(createRemoteFetch({ cacheKey: 'other' }), 'https://cdn.test/other.mp4', 0, 9)
+    const remoteFetch = createRemoteFetch({ cacheKey: 'large' })
+    await read(remoteFetch, 'https://cdn.test/large.mp4', 0, 9)
+    vi.setSystemTime(start + 60_000)
+    await read(remoteFetch, 'https://cdn.test/large.mp4', 0, FILE_SIZE - 1)
+
+    await vi.waitFor(() => {
+      const blocks = [...cache.entries.keys()].filter((url) => /\/\d+$/.test(url))
+      expect(blocks).toEqual(
+        [1, 2, 3].map((i) => `https://embeddablecut.invalid/remote-media/large/${i}`),
+      )
+    })
+  })
+
   it('stops fetching when the reader cancels an open-ended read', async () => {
     const remoteFetch = createRemoteFetch({ cacheKey: 'clip' })
     const response = await remoteFetch('https://cdn.test/clip.mp4', {
@@ -309,6 +356,168 @@ describe('remote media fetch', () => {
     })
     await expect(response.arrayBuffer()).rejects.toThrow('Failed to fetch')
     expect(requests.filter((r) => r.url === 'down')).toHaveLength(1)
+  })
+
+  describe('streaming a long file', () => {
+    const BLOCKS = 20
+    let runs: string[]
+    let signals: Map<string, AbortSignal>
+    /** Blocks the server sends only once their promise resolves. */
+    let held: Map<number, Promise<void>>
+    let failFrom: number
+
+    beforeEach(() => {
+      runs = []
+      signals = new Map()
+      held = new Map()
+      failFrom = Infinity
+      const size = BLOCKS * REMOTE_BLOCK_SIZE
+      cache.entries.set(
+        'https://embeddablecut.invalid/remote-media/clip/size',
+        new Response(String(size)),
+      )
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init?.headers).get('Range')!)!
+          let block = Number(range[1]) / REMOTE_BLOCK_SIZE
+          const end = (Number(range[2]) + 1) / REMOTE_BLOCK_SIZE
+          runs.push(`${block}-${end - 1}`)
+          signals.set(runs.at(-1)!, init!.signal!)
+          if (block >= failFrom) throw new TypeError('Failed to fetch')
+          const body = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              await held.get(block)
+              controller.enqueue(new Uint8Array(REMOTE_BLOCK_SIZE))
+              if (++block === end) controller.close()
+            },
+          })
+          return new Response(body, { status: 206 })
+        }),
+      )
+    })
+
+    const hold = (block: number): (() => void) => {
+      let arrive!: () => void
+      held.set(block, new Promise<void>((resolve) => (arrive = resolve)))
+      return arrive
+    }
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+    /** A link that never has room for a background read beside the export's own. */
+    const useNarrowLink = () =>
+      setNetworkScheduler(new NetworkScheduler({ bandwidth: REMOTE_BLOCK_SIZE / 2, now: () => 0 }))
+
+    async function openStream(signal?: AbortSignal) {
+      const response = await createRemoteFetch({ cacheKey: 'clip' })('https://cdn.test/clip.mp4', {
+        headers: { Range: 'bytes=0-' },
+        signal,
+      })
+      const reader = response.body!.getReader()
+      const take = async (blocks: number) => {
+        for (let i = 0; i < blocks; i++) expect((await reader.read()).done).toBe(false)
+      }
+      return { reader, take }
+    }
+
+    it('fetches one run ahead while the blocks before it still arrive', async () => {
+      const arrive = hold(11)
+      const { reader, take } = await openStream()
+
+      await take(11)
+      await vi.waitFor(() => expect(runs).toEqual(['0-3', '4-7', '8-11', '12-15']))
+      const last = reader.read()
+      await settle()
+      expect(runs).toHaveLength(4)
+
+      arrive()
+      await last
+      await take(1)
+      await vi.waitFor(() => expect(runs.slice(4)).toEqual(['16-19']))
+      await take(7)
+      expect((await reader.read()).done).toBe(true)
+      expect(runs).toHaveLength(5)
+    })
+
+    it('fetches no run ahead for a reader that stops nine blocks in', async () => {
+      // As far as mediabunny reads ahead of a seek.
+      const { reader, take } = await openStream()
+      for (let i = 0; i < 9; i++) {
+        await take(1)
+        await settle()
+      }
+      await reader.cancel()
+      await settle()
+
+      expect(runs).toEqual(['0-3', '4-7', '8-11'])
+    })
+
+    it('gives the link to another read before a run nobody has reached', async () => {
+      // Room for two: the reader's own run and one more.
+      setNetworkScheduler(new NetworkScheduler({ bandwidth: REMOTE_BLOCK_SIZE, now: () => 0 }))
+      const arrive = [hold(11), hold(12)]
+      const { reader, take } = await openStream()
+      await take(11)
+      await vi.waitFor(() => expect(signals.has('12-15')).toBe(true))
+
+      await getNetworkScheduler().admit({ read: { purpose: 'import' } })
+
+      expect(signals.get('12-15')!.aborted).toBe(true)
+      expect(signals.get('8-11')!.aborted).toBe(false)
+      for (const release of arrive) release()
+      await reader.cancel()
+    })
+
+    it.each(['cancels', 'aborts'])(
+      'drops a run ahead still waiting when its reader %s',
+      async (how) => {
+        useNarrowLink()
+        const arrive = hold(11)
+        const controller = new AbortController()
+        const { reader, take } = await openStream(controller.signal)
+        await take(11)
+        expect(getNetworkScheduler().stats().reads.background.waiting).toBe(1)
+
+        if (how === 'cancels') await reader.cancel()
+        else controller.abort()
+        arrive()
+        await settle()
+
+        expect(runs).toEqual(['0-3', '4-7', '8-11'])
+        expect(getNetworkScheduler().stats().reads.background).toEqual({ active: 0, waiting: 0 })
+      },
+    )
+
+    it('fetches each block once when it catches up with a run still waiting for the link', async () => {
+      useNarrowLink()
+      const { reader, take } = await openStream()
+      await take(BLOCKS)
+
+      expect((await reader.read()).done).toBe(true)
+      expect(runs).toEqual(['0-3', '4-7', '8-11', '12-15', '16-19'])
+    })
+
+    it('fetches each block once for two readers streaming side by side', async () => {
+      const streams = await Promise.all([openStream(), openStream()])
+      await Promise.all(streams.map(({ take }) => take(BLOCKS)))
+
+      const fetched = runs.flatMap((run) => {
+        const [from, to] = run.split('-').map(Number)
+        return Array.from({ length: to! - from! + 1 }, (_, i) => from! + i)
+      })
+      expect(fetched.sort((a, b) => a - b)).toEqual(Array.from({ length: BLOCKS }, (_, i) => i))
+    })
+
+    it('reports a failed run ahead only to a reader that reaches it', async () => {
+      failFrom = 12
+      const { reader, take } = await openStream()
+      await take(10)
+      await vi.waitFor(() => expect(runs).toContain('12-15'))
+
+      await take(2)
+      await expect(reader.read()).rejects.toThrow('Failed to fetch')
+      await settle()
+      expect(runs).toEqual(['0-3', '4-7', '8-11', '12-15'])
+    })
   })
 
   describe('on a slow link', () => {
