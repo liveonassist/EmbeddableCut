@@ -35,7 +35,7 @@ import { useItemsStore } from './items-store'
 import { useTransitionsStore } from './transitions-store'
 import { useKeyframesStore } from './keyframes-store'
 import { useMarkersStore } from './markers-store'
-import { useTimelineSettingsStore } from './timeline-settings-store'
+import { getDirtyMarkCount, useTimelineSettingsStore } from './timeline-settings-store'
 import { ROOT_HISTORY_CONTEXT, useTimelineCommandStore } from './timeline-command-store'
 import { useCompositionsStore, type SubComposition } from './compositions-store'
 import {
@@ -940,6 +940,7 @@ export async function saveTimeline(projectId: string): Promise<void> {
   // Saving must not navigate the live editor. A temporary Main swap is still
   // observable by Motion's store subscribers and asynchronous preview renderer.
   const persistenceSnapshot = captureTimelinePersistenceSnapshot()
+  const dirtyMarksAtCapture = getDirtyMarkCount()
   const rootTimeline = persistenceSnapshot.rootTimeline
 
   // Keep the existing thumbnail/event code rooted in Main's captured data.
@@ -1070,8 +1071,10 @@ export async function saveTimeline(projectId: string): Promise<void> {
       updatedAt,
     })
 
-    // Mark as clean after successful save
-    useTimelineSettingsStore.getState().markClean()
+    // An edit made while the thumbnail and file were written isn't in them.
+    if (getDirtyMarkCount() === dirtyMarksAtCapture) {
+      useTimelineSettingsStore.getState().markClean()
+    }
 
     event.success({ updatedAt, thumbnailId })
   } catch (error) {

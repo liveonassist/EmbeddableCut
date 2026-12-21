@@ -28,6 +28,13 @@ interface TimelineSettingsActions {
   setTimelineLoading: (loading: boolean) => void
 }
 
+let dirtyMarks = 0
+
+/** How often the project was marked dirty: a save compares it to tell whether an edit came while it wrote. */
+export function getDirtyMarkCount(): number {
+  return dirtyMarks
+}
+
 export const useTimelineSettingsStore = create<TimelineSettingsState & TimelineSettingsActions>()(
   (set, get) => ({
     // State
@@ -48,6 +55,7 @@ export const useTimelineSettingsStore = create<TimelineSettingsState & TimelineS
       set((state) => ({ audioSkimmingEnabled: !state.audioSkimmingEnabled })),
     setIsDirty: (dirty) => set({ isDirty: dirty }),
     markDirty: () => {
+      dirtyMarks++
       if (!get().isDirty) set({ isDirty: true })
     },
     markClean: () => set({ isDirty: false }),

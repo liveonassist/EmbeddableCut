@@ -498,6 +498,22 @@ describe('timeline persistence (saveTimeline / loadTimeline)', () => {
   })
 
   describe('saveTimeline', () => {
+    it('stays dirty when an edit lands while the save is being written', async () => {
+      indexedDbMocks.getProject.mockResolvedValue({
+        id: 'project-1',
+        metadata: { fps: 30, width: 1920, height: 1080 },
+      })
+      const { markDirty } = useTimelineSettingsStore.getState()
+
+      markDirty()
+      indexedDbMocks.updateProject.mockImplementationOnce(async () => markDirty())
+      await saveTimeline('project-1')
+      expect(useTimelineSettingsStore.getState().isDirty).toBe(true)
+
+      await saveTimeline('project-1')
+      expect(useTimelineSettingsStore.getState().isDirty).toBe(false)
+    })
+
     it('persists full transition metadata', async () => {
       indexedDbMocks.getProject.mockResolvedValue({
         id: 'project-1',
