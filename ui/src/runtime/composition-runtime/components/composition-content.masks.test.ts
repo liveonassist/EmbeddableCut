@@ -224,6 +224,40 @@ describe('CompositionContent masks', () => {
     expect(container.querySelector('[style*="clip-path"]')).not.toBeNull()
   })
 
+  it('applies a mask added to a sub-comp that had none', async () => {
+    const maskTrack = makeNestedTimelineTrack({ id: 'sub-track-mask', name: 'Mask', order: 0 })
+    const contentTrack = makeNestedTimelineTrack({
+      id: 'sub-track-content',
+      name: 'Content',
+      order: 1,
+    })
+    const contentItem = makeNestedShapeItem({ id: 'sub-content', trackId: contentTrack.id })
+    const subComp = makeTestSubComposition({
+      id: 'sub-comp-1',
+      name: 'Precomp',
+      items: [contentItem],
+      tracks: [maskTrack, contentTrack],
+    })
+    storeTestSubComposition(subComp)
+
+    const { container } = render(CompositionContentHarness, {
+      itemProps: {
+        item: makeParentCompositionItem({ compositionId: subComp.id }),
+        muted: false,
+        masks: [],
+      },
+    })
+    expect(container.querySelector('[style*="clip-path"]')).toBeNull()
+
+    act(() =>
+      storeTestSubComposition({
+        ...subComp,
+        items: [makeClipMask({ id: 'sub-mask', trackId: maskTrack.id }), contentItem],
+      }),
+    )
+    expect(container.querySelector('[style*="clip-path"]')).not.toBeNull()
+  })
+
   it('does not apply a sub-comp mask to content above the mask track', async () => {
     const maskItem = makeClipMask({
       id: 'sub-mask',

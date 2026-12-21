@@ -80,6 +80,10 @@ function resolvePreseekVideoSrc(
   return options.resolveItemSrc?.(item) ?? (item.src || null)
 }
 
+function isItemAtFrame(item: TimelineItem, timelineFrame: number): boolean {
+  return timelineFrame >= item.from && timelineFrame < item.from + item.durationInFrames
+}
+
 function appendSourceTimeBySrc(bySource: Map<string, number[]>, src: string, time: number) {
   const existing = bySource.get(src)
   if (existing) {
@@ -97,7 +101,7 @@ export function getVideoItemSourceTimeSeconds(
 ): number | null {
   if (!isPreseekableVideoItem(item)) return null
 
-  if (timelineFrame < item.from || timelineFrame >= item.from + item.durationInFrames) return null
+  if (!isItemAtFrame(item, timelineFrame)) return null
   const localFrame = resolveHeldTimelineFrame(item, timelineFrame, timelineFps) - item.from
 
   const sourceFps = options.requireExplicitSourceFps
@@ -190,7 +194,7 @@ function collectSubCompositionVideoSourceTimes(
         )
         continue
       }
-      if (subItem.type !== 'video') continue
+      if (subItem.type !== 'video' || !isItemAtFrame(subItem, subCompFrame)) continue
       const src = resolvePreseekVideoSrc(subItem, options)
       if (!src) continue
 
@@ -231,7 +235,7 @@ export function collectVisibleTrackVideoSourceTimesBySrc(
         )
         continue
       }
-      if (item.type !== 'video') continue
+      if (item.type !== 'video' || !isItemAtFrame(item, timelineFrame)) continue
       const src = resolvePreseekVideoSrc(item, options)
       if (!src) continue
       if (options.filter && !options.filter(item)) continue

@@ -208,6 +208,23 @@ describe('render pump preseek helpers', () => {
     )
   })
 
+  it('resolves URLs only for the clips at the frame', () => {
+    const items = [0, 30, 60].map((from) =>
+      makeVideoItem({ id: `video-${from}`, from, src: '', mediaId: `media-${from}` }),
+    )
+    const resolved: string[] = []
+
+    const bySource = collectVisibleTrackVideoSourceTimesBySrc([makeTrack(items)], 30, 30, {
+      resolveItemSrc: (item) => {
+        resolved.push(item.id)
+        return `blob:${item.mediaId}`
+      },
+    })
+
+    expect([...bySource.keys()]).toEqual(['blob:media-30'])
+    expect(resolved).toEqual(['video-30'])
+  })
+
   it('does not register hidden root tracks as active preview dependencies', () => {
     const visibleTrack = makeTrack([
       makeVideoItem({

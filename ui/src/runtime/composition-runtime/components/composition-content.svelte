@@ -465,33 +465,39 @@
     loadFonts(families)
   })
 
-  // Resolve active sub-comp masks for the current local frame.
-  // This allows masks authored inside a pre-comp to clip items when viewed
-  // from the parent timeline.
-  const activeMaskInfos = $derived.by((): MaskInfo[] => {
-    if (!subComp) {
-      previousMaskInfos = EMPTY_MASK_INFOS
-      return EMPTY_MASK_INFOS
-    }
-    const canvas = { width: subComp.width, height: subComp.height, fps: subComp.fps }
-    const keyframesById = new Map((subComp.keyframes ?? []).map((kf) => [kf.itemId, kf]))
-    const activeMasks = visibleTracks.flatMap((track) =>
-      resolvedItems
-        .filter(
-          (subItem): subItem is ShapeItem =>
-            subItem.trackId === track.id && subItem.type === 'shape' && subItem.isMask === true,
-        )
+  const subCompMasks = $derived.by(() => {
+    const masks = resolvedItems.filter(
+      (subItem): subItem is ShapeItem => subItem.type === 'shape' && subItem.isMask === true,
+    )
+    if (masks.length === 0) return []
+    return visibleTracks.flatMap((track) =>
+      masks
+        .filter((mask) => mask.trackId === track.id)
         .map((mask) => ({
           mask,
           trackOrder: track.order ?? 0,
         })),
     )
+  })
+  const subCompKeyframesById = $derived(
+    new Map((subComp?.keyframes ?? []).map((kf) => [kf.itemId, kf])),
+  )
+
+  // Resolve active sub-comp masks for the current local frame.
+  // This allows masks authored inside a pre-comp to clip items when viewed
+  // from the parent timeline.
+  const activeMaskInfos = $derived.by((): MaskInfo[] => {
+    if (!subComp || subCompMasks.length === 0) {
+      previousMaskInfos = EMPTY_MASK_INFOS
+      return EMPTY_MASK_INFOS
+    }
+    const canvas = { width: subComp.width, height: subComp.height, fps: subComp.fps }
 
     const nextMaskInfos = materializeMaskInfos(
-      resolveActiveShapeMasksAtFrame(activeMasks, {
+      resolveActiveShapeMasksAtFrame(subCompMasks, {
         canvas,
         frame: subCompFrame,
-        getKeyframes: (itemId) => keyframesById.get(itemId),
+        getKeyframes: (itemId) => subCompKeyframesById.get(itemId),
         getItem: (itemId) => resolvedItems.find((candidate) => candidate.id === itemId),
       }),
     )
