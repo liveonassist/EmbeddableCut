@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test'
 import type { TextItem, VideoItem } from '@/types/timeline'
-import { getTrackItemRelations, selectConsolidatableCaptionClipIds } from './items-store-indexes'
+import {
+  getTrackItemRelations,
+  selectAudioGraphItems,
+  selectConsolidatableCaptionClipIds,
+} from './items-store-indexes'
 
 function makeVideoItem(overrides: Partial<VideoItem> = {}): VideoItem {
   return {
@@ -123,5 +127,19 @@ describe('selectConsolidatableCaptionClipIds', () => {
     const rebuilt = selectConsolidatableCaptionClipIds({ items: [...items] })
     expect(rebuilt).not.toBe(first)
     expect(rebuilt.has('clip-1')).toBe(true)
+  })
+})
+
+describe('selectAudioGraphItems', () => {
+  it('keeps its array through a caption edit and replaces it when a clip changes', () => {
+    const clip = makeVideoItem()
+    const caption = makeCaptionItem({ clipId: 'item' })
+    const first = selectAudioGraphItems({ items: [clip, caption] })
+    expect(first).toEqual([clip])
+
+    expect(selectAudioGraphItems({ items: [clip, { ...caption, from: 90 }] })).toBe(first)
+
+    const moved = { ...clip, from: 40 }
+    expect(selectAudioGraphItems({ items: [moved, caption] })).toEqual([moved])
   })
 })

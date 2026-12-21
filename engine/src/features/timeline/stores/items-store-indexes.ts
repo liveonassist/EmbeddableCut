@@ -368,17 +368,20 @@ export function selectConsolidatableCaptionClipIds(state: {
 }
 
 // Items-keyed memo for the audio mixer graph. Returning the same array while
-// items are unchanged keeps the mixer panel from re-filtering (and rebuilding
-// its graph) on every unrelated item edit.
+// the audio items are unchanged keeps the mixer panel from rebuilding its graph
+// on every text or shape edit.
 let audioGraphItemsCacheItems: TimelineItem[] | null = null
 let audioGraphItemsCache: TimelineItem[] = []
 
 export function selectAudioGraphItems(state: { items: TimelineItem[] }): TimelineItem[] {
   if (audioGraphItemsCacheItems === state.items) return audioGraphItemsCache
   audioGraphItemsCacheItems = state.items
-  audioGraphItemsCache = state.items.filter(
+  const audioGraphItems = state.items.filter(
     (item) => item.type === 'audio' || item.type === 'video' || item.type === 'composition',
   )
+  if (!areItemArraysEqual(audioGraphItemsCache, audioGraphItems)) {
+    audioGraphItemsCache = audioGraphItems
+  }
   return audioGraphItemsCache
 }
 
