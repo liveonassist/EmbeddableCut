@@ -50,7 +50,7 @@ export interface WorkspaceMarker {
  * We only sweep the three directories we own (projects/media/content).
  * Anything else in the workspace (user's own files) is left alone.
  */
-export async function sweepStrandedTmpFiles(
+async function sweepStrandedTmpFiles(
   root: FileSystemDirectoryHandle,
   dirNames: string[],
 ): Promise<number> {
