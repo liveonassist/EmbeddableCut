@@ -3,9 +3,12 @@
 // The editor app in WebKit, end to end, as a user drives it: the workspace
 // opens in private storage, a clip imported through the file input is copied
 // in and dragged to the timeline, plays, and exports to H.264/AAC from the
-// export dialog, with the preview's video failing as the export starts. Checks
-// the download with ffprobe and that the page logged no errors. A smoke test
-// of the app's WebKit paths, not of its features.
+// export dialog. Checks the download with ffprobe and that the page logged no
+// errors. A smoke test of the app's WebKit paths, not of its features.
+//
+// Don't make a preview <video> fail here: replacing the source of one that's
+// still loading can deadlock WebKit's GStreamer pipeline, which freezes the page
+// (6 of 12 runs on one core).
 //
 // Usage: node render/webkit-editor-e2e.mjs   (requires web/dist, ffmpeg and
 // WebKit; EMBEDDABLECUT_WEBKIT_PATH names its launcher)
@@ -154,16 +157,12 @@ async function main() {
       }
       await dialog.getByRole('combobox').filter({ hasText: 'H.264' }).waitFor()
       await dialog.getByRole('button', { name: 'Export Video' }).click()
-      // WebKit's video elements fail now and then on a busy machine, and the
-      // preview answers by replacing the clip's URL, which the export is reading.
-      await page.evaluate(() => {
-        for (const video of document.querySelectorAll('video[id^="pooled-video-"]')) {
-          video.dispatchEvent(new Event('error'))
-        }
-      })
       const save = dialog.getByRole('button', { name: 'Download' })
       await save.waitFor({ timeout: 120_000 }).catch(async (error) => {
-        throw new Error(`The export didn't finish: ${await dialog.innerText()}`, { cause: error })
+        const shown = await dialog
+          .innerText({ timeout: 10_000 })
+          .catch(() => 'the page no longer responds, or its dialog is gone')
+        throw new Error(`The export didn't finish: ${shown}`, { cause: error })
       })
       const download = page.waitForEvent('download')
       await save.click()
