@@ -355,13 +355,17 @@
           types: [
             {
               description: i18n.t('editor.editor.projectBundle'),
-              accept: { 'application/zip': ['.embeddablecut.zip'] },
+              // Chrome refuses an extension over 16 characters, as the whole one is.
+              accept: { 'application/zip': ['.zip'] },
             },
           ],
         })
-      } catch {
+      } catch (error) {
         // User cancelled the picker - don't open the dialog
-        return
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        // It can't open here, as in a cross-origin iframe: download the bundle instead.
+        logger.warn('Save picker unavailable:', error)
+        bundleFileHandle = undefined
       }
     } else {
       bundleFileHandle = undefined
