@@ -18,6 +18,7 @@ import {
   registerObjectUrl,
   unregisterObjectUrl,
 } from '@/infrastructure/browser/object-url-registry'
+import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
 
 const logger = createLogger('FilmstripCache')
 
@@ -121,6 +122,8 @@ interface PendingExtraction {
   lastNotifyAt: number
   lastNotifiedFrameCount: number
   metrics: ExtractionMetrics
+  /** Lets `blobUrl` be revoked: the video fallback opens it long after the preview may have replaced it. */
+  releaseUrls: () => void
 }
 
 interface PriorityFrameRange {
@@ -1462,6 +1465,7 @@ class FilmstripCacheService {
       extractedFrames,
       lastNotifyAt: 0,
       lastNotifiedFrameCount: existingTargetCount,
+      releaseUrls: blobUrlManager.holdRevocations(),
       metrics: this.createExtractionMetrics(
         mediaId,
         totalFrames,
@@ -2140,6 +2144,7 @@ class FilmstripCacheService {
       extractedFrames,
       lastNotifyAt: 0,
       lastNotifiedFrameCount: existingTargetCount,
+      releaseUrls: blobUrlManager.holdRevocations(),
       metrics: this.createExtractionMetrics(
         mediaId,
         totalFrames,
@@ -2502,6 +2507,8 @@ class FilmstripCacheService {
         }
       }
       this.pendingExtractions.delete(mediaId)
+      // Not at once: a retry or the fallback starts next, and holds them itself.
+      queueMicrotask(pending.releaseUrls)
     }
 
     if (!this.hasSubscribers(mediaId)) {

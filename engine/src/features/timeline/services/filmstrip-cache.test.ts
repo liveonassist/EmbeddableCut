@@ -40,6 +40,8 @@ vi.mock('./filmstrip-storage', () => ({
 }))
 
 import { filmstripCache } from './filmstrip-cache'
+import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
+import { isLiveObjectUrl } from '@/infrastructure/browser/object-url-registry'
 
 function makeBitmap(): ImageBitmap {
   return {
@@ -498,6 +500,38 @@ describe('filmstripCache completion semantics', () => {
 
     expect(result.isComplete).toBe(true)
     expect(result.progress).toBe(100)
+  })
+})
+
+describe('filmstripCache source URL', () => {
+  it('stays readable from a failed worker to its fallback, though the media was replaced', async () => {
+    const url = blobUrlManager.acquire('media-1', new Blob(['video']))
+    const fallback = vi
+      .spyOn(
+        filmstripCache as unknown as { extractWithVideoElement: () => Promise<void> },
+        'extractWithVideoElement',
+      )
+      .mockReturnValue(new Promise(() => {}))
+    const worker = makeWorker()
+    startExactExtraction(worker, [1, 2], url)
+
+    blobUrlManager.invalidate('media-1')
+    await worker.onmessage?.({
+      data: {
+        type: 'error',
+        requestId: getExtractRequest(worker).requestId,
+        error: 'Decode error',
+      },
+    } as MessageEvent)
+    await Promise.resolve()
+
+    expect(fallback).toHaveBeenCalledOnce()
+    expect(isLiveObjectUrl(url)).toBe(true)
+
+    filmstripCache.abort('media-1')
+    await Promise.resolve()
+    expect(isLiveObjectUrl(url)).toBe(false)
+    fallback.mockRestore()
   })
 })
 
