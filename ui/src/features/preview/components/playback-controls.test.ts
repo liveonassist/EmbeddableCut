@@ -4,6 +4,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { usePlaybackStore } from '@/shared/state/playback'
 import { usePreviewBridgeStore } from '@/shared/state/preview-bridge'
+import { useItemsStore } from '@/features/preview/deps/timeline-store'
+import type { TimelineItem, TimelineTrack } from '@/types/timeline'
 import {
   importMediaLibraryService,
   useMediaLibraryStore,
@@ -123,5 +125,65 @@ describe('PlaybackControls frame capture', () => {
     expect(useMediaLibraryStore.getState().mediaItems[0]?.id).toBe('captured-frame-1')
     expect(sonnerMocks.success).toHaveBeenCalledTimes(1)
     expect(sonnerMocks.error).not.toHaveBeenCalled()
+  })
+
+  it('saves one track, of those with a picture at the playhead', async () => {
+    const track = (id: string, name: string, order: number) =>
+      ({
+        id,
+        name,
+        kind: id.startsWith('a') ? 'audio' : 'video',
+        order,
+        height: 48,
+      }) as TimelineTrack
+    const clip = (type: string, trackId: string, from: number, extra = {}) =>
+      ({
+        id: `${type}-${trackId}`,
+        type,
+        trackId,
+        from,
+        durationInFrames: 30,
+        label: `${type} ${trackId}`,
+        ...extra,
+      }) as TimelineItem
+    useItemsStore
+      .getState()
+      .setTracks([
+        track('v4', 'V4', 0),
+        track('v3', 'V3', 1),
+        track('v2', 'V2', 2),
+        track('v1', 'V1', 3),
+        track('a1', 'A1', 4),
+      ])
+    useItemsStore
+      .getState()
+      .setItems([
+        clip('shape', 'v4', 0, { shapeType: 'rectangle', isMask: true }),
+        clip('text', 'v3', 13),
+        clip('image', 'v2', 0),
+        clip('video', 'v1', 0),
+        clip('audio', 'a1', 0),
+      ])
+    const captureCanvasSource = vi.fn(usePreviewBridgeStore.getState().captureCanvasSource!)
+    usePreviewBridgeStore.setState({ captureCanvasSource })
+    const { mediaLibraryService } = await importMediaLibraryService()
+    const save = vi
+      .spyOn(mediaLibraryService, 'importGeneratedImage')
+      .mockResolvedValue({ id: 'still', fileName: 'still.png' } as never)
+    render(PlaybackControls, { props: { totalFrames: 1000, fps: 30 } })
+
+    await fireEvent.keyDown(screen.getByRole('button', { name: "Save one track's frame" }), {
+      key: 'Enter',
+    })
+    const tracks = await screen.findAllByRole('menuitem')
+    expect(tracks.map((entry) => entry.textContent)).toEqual([
+      expect.stringMatching(/V2.*image v2/),
+      expect.stringMatching(/V1.*video v1/),
+    ])
+    await fireEvent.keyDown(tracks[0]!, { key: 'Enter' })
+
+    await waitFor(() => expect(save).toHaveBeenCalledOnce())
+    expect(captureCanvasSource).toHaveBeenCalledWith({ fullResolution: true, trackId: 'v2' })
+    expect((save.mock.calls[0]![0] as File).name).toBe('frame-012-00-00-00-12-V2.png')
   })
 })

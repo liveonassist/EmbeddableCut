@@ -103,6 +103,8 @@ export const FEATURE_IDS = [
   'track.add',
   'track.delete',
   'track.close-gaps',
+  /** Saving a picture of one track, in the header's menu and beside Save frame. */
+  'track.save-frame',
   'track.ducking',
 
   // AI and analysis, wherever they appear

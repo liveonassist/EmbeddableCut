@@ -19,6 +19,8 @@ export interface CaptureOptions {
    * preview instead of an adjacent live player frame.
    */
   preferRenderedFrame?: boolean
+  /** Capture this track alone, over transparency, at the project's size. */
+  trackId?: string
 }
 
 export type PreviewQuality = 1 | 0.5 | 0.33 | 0.25

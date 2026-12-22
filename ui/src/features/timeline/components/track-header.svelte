@@ -21,9 +21,13 @@
   import { useTrackDrag } from '../hooks/use-track-drag.svelte'
   import { EDITOR_LAYOUT_CSS_VALUES } from '@/config/editor-layout'
   import { useItemsStore } from '@/features/timeline/stores/items-store'
+  import { useTimelineSettingsStore } from '@/features/timeline/stores/timeline-settings-store'
+  import { saveFrame } from '@/features/timeline/deps/preview-ui'
+  import { usePlaybackStore } from '@/shared/state/playback'
   import { showSidechain } from '@/shared/state/sidechain.svelte'
   import { useCompositionNavigationStore } from '@/features/timeline/stores/composition-navigation-store'
   import { getTrackKind, isTrackDisabled } from '@/features/timeline/utils/classic-tracks'
+  import { findPictureAt } from '@/features/timeline/utils/track-picture'
   import { isTrackSyncLockActive } from '@/features/timeline/utils/track-sync-lock'
   import { useFeatures } from '../../../extensions/feature-gate.svelte'
 
@@ -77,6 +81,7 @@
   const features = useFeatures()
   const nested = select(useCompositionNavigationStore, (state) => state.stashStack.length > 0)
   const duckMode = $derived(features.mode('track.ducking', { track }))
+  const saveFrameMode = $derived(features.mode('track.save-frame', { track }))
   const closeGapsMode = $derived(features.mode('track.close-gaps', { track }))
   const addMode = $derived(features.mode('track.add', { track }))
   const deleteMode = $derived(features.mode('track.delete', { track }))
@@ -118,6 +123,18 @@
   `)
 
   const stopPropagation =(e: MouseEvent) => e.stopPropagation()
+
+  const showsPictureAtPlayhead = () => {
+    const { previewFrame, currentFrame } = usePlaybackStore.getState()
+    const items = useItemsStore.getState().itemsByTrackId[track.id] ?? []
+    return findPictureAt(items, previewFrame ?? currentFrame) !== undefined
+  }
+  const handleSaveFrame = () =>
+    saveFrame({
+      fps: useTimelineSettingsStore.getState().fps,
+      totalFrames: useItemsStore.getState().maxItemEndFrame,
+      track,
+    })
 </script>
 
 <ContextMenu>
@@ -251,6 +268,14 @@
     {#if !nested.current && !track.isGroup && getTrackKind(track) === 'audio' && duckMode !== 'hidden'}
       <ContextMenuItem disabled={duckMode === 'locked'} onclick={() => showSidechain(track.id)}>
         {t('editor.ducking.menu')}
+      </ContextMenuItem>
+    {/if}
+    {#if !track.isGroup && getTrackKind(track) !== 'audio' && saveFrameMode !== 'hidden'}
+      <ContextMenuItem
+        disabled={saveFrameMode === 'locked' || !showsPictureAtPlayhead()}
+        onclick={() => void handleSaveFrame()}
+      >
+        {t('timeline.trackHeader.saveFrame')}
       </ContextMenuItem>
     {/if}
     {#if closeGapsMode !== 'hidden'}

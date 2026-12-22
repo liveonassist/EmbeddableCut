@@ -31,6 +31,7 @@
       "goToStartTooltip": "Zum Anfang",
       "nextFrame": "Nächstes Bild",
       "nextFrameTooltip": "Nächstes Bild",
+      "noTrackPicture": "Keine Spur zeigt hier ein Bild",
       "pauseTooltip": "Pause",
       "playTooltip": "Wiedergabe",
       "prevFrame": "Vorheriges Bild",
@@ -40,6 +41,7 @@
       "saveFrame": "Bild speichern",
       "saveFrameFailed": "Bild konnte nicht gespeichert werden.",
       "saveFrameTooltip": "Bild speichern",
+      "saveTrackFrame": "Bild einer einzelnen Spur speichern",
       "savingFrame": "Bild wird gespeichert…",
       "savingFrameTooltip": "Bild wird gespeichert…"
     },

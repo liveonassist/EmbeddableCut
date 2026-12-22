@@ -311,6 +311,7 @@
       "addVideoTrack": "Add Video Track",
       "clipCount_one": "{{count}} clip",
       "clipCount_other": "{{count}} clips",
+      "saveFrame": "Save Track Frame at Playhead",
       "closeAllGaps": "Close All Gaps",
       "deleteEmptyTracks": "Delete Empty Tracks",
       "deleteTrack": "Delete Track",

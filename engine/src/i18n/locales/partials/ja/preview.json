@@ -31,6 +31,7 @@
       "goToStartTooltip": "先頭へ",
       "nextFrame": "次のフレーム",
       "nextFrameTooltip": "次のフレーム",
+      "noTrackPicture": "ここに映像のあるトラックはありません",
       "pauseTooltip": "一時停止",
       "playTooltip": "再生",
       "prevFrame": "前のフレーム",
@@ -40,6 +41,7 @@
       "saveFrame": "フレームを保存",
       "saveFrameFailed": "フレームを保存できませんでした。",
       "saveFrameTooltip": "フレームを保存",
+      "saveTrackFrame": "1つのトラックのフレームを保存",
       "savingFrame": "フレームを保存中…",
       "savingFrameTooltip": "フレームを保存中…"
     },

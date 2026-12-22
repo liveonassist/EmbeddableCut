@@ -31,6 +31,7 @@
       "goToStartTooltip": "Ir para o inicio",
       "nextFrame": "Proximo quadro",
       "nextFrameTooltip": "Proximo quadro",
+      "noTrackPicture": "Nenhuma faixa tem imagem aqui",
       "pauseTooltip": "Pausar",
       "playTooltip": "Reproduzir",
       "prevFrame": "Quadro anterior",
@@ -40,6 +41,7 @@
       "saveFrame": "Salvar quadro",
       "saveFrameFailed": "Não foi possível salvar o quadro.",
       "saveFrameTooltip": "Salvar quadro",
+      "saveTrackFrame": "Salvar o quadro de uma faixa",
       "savingFrame": "Salvando quadro",
       "savingFrameTooltip": "Salvando quadro"
     },

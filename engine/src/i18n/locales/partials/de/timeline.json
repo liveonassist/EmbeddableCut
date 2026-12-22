@@ -311,6 +311,7 @@
       "addVideoTrack": "Hinzufugen Video Spur",
       "clipCount_one": "{{count}} Clip",
       "clipCount_other": "{{count}} Clips",
+      "saveFrame": "Bild der Spur am Abspielkopf speichern",
       "closeAllGaps": "Schliessen alle Lucken",
       "deleteEmptyTracks": "Loschen leere Spuren",
       "deleteTrack": "Loschen Spur",

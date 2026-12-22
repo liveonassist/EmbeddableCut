@@ -6,8 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { TimelineTrack } from '@/types/timeline'
 
 import { useItemsStore } from '@/features/timeline/stores/items-store'
+import { usePlaybackStore } from '@/shared/state/playback'
 import { trackDropIndexRef } from '../hooks/use-track-drag.svelte'
 import TrackHeader from './track-header.svelte'
+
+const saveFrame = vi.hoisted(() => vi.fn())
+vi.mock('@/features/timeline/deps/preview-ui', () => ({ saveFrame }))
 
 function makeTrack(overrides: Partial<TimelineTrack> = {}): TimelineTrack {
   return {
@@ -105,6 +109,36 @@ describe('TrackHeader', () => {
     const releasedAt = pane.scrollTop
     vi.advanceTimersByTime(200)
     expect(pane.scrollTop).toBe(releasedAt)
+  })
+
+  it.each([
+    [89, false],
+    [90, true],
+  ])('saves a picture of the track where it has one: at %i, disabled is %s', async (frame, off) => {
+    useItemsStore.getState().setItems([
+      {
+        id: 'clip',
+        type: 'video',
+        trackId: 'track-1',
+        from: 0,
+        durationInFrames: 90,
+        label: 'clip.mp4',
+        src: 'blob:clip',
+        mediaId: 'media',
+      },
+    ])
+    usePlaybackStore.setState({ currentFrame: frame, previewFrame: null })
+    saveFrame.mockClear()
+    const track = makeTrack()
+    const { container } = renderTrackHeader(track)
+
+    await fireEvent.contextMenu(container.querySelector('[data-track-id="track-1"]')!)
+    const entry = await screen.findByRole('menuitem', { name: 'Save Track Frame at Playhead' })
+    expect(entry.hasAttribute('data-disabled')).toBe(off)
+    await fireEvent.keyDown(entry, { key: 'Enter' })
+
+    if (off) expect(saveFrame).not.toHaveBeenCalled()
+    else expect(saveFrame).toHaveBeenCalledWith({ fps: 30, totalFrames: 90, track })
   })
 
   it('renders a unified disable control for video tracks', async () => {

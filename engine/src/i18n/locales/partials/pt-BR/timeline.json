@@ -311,6 +311,7 @@
       "addVideoTrack": "Adicionar faixa de video",
       "clipCount_one": "{{count}} clipe",
       "clipCount_other": "{{count}} clipes",
+      "saveFrame": "Salvar quadro da faixa no cabeçote de reprodução",
       "closeAllGaps": "Fechar todos os espacos",
       "deleteEmptyTracks": "Excluir faixas vazias",
       "deleteTrack": "Excluir faixa",

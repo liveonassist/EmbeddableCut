@@ -307,6 +307,7 @@
       "addVideoTrack": "Video parçası ekle",
       "clipCount_one": "{{count}} klip",
       "clipCount_other": "{{count}} klip",
+      "saveFrame": "Oynatma başlığındaki parça karesini kaydet",
       "closeAllGaps": "Tüm boşlukları kapat",
       "deleteEmptyTracks": "Boş parçaları sil",
       "deleteTrack": "Parçayı sil",

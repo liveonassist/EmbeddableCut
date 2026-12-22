@@ -311,6 +311,7 @@
       "addVideoTrack": "Ajouter Video Piste",
       "clipCount_one": "{{count}} clip",
       "clipCount_other": "{{count}} clips",
+      "saveFrame": "Enregistrer l'image de la piste à la tête de lecture",
       "closeAllGaps": "Fermer tout ecarts",
       "deleteEmptyTracks": "Supprimer vides pistes",
       "deleteTrack": "Supprimer Piste",

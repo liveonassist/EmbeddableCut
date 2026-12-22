@@ -31,6 +31,7 @@
       "goToStartTooltip": "Başa git",
       "nextFrame": "Sonraki kare",
       "nextFrameTooltip": "Sonraki kare",
+      "noTrackPicture": "Burada görüntüsü olan bir parça yok",
       "pauseTooltip": "Duraklat",
       "playTooltip": "Oynat",
       "prevFrame": "Önceki kare",
@@ -40,6 +41,7 @@
       "saveFrame": "Kareyi kaydet",
       "saveFrameFailed": "Kare kaydedilemedi.",
       "saveFrameTooltip": "Kareyi kaydet",
+      "saveTrackFrame": "Tek bir parçanın karesini kaydet",
       "savingFrame": "Kare kaydediliyor",
       "savingFrameTooltip": "Kare kaydediliyor"
     },

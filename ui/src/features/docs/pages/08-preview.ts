@@ -34,6 +34,7 @@ const page = {
             'Adjust preview zoom to inspect detail; this does not change the export canvas.',
             'Use **Fullscreen** when reviewing motion or framing, and Exit Fullscreen to return.',
             'Use **Save frame** to write the current frame to an image file.',
+            'To save one track on its own, use the arrow beside **Save frame**, or right-click the track header and choose **Save Track Frame at Playhead**. The rest of the picture is transparent, so the image can be layered over other clips.',
             'Transform, mask, and edit overlays appear on the monitor when a matching item is selected.',
           ],
         },

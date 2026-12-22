@@ -31,6 +31,7 @@
       "goToStartTooltip": "跳到开始",
       "nextFrame": "下一帧",
       "nextFrameTooltip": "下一帧",
+      "noTrackPicture": "此处没有轨道显示画面",
       "pauseTooltip": "暂停",
       "playTooltip": "播放",
       "prevFrame": "上一帧",
@@ -40,6 +41,7 @@
       "saveFrame": "保存帧",
       "saveFrameFailed": "无法保存帧。",
       "saveFrameTooltip": "保存帧",
+      "saveTrackFrame": "保存单个轨道的帧",
       "savingFrame": "正在保存帧…",
       "savingFrameTooltip": "正在保存帧…"
     },

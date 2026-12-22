@@ -31,6 +31,7 @@
       "goToStartTooltip": "처음으로",
       "nextFrame": "다음 프레임",
       "nextFrameTooltip": "다음 프레임",
+      "noTrackPicture": "여기에 영상이 있는 트랙이 없습니다",
       "pauseTooltip": "일시정지",
       "playTooltip": "재생",
       "prevFrame": "이전 프레임",
@@ -40,6 +41,7 @@
       "saveFrame": "프레임 저장",
       "saveFrameFailed": "프레임을 저장할 수 없습니다.",
       "saveFrameTooltip": "프레임 저장",
+      "saveTrackFrame": "트랙 하나의 프레임 저장",
       "savingFrame": "프레임을 저장하는 중…",
       "savingFrameTooltip": "프레임을 저장하는 중…"
     },

@@ -31,6 +31,7 @@
       "goToStartTooltip": "Aller au début",
       "nextFrame": "Image suivante",
       "nextFrameTooltip": "Image suivante",
+      "noTrackPicture": "Aucune piste n'a d'image ici",
       "pauseTooltip": "Pause",
       "playTooltip": "Lecture",
       "prevFrame": "Image précédente",
@@ -40,6 +41,7 @@
       "saveFrame": "Enregistrer l'image",
       "saveFrameFailed": "Impossible d'enregistrer l'image.",
       "saveFrameTooltip": "Enregistrer l'image",
+      "saveTrackFrame": "Enregistrer l'image d'une seule piste",
       "savingFrame": "Enregistrement de l'image…",
       "savingFrameTooltip": "Enregistrement de l'image…"
     },

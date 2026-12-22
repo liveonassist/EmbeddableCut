@@ -311,6 +311,7 @@
       "addVideoTrack": "添加视频轨道",
       "clipCount_one": "{{count}} 个剪辑",
       "clipCount_other": "{{count}} 个剪辑",
+      "saveFrame": "保存播放头处的轨道帧",
       "closeAllGaps": "关闭所有间隙",
       "deleteEmptyTracks": "删除空轨道",
       "deleteTrack": "删除轨道",

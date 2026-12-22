@@ -311,6 +311,7 @@
       "addVideoTrack": "ビデオトラックを追加",
       "clipCount_one": "{{count}} クリップ",
       "clipCount_other": "{{count}} クリップ",
+      "saveFrame": "再生ヘッド位置のトラックのフレームを保存",
       "closeAllGaps": "すべてのギャップを閉じる",
       "deleteEmptyTracks": "空のトラックを削除",
       "deleteTrack": "トラックを削除",

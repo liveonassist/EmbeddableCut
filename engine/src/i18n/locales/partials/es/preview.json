@@ -31,6 +31,7 @@
       "goToStartTooltip": "Ir al inicio",
       "nextFrame": "Fotograma siguiente",
       "nextFrameTooltip": "Fotograma siguiente",
+      "noTrackPicture": "Ninguna pista tiene imagen aquí",
       "pauseTooltip": "Pausar",
       "playTooltip": "Reproducir",
       "prevFrame": "Fotograma anterior",
@@ -40,6 +41,7 @@
       "saveFrame": "Guardar fotograma",
       "saveFrameFailed": "No se pudo guardar el fotograma.",
       "saveFrameTooltip": "Guardar fotograma",
+      "saveTrackFrame": "Guardar el fotograma de una pista",
       "savingFrame": "Guardando fotograma…",
       "savingFrameTooltip": "Guardando fotograma…"
     },

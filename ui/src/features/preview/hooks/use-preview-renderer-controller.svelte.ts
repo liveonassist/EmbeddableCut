@@ -50,6 +50,7 @@ import {
   collectVisualInvalidationRanges,
 } from '@/features/preview/utils/preview-frame-invalidation'
 import { resolvePreviewCaptureFrame } from '@/features/preview/utils/preview-capture-frame'
+import { isolateTrack } from '@/features/preview/utils/isolate-track'
 import {
   markPlaybackStartReadiness,
   resetPlaybackStartReadiness,
@@ -132,6 +133,7 @@ function serializeCaptures<T>(
       if (
         !options?.fresh &&
         options?.fullResolution === active?.fullResolution &&
+        options?.trackId === active?.trackId &&
         options?.preferRenderedFrame === active?.preferRenderedFrame &&
         options?.width === active?.width &&
         options?.height === active?.height &&
@@ -1582,13 +1584,15 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
   // resolution renders once on a renderer of its own at the project's size.
   const renderFullResolutionFrame = async (
     targetFrame: number,
+    trackId?: string,
   ): Promise<OffscreenCanvas | null> => {
     if (typeof OffscreenCanvas === 'undefined' || isResolving) return null
     const canvas = new OffscreenCanvas(playerRenderSize.width, playerRenderSize.height)
     const ctx = canvas.getContext('2d')
     if (!ctx) return null
     const { createCompositionRenderer } = await importCompositionRenderer()
-    const renderer = await createCompositionRenderer(fastScrubInputProps, canvas, ctx, {
+    const input = trackId ? isolateTrack(fastScrubInputProps, trackId) : fastScrubInputProps
+    const renderer = await createCompositionRenderer(input, canvas, ctx, {
       mode: 'preview',
       singleFrame: targetFrame,
       useProxyMedia: useProxy,
@@ -1619,8 +1623,9 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
   }
 
   const needsFullResolutionRender = (options?: CaptureOptions) =>
-    options?.fullResolution === true &&
-    (renderSize.width < playerRenderSize.width || renderSize.height < playerRenderSize.height)
+    options?.trackId !== undefined ||
+    (options?.fullResolution === true &&
+      (renderSize.width < playerRenderSize.width || renderSize.height < playerRenderSize.height))
 
   const captureCurrentFrame = serializeCaptures(
     () => captureInFlightRef,
@@ -1628,7 +1633,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       try {
         const targetFrame = resolveCaptureTargetFrame(options)
         const offscreen = needsFullResolutionRender(options)
-          ? await renderFullResolutionFrame(targetFrame)
+          ? await renderFullResolutionFrame(targetFrame, options?.trackId)
           : (captureRenderedDisplaySnapshot(options) ??
             (await captureLiveScopeRenderedSnapshot(options)) ??
             (await renderOffscreenFrame(targetFrame, {
@@ -1698,7 +1703,7 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
       try {
         const targetFrame = resolveCaptureTargetFrame(options)
         const offscreen = needsFullResolutionRender(options)
-          ? await renderFullResolutionFrame(targetFrame)
+          ? await renderFullResolutionFrame(targetFrame, options?.trackId)
           : (captureRenderedDisplaySnapshot(options) ??
             (await captureLiveScopeRenderedSnapshot(options)) ??
             (await renderOffscreenFrame(targetFrame, {
@@ -1752,7 +1757,10 @@ export function usePreviewRendererController(params: () => UsePreviewRendererCon
     async (options) => {
       try {
         if (needsFullResolutionRender(options)) {
-          return await renderFullResolutionFrame(resolveCaptureTargetFrame(options))
+          return await renderFullResolutionFrame(
+            resolveCaptureTargetFrame(options),
+            options?.trackId,
+          )
         }
         const displaySnapshot = captureRenderedDisplaySnapshot(options)
         if (displaySnapshot) return displaySnapshot

@@ -311,6 +311,7 @@
       "addVideoTrack": "Agregar Video Pista",
       "clipCount_one": "{{count}} clip",
       "clipCount_other": "{{count}} clips",
+      "saveFrame": "Guardar fotograma de la pista en el cabezal de reproducción",
       "closeAllGaps": "Cerrar todo espacios",
       "deleteEmptyTracks": "Eliminar vacias pistas",
       "deleteTrack": "Eliminar Pista",

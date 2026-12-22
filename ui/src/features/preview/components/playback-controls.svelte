@@ -1,65 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 <script module lang="ts">
   import { EDITOR_LAYOUT_CSS_VALUES } from '@/config/editor-layout'
-  import { formatTimecode } from '@/shared/utils/time-utils'
-
 
   interface PlaybackControlsProps {
     totalFrames: number
     fps: number
-  }
-
-  async function canvasToBlob(
-    canvas: OffscreenCanvas | HTMLCanvasElement,
-    type: string,
-  ): Promise<Blob> {
-    if ('convertToBlob' in canvas) {
-      return canvas.convertToBlob({ type })
-    }
-
-    return new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((blob) => {
-        if (blob) {
-          resolve(blob)
-          return
-        }
-        reject(new Error('Failed to convert frame to blob'))
-      }, type)
-    })
-  }
-
-  async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
-    const response = await fetch(dataUrl)
-    return response.blob()
-  }
-
-  function scheduleBlobUrlRevoke(url: string): void {
-    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-      window.requestIdleCallback(() => URL.revokeObjectURL(url))
-      return
-    }
-
-    setTimeout(() => URL.revokeObjectURL(url), 0)
-  }
-
-  function downloadBlob(blob: Blob, fileName: string): void {
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = fileName
-    document.body.appendChild(anchor)
-    anchor.click()
-    document.body.removeChild(anchor)
-    scheduleBlobUrlRevoke(url)
-  }
-
-  function buildFrameFileName(frame: number, fps: number, totalFrames: number): string {
-    const safeFrame = Math.max(0, Math.round(frame))
-    const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30
-    const frameDigits = Math.max(String(Math.max(0, totalFrames - 1)).length, 1)
-    const paddedFrame = String(safeFrame).padStart(frameDigits, '0')
-    const safeTimecode = formatTimecode(safeFrame, safeFps).replaceAll(':', '-')
-    return `frame-${paddedFrame}-${safeTimecode}.png`
   }
 
   const btnSize = `width: ${EDITOR_LAYOUT_CSS_VALUES.toolbarButtonSize}; height: ${EDITOR_LAYOUT_CSS_VALUES.toolbarButtonSize}`
@@ -71,15 +16,21 @@
   - Play/Pause toggle
   - Frame navigation (previous/next)
   - Skip to start/end
-  - Frame capture
+  - Frame capture, of the whole picture or one track
   - Volume control
 -->
 <script lang="ts">
   import { untrack } from 'svelte'
   import { select } from '$lib/store.svelte'
   import { t } from '$lib/i18n.svelte'
-  import { i18n } from '@/i18n'
   import { Button } from '@/components/ui/button'
+  import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuTrigger,
+  } from '@/components/ui/dropdown-menu'
   import { Separator } from '@/components/ui/separator'
   import Play from '@lucide/svelte/icons/play'
   import Pause from '@lucide/svelte/icons/pause'
@@ -89,11 +40,15 @@
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
   import Zap from '@lucide/svelte/icons/zap'
   import Camera from '@lucide/svelte/icons/camera'
+  import ChevronDown from '@lucide/svelte/icons/chevron-down'
   import Loader2 from '@lucide/svelte/icons/loader-circle'
   import { usePlaybackStore } from '@/shared/state/playback'
   import { usePreviewBridgeStore } from '@/shared/state/preview-bridge'
-  import { importMediaLibraryService, useMediaLibraryStore } from '@/features/preview/deps/media-library-contract'
-  import { toast } from 'svelte-sonner'
+  import { useItemsStore } from '@/features/preview/deps/timeline-store'
+  import { findPictureAt } from '@/features/preview/deps/timeline-utils'
+  import { saveFrame } from '@/features/preview/utils/save-frame'
+  import type { TimelineItem, TimelineTrack } from '@/types/timeline'
+  import { useFeatures } from '../../../extensions/feature-gate.svelte'
   import MonitorVolumeControl from './monitor-volume-control.svelte'
   let { totalFrames, fps }: PlaybackControlsProps = $props()
 
@@ -138,79 +93,25 @@
     commitTimelineSeek(Math.min(lastValidFrame, currentFrame + 1))
   }
 
-  const handleSaveFrame = async () => {
+  const features = useFeatures()
+  const saveTrackFrameMode = $derived(features.mode('track.save-frame'))
+  let picturesAtPlayhead = $state.raw<{ track: TimelineTrack; item: TimelineItem }[]>([])
+
+  const listPicturesAtPlayhead = () => {
+    const { previewFrame, currentFrame } = usePlaybackStore.getState()
+    const { tracks, itemsByTrackId } = useItemsStore.getState()
+    picturesAtPlayhead = tracks.flatMap((track) => {
+      const item = findPictureAt(itemsByTrackId[track.id] ?? [], previewFrame ?? currentFrame)
+      return item ? [{ track, item }] : []
+    })
+  }
+
+  const handleSaveFrame = async (track?: TimelineTrack) => {
     if (isSavingFrame) return
 
     setIsSavingFrame(true)
-
     try {
-      const playback = usePlaybackStore.getState()
-      const previewBridge = usePreviewBridgeStore.getState()
-      const currentFrame = playback.previewFrame ?? playback.currentFrame
-      const fileName = buildFrameFileName(currentFrame, fps, totalFrames)
-
-      let frameBlob: Blob | null = null
-      let frameWidth: number | undefined
-      let frameHeight: number | undefined
-
-      if (previewBridge.captureCanvasSource) {
-        const canvasSource = await previewBridge.captureCanvasSource({ fullResolution: true })
-        if (canvasSource) {
-          frameBlob = await canvasToBlob(canvasSource, 'image/png')
-          frameWidth = canvasSource.width
-          frameHeight = canvasSource.height
-        }
-      }
-
-      if (!frameBlob && previewBridge.captureFrame) {
-        const dataUrl = await previewBridge.captureFrame({
-          format: 'image/png',
-          quality: 1,
-          fullResolution: true,
-        })
-
-        if (dataUrl) {
-          frameBlob = await dataUrlToBlob(dataUrl)
-        }
-      }
-
-      if (!frameBlob) {
-        toast.error(i18n.t('preview.controls.captureFailed'))
-        return
-      }
-
-      downloadBlob(frameBlob, fileName)
-
-      const currentProjectId = useMediaLibraryStore.getState().currentProjectId
-      if (!currentProjectId) {
-        toast.error(i18n.t('preview.controls.frameDownloadedNoProject'))
-        return
-      }
-
-      const frameFile = new File([frameBlob], fileName, {
-        type: 'image/png',
-        lastModified: Date.now(),
-      })
-
-      const { mediaLibraryService } = await importMediaLibraryService()
-      const savedMedia = await mediaLibraryService.importGeneratedImage(
-        frameFile,
-        currentProjectId,
-        {
-          width: frameWidth,
-          height: frameHeight,
-          tags: ['frame-capture'],
-          codec: 'png',
-        },
-      )
-
-      useMediaLibraryStore.getState().prependMediaItem(savedMedia)
-
-      toast.success(i18n.t('preview.controls.frameSaved', { name: savedMedia.fileName }))
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : i18n.t('preview.controls.saveFrameFailed')
-      toast.error(i18n.t('preview.controls.frameDownloadedNotSaved', { message }))
+      await saveFrame({ fps, totalFrames, track })
     } finally {
       setIsSavingFrame(false)
     }
@@ -302,6 +203,41 @@
       <Camera class="w-3.5 h-3.5" />
     {/if}
   </Button>
+  {#if saveTrackFrameMode !== 'hidden'}
+    <DropdownMenu onOpenChange={(open) => open && listPicturesAtPlayhead()}>
+      <DropdownMenuTrigger>
+        {#snippet child({ props })}
+          <Button
+            {...props}
+            variant="ghost"
+            size="icon"
+            class="w-4 flex-shrink-0"
+            style="height: {EDITOR_LAYOUT_CSS_VALUES.toolbarButtonSize}"
+            disabled={isSavingFrame || saveTrackFrameMode === 'locked'}
+            data-tooltip={t('preview.controls.saveTrackFrame')}
+            aria-label={t('preview.controls.saveTrackFrame')}
+          >
+            <ChevronDown class="w-3 h-3" />
+          </Button>
+        {/snippet}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" class="w-56">
+        <DropdownMenuLabel class="text-xs font-normal text-muted-foreground">
+          {t('preview.controls.saveTrackFrame')}
+        </DropdownMenuLabel>
+        {#each picturesAtPlayhead as { track, item } (track.id)}
+          <DropdownMenuItem class="gap-2 text-xs" onSelect={() => void handleSaveFrame(track)}>
+            <span class="font-mono font-semibold">{track.name}</span>
+            <span class="min-w-0 truncate text-muted-foreground">{item.label}</span>
+          </DropdownMenuItem>
+        {:else}
+          <DropdownMenuItem disabled class="text-xs">
+            {t('preview.controls.noTrackPicture')}
+          </DropdownMenuItem>
+        {/each}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  {/if}
 </div>
 <!-- Proxy toggle — hidden at narrow widths -->
 <div class="hidden @min-[440px]:flex items-center gap-0.5 flex-shrink-0">

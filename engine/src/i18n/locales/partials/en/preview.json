@@ -31,6 +31,7 @@
       "goToStartTooltip": "Go To Start",
       "nextFrame": "Next Frame",
       "nextFrameTooltip": "Next Frame",
+      "noTrackPicture": "No track has a picture here",
       "pauseTooltip": "Pause",
       "playTooltip": "Play",
       "prevFrame": "Prev Frame",
@@ -40,6 +41,7 @@
       "saveFrame": "Save frame",
       "saveFrameFailed": "Couldn't save the frame.",
       "saveFrameTooltip": "Save frame",
+      "saveTrackFrame": "Save one track's frame",
       "savingFrame": "Saving frame",
       "savingFrameTooltip": "Saving frame"
     },

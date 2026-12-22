@@ -6,6 +6,7 @@
 export { resolveEffectiveTrackStates } from './timeline-contract'
 export {
   findBestCanvasDropPlacement,
+  findPictureAt,
   buildDroppedMediaTimelineItem,
   createClassicTrack,
   createOverlayLayerTrack,

@@ -27,6 +27,7 @@ export {
 export { createOverlayLayerTrack } from '../utils/new-track-zone-media'
 export { performInsertEdit, performOverwriteEdit } from '../stores/actions/source-edit-actions'
 export { resolveSourceEditTrackTargets } from '../utils/source-edit-targeting'
+export { findPictureAt } from '../utils/track-picture'
 export { getTrackKind } from '../utils/classic-tracks'
 export { createClassicTrack } from '../utils/classic-tracks'
 export { timelineToSourceFrames } from '../utils/source-calculations'
