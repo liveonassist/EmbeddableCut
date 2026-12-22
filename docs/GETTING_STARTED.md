@@ -53,4 +53,3 @@ While you work, the scoped recipes are quicker: `just engine test <filter>`, `ju
 ## Next steps
 
 - Read [`AGENTS.md`](../AGENTS.md) and the one in each package you touch.
-- [`UPSTREAM.md`](UPSTREAM.md) explains where FreeCut's files went, and how to port a FreeCut change.

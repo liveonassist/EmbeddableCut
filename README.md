@@ -58,7 +58,7 @@ Everything the editor does, the SDK keeps. Projects and media stay local: editin
 - **The editor stays whole.** Nothing is removed or simplified to make it embeddable: an embedded editor has the full app's features, editing behavior and render fidelity, and a host trims it only where it chooses.
 - **The engine owns the work.** Editing, playback and rendering live below any UI framework, so a host can drive them with or without the editor on screen.
 - **One engine everywhere.** Preview, browser export and server rendering run the same code, so what an editor sees is what a server renders.
-- **A full fork.** EmbeddableCut started from FreeCut and goes its own way: nothing is held back to stay mergeable, and FreeCut's fixes are ported by hand when they're worth having.
+- **A full fork.** EmbeddableCut started from FreeCut and goes its own way: nothing is held back to stay mergeable.
 
 ## Getting Started
 
@@ -74,7 +74,6 @@ just            # every other command
 ## Documentation
 
 - [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md): build, run, and test from source.
-- [`docs/UPSTREAM.md`](docs/UPSTREAM.md): where FreeCut's files went, and how to port a FreeCut change.
 - [`docs/SCHEMAS.md`](docs/SCHEMAS.md): the versioned formats and their migration policy.
 - [`docs/MEDIA.md`](docs/MEDIA.md): local files and URL media, authentication, caching.
 - [`docs/RENDERING.md`](docs/RENDERING.md): preview, browser export and the server renderer; extensions on servers; performance and scaling.

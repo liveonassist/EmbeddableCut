@@ -16,7 +16,7 @@ Or from anywhere: `just engine check`, `just engine test [filter]`.
 
 ## Layout
 
-`src/` began as FreeCut's `src/`, and its paths still mostly match: `@/features/timeline/stores/items-store` names the same module in both, which helps when porting a FreeCut change ([`docs/UPSTREAM.md`](../docs/UPSTREAM.md)). FreeCut's React UI is ported to Svelte in `ui/src/`.
+`src/` began as FreeCut's `src/`, and its paths still mostly match: `@/features/timeline/stores/items-store` names the same module in both. FreeCut's React UI is ported to Svelte in `ui/src/`.
 
 - `src/types/` — the data model: `Project`, the `TimelineItem` union, `Transition`, keyframes, effects, `MediaMetadata`.
 - `src/features/<feature>/{stores,services,utils,deps}` — feature state and logic. `timeline/stores/actions/` is the editing API; `timeline/stores/timeline-actions.ts` is its barrel.

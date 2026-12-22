@@ -38,7 +38,6 @@ Each project subdirectory owns an `AGENTS.md` describing its stack, commands, an
 ## FreeCut
 
 - **EmbeddableCut is a full fork of FreeCut,** which nothing merges from any more. Change, move, rename and restructure any file as performance and design ask; give nothing up to stay close to FreeCut.
-- **Port a FreeCut change by hand** when it's worth having: `just upstream status` lists what FreeCut has done since the fork, and [`docs/UPSTREAM.md`](docs/UPSTREAM.md) is the procedure. Never push to the `upstream` remote; its push URL is disabled.
 - **A module path lives in one tree, never both.** `@/` resolves against `ui/src` first, then `engine/src`, so a file in `ui/src` shadows the engine file at the same path.
 - **Files from FreeCut aren't format-clean.** Format what you write, from inside its package (`cd engine && npx vp fmt src/...`): the repo root has no Vite config, and oxfmt there falls back to its defaults. Formatting a whole file is fine in a commit of its own, never mixed into a change.
 

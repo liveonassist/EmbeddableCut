@@ -17,7 +17,7 @@ Thanks for your interest in EmbeddableCut! This page covers how changes land. Fo
 
 ## FreeCut
 
-EmbeddableCut is a full fork of [FreeCut](https://github.com/walterlow/freecut): nothing merges from it, and any file can change. A FreeCut fix or feature worth having is ported by hand; [`docs/UPSTREAM.md`](docs/UPSTREAM.md) explains how. A fix to code both projects share can be offered to FreeCut too.
+EmbeddableCut is a full fork of [FreeCut](https://github.com/walterlow/freecut): nothing merges from it, and any file can change. A fix to code both projects share can be offered to FreeCut too.
 
 Files that came from FreeCut aren't format-clean. Reformat one only in a commit of its own, so the commits that change behavior stay readable.
 

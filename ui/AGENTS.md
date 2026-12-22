@@ -18,7 +18,7 @@ The changelog the app shows is `src/data/changelog.json` and `CHANGELOG.md`, app
 
 ## Layout
 
-`src/` began as FreeCut's React UI, ported path for path: **FreeCut's `src/<path>/<name>.tsx` is `ui/src/<path>/<name>.svelte`**, a React hook `use-<name>.ts` is `use-<name>.svelte.ts`, and UI-only helpers keep their `.ts` names. Matching paths make a FreeCut change easy to find a home for ([`docs/UPSTREAM.md`](../docs/UPSTREAM.md)), but they aren't a rule: move a file when the design asks. FreeCut's `src/main.tsx` and `src/bootstrap.ts` are `src/main.ts` and `src/bootstrap.ts`, the app's entry (`@embeddablecut/ui/app`). File names are kebab-case.
+`src/` began as FreeCut's React UI, ported path for path: **FreeCut's `src/<path>/<name>.tsx` is `ui/src/<path>/<name>.svelte`**, a React hook `use-<name>.ts` is `use-<name>.svelte.ts`, and UI-only helpers keep their `.ts` names. The paths aren't a rule: move a file when the design asks. FreeCut's `src/main.tsx` and `src/bootstrap.ts` are `src/main.ts` and `src/bootstrap.ts`, the app's entry (`@embeddablecut/ui/app`). File names are kebab-case.
 
 - `src/lib/` — the bindings every component uses, standing in for the React libraries: `store.svelte.ts` (`select`), `i18n.svelte.ts` (`t`), `hotkeys.svelte.ts` (`useHotkeys`, react-hotkeys-hook's rules), `router/` (TanStack Router's API on the history API), `cn.ts`, `context.ts` (`getEditorUi`, `portalTarget`).
 - `src/components/ui/` — the primitives, ports of the shadcn/Radix kit on bits-ui, with the React kit's class strings unchanged ([Primitives](#primitives)).
