@@ -26,7 +26,6 @@ export interface TimelineSnapshot {
   keyframes: ItemKeyframes[]
   markers: ProjectMarker[]
   compositions: SubComposition[]
-  /** Not restored as a whole: see `parked-timelines.ts`. */
   parked: readonly ParkedTimeline[]
   /** Standalone-timeline tab membership — undone with the compositions it references. */
   topLevelSequenceIds: string[]
@@ -40,6 +39,12 @@ export interface TimelineSnapshot {
   masterBusDb: number
   projectId: string | null
   projectMetadata: ProjectResolution | null
+}
+
+/** What a command changed, or its undo: the state on either side of it. */
+export interface SnapshotChange {
+  from: TimelineSnapshot
+  to: TimelineSnapshot
 }
 
 /**
@@ -59,7 +64,7 @@ export interface TimelineCommand {
 export interface CommandEntry {
   command: TimelineCommand
   beforeSnapshot: TimelineSnapshot
-  /** The state either side of the command when it first ran. */
-  change: { before: TimelineSnapshot; after: TimelineSnapshot }
+  /** What the command did when it first ran. */
+  change: SnapshotChange
   timestamp: number
 }

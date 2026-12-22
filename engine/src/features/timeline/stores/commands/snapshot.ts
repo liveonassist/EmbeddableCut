@@ -1,4 +1,4 @@
-import type { TimelineSnapshot } from './types'
+import type { SnapshotChange, TimelineSnapshot } from './types'
 import { useItemsStore } from '../items-store'
 import { useTransitionsStore } from '../transitions-store'
 import { useKeyframesStore } from '../keyframes-store'
@@ -13,7 +13,13 @@ import { createLogger } from '@/shared/logging/logger'
 import { isDetachedProject } from '@/shared/projects/detached-project'
 import { sanitizeInOutPoints } from '../../utils/in-out-points'
 import { getActiveInOutMaxFrame } from '../in-out-bound'
-import { captureParkedTimelines, parkedTimelinesEqual } from './parked-timelines'
+import { getActiveCompositionId } from '../composition-navigation-active'
+import { carryChange } from './carry-change'
+import {
+  captureParkedTimelines,
+  parkedTimelinesEqual,
+  restoreParkedTimelines,
+} from './parked-timelines'
 
 const logger = createLogger('TimelineSnapshot')
 
@@ -122,34 +128,44 @@ export function captureSnapshot(): TimelineSnapshot {
 }
 
 /**
- * Restore all timeline state from a snapshot.
- * This is called during undo/redo to revert to a previous state.
+ * Restore the timeline from a snapshot of it, taken while it was the one open.
+ * What it shares with other timelines gets only `change`, since those may have
+ * been edited since; without a `change`, everything goes back as it was.
  * All stores are updated synchronously to avoid inconsistent intermediate states.
  */
-export function restoreSnapshot(snapshot: TimelineSnapshot): void {
+export function restoreSnapshot(snapshot: TimelineSnapshot, change?: SnapshotChange): void {
+  const current = captureSnapshot()
+  const carried = carryChange(
+    current,
+    snapshot,
+    change ?? { from: current, to: snapshot },
+    getActiveCompositionId(),
+  )
+
   // Restore items and tracks
-  useItemsStore.getState().setItems(snapshot.items)
+  useItemsStore.getState().setItems(carried.items)
   useItemsStore.getState().setTracks(snapshot.tracks)
 
   // Restore transitions
-  useTransitionsStore.getState().setTransitions(snapshot.transitions)
+  useTransitionsStore.getState().setTransitions(carried.transitions)
 
   // Restore keyframes
-  useKeyframesStore.getState().setKeyframes(snapshot.keyframes)
+  useKeyframesStore.getState().setKeyframes(carried.keyframes)
 
   // Restore compositions + their standalone-timeline tab membership together,
   // so undoing a sequence creation removes the tab id instead of dangling it.
   // Ahead of the in/out sanitize below: inside a composition the range is bounded
   // by that comp's canvas, so its restored duration has to be in place first.
-  useCompositionsStore.getState().setCompositions(snapshot.compositions)
-  useSequencesStore.getState().setTopLevelSequenceIds(snapshot.topLevelSequenceIds)
+  useCompositionsStore.getState().setCompositions(carried.compositions)
+  useSequencesStore.getState().setTopLevelSequenceIds(carried.topLevelSequenceIds)
+  restoreParkedTimelines(carried.parked)
 
   // Restore markers and in/out points
   useMarkersStore.getState().setMarkers(snapshot.markers)
   const sanitizedInOutPoints = sanitizeInOutPoints({
     inPoint: snapshot.inPoint,
     outPoint: snapshot.outPoint,
-    maxFrame: getActiveInOutMaxFrame(snapshot.items, snapshot.fps),
+    maxFrame: getActiveInOutMaxFrame(carried.items, snapshot.fps),
   })
   useMarkersStore.getState().setInPoint(sanitizedInOutPoints.inPoint)
   useMarkersStore.getState().setOutPoint(sanitizedInOutPoints.outPoint)
@@ -157,13 +173,13 @@ export function restoreSnapshot(snapshot: TimelineSnapshot): void {
   // Restore settings
   useTimelineSettingsStore.getState().setFps(snapshot.fps)
   useTimelineSettingsStore.getState().setScrollPosition(snapshot.scrollPosition)
-  useTimelineSettingsStore.getState().setSnapEnabled(snapshot.snapEnabled)
+  useTimelineSettingsStore.getState().setSnapEnabled(carried.snapEnabled)
 
   usePlaybackStore.getState().setBusAudioEq(snapshot.busAudioEq)
-  usePlaybackStore.getState().setMasterBusDb(snapshot.masterBusDb ?? 0)
+  usePlaybackStore.getState().setMasterBusDb(carried.masterBusDb ?? 0)
 
   // Restore current project metadata so canvas/project changes undo with the editor history.
-  restoreProjectMetadata(snapshot)
+  restoreProjectMetadata({ ...snapshot, projectMetadata: carried.projectMetadata })
 }
 
 /**

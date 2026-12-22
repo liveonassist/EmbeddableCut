@@ -7,8 +7,12 @@ import {
   resetTimelineCompositionTestState,
 } from '@/features/timeline/test-helpers'
 import type { CompositionItem, TimelineItem } from '@/types/timeline'
-import { deleteCompoundClips, renameCompoundClip } from '../actions/composition-actions'
-import { moveItem, updateItem } from '../actions/item-actions'
+import {
+  createPreComp,
+  deleteCompoundClips,
+  renameCompoundClip,
+} from '../actions/composition-actions'
+import { addItem, moveItem, removeItems, updateItem } from '../actions/item-actions'
 import { removeProjectItems } from '../actions/project-item-actions'
 import { useCompositionNavigationStore } from '../composition-navigation-store'
 import { useCompositionsStore } from '../compositions-store'
@@ -16,6 +20,7 @@ import { setEditGuards } from '../edit-guards'
 import { useItemsStore } from '../items-store'
 import { useKeyframesStore } from '../keyframes-store'
 import { useTimelineCommandStore } from '../timeline-command-store'
+import { usePlaybackStore } from '@/shared/state/playback'
 import { useTransitionsStore } from '../transitions-store'
 
 const navigation = () => useCompositionNavigationStore.getState()
@@ -207,5 +212,93 @@ describe('a command that changes a parked timeline', () => {
     expect(history().canUndo).toBe(false)
     navigation().exitComposition()
     expect(live()).toEqual(main)
+  })
+})
+
+describe('undoing in one timeline', () => {
+  const itemsOf = (id: string) => useCompositionsStore.getState().compositionById[id]?.items ?? []
+  const idsOf = (id: string) => itemsOf(id).map((item) => item.id)
+  /** Runs `edit` in a compound clip and goes back to Main. */
+  const inside = (id: string, edit: () => void) => {
+    navigation().enterComposition(id, id)
+    edit()
+    navigation().resetToRoot()
+  }
+
+  it('keeps what was edited in the others since', () => {
+    updateItem('main-clip', { label: 'first' })
+    inside('outer', () => updateItem('outer-clip', { label: 'second' }))
+    inside('inner', () => {
+      updateItem('inner-clip', { label: 'third' })
+      history().execute({ type: 'SET_MASTER' }, () =>
+        usePlaybackStore.getState().setMasterBusDb(-6),
+      )
+    })
+    renameCompoundClip('inner', 'Renamed')
+
+    inside('outer', () => history().undo())
+    expect(itemsOf('outer')[0]?.label).toBe('clip.mp4')
+    expect(itemsOf('inner')[0]?.label).toBe('third')
+    expect(useCompositionsStore.getState().compositionById['inner']?.name).toBe('Renamed')
+
+    history().undo()
+    history().undo()
+    expect(useItemsStore.getState().itemById['main-clip']?.label).toBe('clip.mp4')
+    expect(itemsOf('inner')[0]?.label).toBe('third')
+    expect(usePlaybackStore.getState().masterBusDb).toBe(-6)
+  })
+
+  it('keeps a later value of the very field it changed', () => {
+    inside('outer', () => renameCompoundClip('inner', 'Draft'))
+    renameCompoundClip('inner', 'Final')
+
+    inside('outer', () => history().undo())
+
+    expect(useCompositionsStore.getState().compositionById['inner']?.name).toBe('Final')
+  })
+
+  it('redoes a compound clip with what was edited in it before the undo', () => {
+    const wrapper = createPreComp('Made', ['main-clip'])!
+    const made = wrapper.compositionId!
+    inside(made, () => updateItem(itemsOf(made)[0]!.id, { label: 'edited inside' }))
+
+    history().undo()
+    expect(useCompositionsStore.getState().compositionById[made]).toBeUndefined()
+    history().redo()
+
+    expect(itemsOf(made).map((item) => item.label)).toEqual(['edited inside'])
+  })
+
+  it('leaves a compound clip that has been used elsewhere since', () => {
+    const wrapper = createPreComp('Made', ['main-clip'])!
+    const made = wrapper.compositionId!
+    inside('inner', () => addItem(wrapperOf(made, 'reused')))
+
+    history().undo()
+
+    expect(liveIds()).toContain('main-clip')
+    expect(liveIds()).not.toContain(wrapper.id)
+    expect(idsOf('inner')).toEqual(['inner-clip', 'reused'])
+    expect(useCompositionsStore.getState().compositionById[made]).toBeDefined()
+  })
+
+  it("doesn't put back a clip of a compound clip deleted since", () => {
+    removeItems(['main-titles'])
+    inside('outer', () => deleteCompoundClips(['titles']))
+
+    history().undo()
+
+    expect(liveIds()).toEqual(['main-clip', 'main-outer'])
+    expect(live().transitions).toEqual([])
+  })
+
+  it("doesn't nest a compound clip in itself", () => {
+    inside('outer', () => removeItems(['outer-titles']))
+    inside('titles', () => addItem(wrapperOf('outer', 'titles-outer')))
+
+    inside('outer', () => history().undo())
+
+    expect(idsOf('outer')).toEqual(['outer-clip'])
+    expect(idsOf('titles')).toEqual(['titles-clip', 'titles-outer'])
   })
 })
