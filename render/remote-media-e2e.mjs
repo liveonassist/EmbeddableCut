@@ -25,6 +25,8 @@ const FPS = 30
 // four. Where the edges fall, and whether the decoder asks for the second run,
 // differ by machine; at half this length that was 80% of the file.
 const SECONDS = 40
+/** What one request for cache blocks reads at most: four of 1 MiB. */
+const RUN_BYTES = 4 * 2 ** 20
 const FRAMES = FPS * SECONDS
 const WIDTH = 640
 const HEIGHT = 360
@@ -233,10 +235,11 @@ async function main() {
       Math.abs(summary.durationSeconds - SECONDS) < 0.5,
       `duration ${summary.durationSeconds}`,
     )
-    // Each byte crosses the network about once: the frame grab's blocks came
-    // from the cache, not the host.
+    // Each byte crosses the network about once: the frame grab's blocks, five
+    // at least, came from the cache, not the host. An export that starts while
+    // the grab's last run still arrives cuts it short and asks for its rest again.
     assert.ok(
-      host.stats.bytes <= host.size * 1.15,
+      host.stats.bytes <= host.size + RUN_BYTES,
       `frame grab and export together read ${host.stats.bytes} of ${host.size} bytes`,
     )
 
