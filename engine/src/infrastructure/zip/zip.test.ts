@@ -1,38 +1,32 @@
 // SPDX-License-Identifier: MIT
 // @vitest-environment node
 
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { Zip, ZipDeflate, ZipPassThrough, type ZipInputFile } from 'fflate'
-import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it } from 'vite-plus/test'
 import { ZipError, readZip, readZipEntry } from './zip'
 
 const GIB = 2 ** 30
 
-let root: string
-let fd: number
+interface Piece {
+  at: number
+  bytes: Uint8Array
+}
 
-beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'embeddablecut-zip-'))
-  fd = fs.openSync(path.join(root, 'classic.zip'), 'w+')
-})
-
-afterEach(() => {
-  fs.closeSync(fd)
-  fs.rmSync(root, { recursive: true, force: true })
-})
-
-/** Part of the file as a `Blob`: Node's own (`openAsBlob`) count bytes in 32 bits. */
-function fileBlob(start: number, size: number): Blob {
+/** Part of a file of `pieces`, zeros between them, as a `Blob`: only what's read is in memory. */
+function sparseBlob(pieces: Piece[], start: number, size: number): Blob {
   const read = () => {
     const bytes = new Uint8Array(size)
-    fs.readSync(fd, bytes, 0, size, start)
+    for (const piece of pieces) {
+      const from = Math.max(piece.at, start)
+      const to = Math.min(piece.at + piece.bytes.length, start + size)
+      if (from < to) bytes.set(piece.bytes.subarray(from - piece.at, to - piece.at), from - start)
+    }
     return new Blob([bytes])
   }
   return {
     size,
-    slice: (from = 0, to = size) => fileBlob(start + from, Math.max(0, Math.min(to, size) - from)),
+    slice: (from = 0, to = size) =>
+      sparseBlob(pieces, start + from, Math.max(0, Math.min(to, size) - from)),
     arrayBuffer: () => read().arrayBuffer(),
     text: () => read().text(),
     stream: () => read().stream(),
@@ -41,14 +35,14 @@ function fileBlob(start: number, size: number): Blob {
 
 /**
  * Writes a ZIP with fflate, as the editor exported projects before it wrote
- * ZIP64. A file given as a byte count is a hole in a sparse file, so one past
- * 4 GiB costs nothing on disk.
+ * ZIP64. A file given as a byte count is that many zeros, which take no space.
  */
 function writeClassicZip(files: Record<string, Uint8Array | number>, json: string): Blob {
+  const pieces: Piece[] = []
   let at = 0
   const zip = new Zip((error, chunk) => {
     if (error) throw error
-    if (ArrayBuffer.isView(chunk)) fs.writeSync(fd, chunk, 0, chunk.length, at)
+    if (ArrayBuffer.isView(chunk)) pieces.push({ at, bytes: chunk.slice() })
     at += chunk.length
   })
   for (const [name, contents] of Object.entries(files)) {
@@ -66,7 +60,7 @@ function writeClassicZip(files: Record<string, Uint8Array | number>, json: strin
   zip.add(project)
   project.push(new TextEncoder().encode(json), true)
   zip.end()
-  return fileBlob(0, at)
+  return sparseBlob(pieces, 0, at)
 }
 
 async function textOf(entries: Awaited<ReturnType<typeof readZip>>, name: string) {
