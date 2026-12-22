@@ -149,7 +149,10 @@ function connect(page) {
       const message = { protocol: 'embeddablecut.bridge', version: 1, id, method, params }
       const result = new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject })
-        void page.evaluate((json) => window.embeddableCutBridge.receive(json), JSON.stringify(message))
+        // The answer can arrive, and the suite close the browser, before this settles.
+        page
+          .evaluate((json) => window.embeddableCutBridge.receive(json), JSON.stringify(message))
+          .catch(reject)
       })
       return { id, result }
     },
@@ -253,9 +256,15 @@ async function main() {
     const strip = await bridge.next('filmstrip', (update) => update.id === filmstrip && update.ref)
     const jpeg = shell.take(strip.ref)
     const first = strip.frames[0]
-    assert.equal(jpeg.subarray(first.offset, first.offset + 2).toString('hex'), 'ffd8', 'frames are JPEGs')
+    assert.equal(
+      jpeg.subarray(first.offset, first.offset + 2).toString('hex'),
+      'ffd8',
+      'frames are JPEGs',
+    )
     await bridge.call('media.unfollowFilmstrip', { id: filmstrip })
-    console.log(`✓ filmstrip frames arrive through the sink (${strip.frames.length} in the first batch)`)
+    console.log(
+      `✓ filmstrip frames arrive through the sink (${strip.frames.length} in the first batch)`,
+    )
 
     const waveform = await bridge.call('media.waveform', {
       mediaId: added.asset.id,
@@ -276,9 +285,14 @@ async function main() {
       ...['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0'],
       path.join(tempDir, 'export.mp4'),
     ])
-    assert.ok(Math.abs(Number(stdout) - SECONDS) < 0.2, `the export is the clip's length (${stdout.trim()} s)`)
+    assert.ok(
+      Math.abs(Number(stdout) - SECONDS) < 0.2,
+      `the export is the clip's length (${stdout.trim()} s)`,
+    )
     assert.ok(progressEvents > 0, 'export progress is reported')
-    console.log(`✓ the export arrives through the sink in pieces (${progressEvents} progress events)`)
+    console.log(
+      `✓ the export arrives through the sink in pieces (${progressEvents} progress events)`,
+    )
 
     const frame = await bridge.call('render.frame', { frame: 15, format: 'image/png' })
     assert.equal(shell.take(frame.ref).subarray(1, 4).toString(), 'PNG')
