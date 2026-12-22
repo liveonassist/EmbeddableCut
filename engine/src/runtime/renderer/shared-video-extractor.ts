@@ -66,6 +66,8 @@ interface SourceLane {
   drawLock: Promise<void> | null
   /** EmbeddableCut: the source time last asked of it. */
   timestamp: number | null
+  /** The frame (`beginFrame`) that last read it; 0 before any. */
+  lastFrame: number
   /** Reads running or waiting on it, which the idle close leaves alone. */
   reads: number
   idleTimer: ReturnType<typeof setTimeout> | null
@@ -491,7 +493,7 @@ export class SharedVideoExtractorPool {
   ): Promise<boolean> {
     if (shouldContinue && !shouldContinue()) return false
     const state = this.ensureSourceState(src)
-    return this.withSourceOperation(state, async () => {
+    return this.withSourceOperation(state, itemId, async () => {
       const sourceReady = await this.initSource(src)
       if (!sourceReady) return false
 
@@ -520,7 +522,7 @@ export class SharedVideoExtractorPool {
       return { success: false, capturedFrame: null, capturedSourceTime: null }
     }
     const state = this.ensureSourceState(src)
-    return this.withSourceOperation(state, async () => {
+    return this.withSourceOperation(state, itemId, async () => {
       const sourceReady = await this.initSource(src)
       if (!sourceReady) {
         return { success: false, capturedFrame: null, capturedSourceTime: null }
@@ -545,7 +547,7 @@ export class SharedVideoExtractorPool {
       return { success: false, frame: null, sourceTime: null }
     }
     const state = this.ensureSourceState(src)
-    return this.withSourceOperation(state, async () => {
+    return this.withSourceOperation(state, itemId, async () => {
       const sourceReady = await this.initSource(src)
       if (!sourceReady) {
         return { success: false, frame: null, sourceTime: null }
@@ -556,6 +558,40 @@ export class SharedVideoExtractorPool {
       return this.readLane(lane, () =>
         lane.extractor.captureFrame(timestamp, shouldContinue, options),
       )
+    })
+  }
+
+  /**
+   * EmbeddableCut: decodes the frame at which `itemId` will first show, so its
+   * lane is there when that frame renders. It does nothing where a lane already
+   * reads on to that frame, or where it would take a lane or an open source
+   * from what the last frames showed. A failure is left for the item's own read
+   * to meet and report.
+   */
+  async readAhead(
+    itemId: string,
+    src: string,
+    timestamp: number,
+    shouldContinue: VideoDrawContinuationCheck,
+  ): Promise<void> {
+    const state = this.ensureSourceState(src)
+    if (this.findLaneBehind(state, timestamp, 'any') >= 0 || !this.hasSpareLane(state)) return
+    const othersShown = [...this.sourceStates.values()].filter(
+      (other) => other !== state && other.sourceReady && this.isInRecentFrame(other),
+    )
+    if (othersShown.length >= this.maxActiveSources) return
+
+    await this.withSourceOperation(state, itemId, async () => {
+      if (!(await this.initSource(src))) return
+      const lane = await this.getInitializedLaneForItem(state, itemId, timestamp)
+      if (!lane) return
+      await this.readLane(lane, async () => {
+        const { success, frame } = await lane.extractor.captureFrame(timestamp, shouldContinue, {
+          raw: true,
+        })
+        frame?.close()
+        if (!success) lane.extractor.closeStream()
+      })
     })
   }
 
@@ -601,7 +637,7 @@ export class SharedVideoExtractorPool {
     height: number,
   ): Promise<number> {
     const state = this.ensureSourceState(src)
-    return this.withSourceOperation(state, async () => {
+    return this.withSourceOperation(state, itemId, async () => {
       if (!(await this.initSource(src))) return -1
       const extractor = this.getExtractorForItem(itemId, src)
       if (!extractor) return -1
@@ -697,6 +733,7 @@ export class SharedVideoExtractorPool {
       initPromise: null,
       drawLock: null,
       timestamp: null,
+      lastFrame: 0,
       reads: 0,
       idleTimer: null,
     }
@@ -800,8 +837,9 @@ export class SharedVideoExtractorPool {
       }
     }
 
-    const laneIndex = this.getAssignedLaneIndex(state, itemId)
+    const laneIndex = this.getAssignedLaneIndex(state, itemId, timestamp)
     state.lanes[laneIndex]!.timestamp = timestamp
+    state.lanes[laneIndex]!.lastFrame = this.currentFrame
     state.itemTimestamps.set(itemId, timestamp)
     return laneIndex
   }
@@ -811,8 +849,53 @@ export class SharedVideoExtractorPool {
     return (
       state.laneAssignments[laneIndex]! > 1 &&
       state.lanes[laneIndex]!.timestamp !== state.itemTimestamps.get(itemId) &&
-      (state.lanes.length < this.maxLanesPerSource || state.laneAssignments.includes(0))
+      this.hasSpareLane(state)
     )
+  }
+
+  private hasSpareLane(state: SourceState): boolean {
+    return (
+      state.lanes.length < this.maxLanesPerSource ||
+      state.laneAssignments.includes(0) ||
+      state.lanes.some((lane) => this.isLaneFree(lane))
+    )
+  }
+
+  /**
+   * Whether the items that read a lane have left the frame. An export's lanes
+   * free up at the cut. The preview also reads ahead of the frame it shows and
+   * shares its pool between renderers, so there a lane frees up once the frames
+   * `beginFrame` counts as recent are past.
+   */
+  private isLaneFree(lane: SourceLane): boolean {
+    const recentFrames = this.purpose === 'export' ? 1 : 2 * this.frameRenderers
+    return lane.reads === 0 && lane.lastFrame <= this.currentFrame - recentFrames
+  }
+
+  /**
+   * The lane among `lanes` that reads on to `timestamp` soonest, or -1: the
+   * piece after a cut then reads on from where the one before it stopped,
+   * instead of decoding again from a keyframe.
+   */
+  private findLaneBehind(state: SourceState, timestamp: number, lanes: 'any' | 'free'): number {
+    let closest = -1
+    let shortest = VideoFrameExtractor.FORWARD_JUMP_RESTART_SECONDS
+    state.lanes.forEach((lane, index) => {
+      if (lane.timestamp === null || (lanes === 'free' && !this.isLaneFree(lane))) return
+      const ahead = timestamp - lane.timestamp
+      if (ahead < 0 || ahead > shortest) return
+      closest = index
+      shortest = ahead
+    })
+    return closest
+  }
+
+  /** Takes a free lane from the items that left it, for `itemId`. */
+  private takeOverLane(state: SourceState, itemId: string, laneIndex: number): void {
+    for (const [leftId, index] of state.itemLaneById) {
+      if (index === laneIndex) this.unassignItem(leftId, state.src)
+    }
+    this.assignItemToLane(state, itemId, laneIndex)
   }
 
   private assignItemToLane(state: SourceState, itemId: string, laneIndex: number): void {
@@ -821,10 +904,16 @@ export class SharedVideoExtractorPool {
     state.laneAssignments[laneIndex] = (state.laneAssignments[laneIndex] ?? 0) + 1
   }
 
-  private getAssignedLaneIndex(state: SourceState, itemId: string): number {
+  private getAssignedLaneIndex(state: SourceState, itemId: string, timestamp: number): number {
     this.ensurePrimaryLane(state)
     const existing = state.itemLaneById.get(itemId)
     if (existing !== undefined) return existing
+
+    const behind = this.findLaneBehind(state, timestamp, 'free')
+    if (behind >= 0) {
+      this.takeOverLane(state, itemId, behind)
+      return behind
+    }
 
     let bestLane = 0
     let bestAssignments = Number.POSITIVE_INFINITY
@@ -842,6 +931,13 @@ export class SharedVideoExtractorPool {
       bestLane = state.lanes.length
       state.lanes.push(this.createLane(state))
       state.laneAssignments.push(0)
+    } else if (bestAssignments > 0) {
+      const oldest = state.lanes.reduce((a, b) => (b.lastFrame < a.lastFrame ? b : a))
+      if (this.isLaneFree(oldest)) {
+        bestLane = state.lanes.indexOf(oldest)
+        this.takeOverLane(state, itemId, bestLane)
+        return bestLane
+      }
     }
 
     this.assignItemToLane(state, itemId, bestLane)
@@ -909,10 +1005,18 @@ export class SharedVideoExtractorPool {
     state.lastUsed = performance.now()
   }
 
-  private async withSourceOperation<T>(state: SourceState, run: () => Promise<T>): Promise<T> {
+  private async withSourceOperation<T>(
+    state: SourceState,
+    itemId: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
     state.activeOperations += 1
     this.touchSource(state)
     state.lastFrame = this.currentFrame
+    // Before anything is awaited: both sides of a transition ask at once, and
+    // the incoming one picks a lane knowing the outgoing one still reads its own.
+    const assigned = state.lanes[state.itemLaneById.get(itemId) ?? -1]
+    if (assigned) assigned.lastFrame = this.currentFrame
     this.frameRead = true
     this.notifyStatsChanged()
     try {

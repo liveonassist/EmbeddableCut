@@ -32,6 +32,13 @@ interface MediabunnySink {
   ): AsyncGenerator<MediabunnySample | null, void, unknown>
 }
 
+interface MediabunnyPacketSink {
+  getKeyPacket(
+    timestamp: number,
+    options: { verifyKeyPackets: boolean },
+  ): Promise<{ data: Uint8Array } | null>
+}
+
 interface MediabunnySample {
   timestamp: number
   duration?: number
@@ -58,6 +65,8 @@ interface MediabunnyInput {
 
 interface MediabunnyVideoTrack {
   duration: number
+  codec: string | null
+  getDecoderConfig(): Promise<VideoDecoderConfig | null>
   getFirstTimestamp(): Promise<number>
   getFirstTimestampOrNull(): Promise<number | null>
   displayWidth: number
@@ -192,14 +201,39 @@ export async function openVideoSource(
   }
 }
 
+/** Whether an H.264 packet's picture is an IDR, which nothing after it refers past. */
+function isAvcIdr(data: Uint8Array, config: VideoDecoderConfig | null): boolean {
+  const isIdr = (offset: number) => (data[offset]! & 0x1f) === 5
+  if (!config?.description) {
+    for (let i = 0; i + 3 < data.length; i += 1) {
+      if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1 && isIdr(i + 3)) return true
+    }
+    return false
+  }
+  // avcC: each NAL unit follows its length, whose own size the fifth byte holds.
+  const { description } = config
+  const avcC = ArrayBuffer.isView(description)
+    ? new Uint8Array(description.buffer, description.byteOffset, description.byteLength)
+    : new Uint8Array(description)
+  const lengthSize = (avcC[4]! & 3) + 1
+  for (let at = 0; at + lengthSize < data.length;) {
+    let length = 0
+    for (let i = 0; i < lengthSize; i += 1) length = length * 256 + data[at + i]!
+    if (isIdr(at + lengthSize)) return true
+    at += lengthSize + length
+  }
+  return false
+}
+
 export class VideoFrameExtractor {
   private static readonly TIMESTAMP_EPSILON = 1e-4
   private static readonly LOOKAHEAD_TOLERANCE_SECONDS = 0.05
   private static readonly STREAM_BACKTRACK_SECONDS = 1.0
   /** Forward jump threshold: restart stream instead of reading through samples */
-  private static readonly FORWARD_JUMP_RESTART_SECONDS = 3.0
+  static readonly FORWARD_JUMP_RESTART_SECONDS = 3.0
 
   private sink: MediabunnySink | null = null
+  private packetSink: MediabunnyPacketSink | null = null
   private input: MediabunnyInput | null = null
   /** Whether this extractor opened `input`, and so disposes it. */
   private ownsInput = false
@@ -281,6 +315,10 @@ export class VideoFrameExtractor {
 
       this.sink = new mb.VideoSampleSink(
         this.videoTrack as unknown as ConstructorParameters<typeof mb.VideoSampleSink>[0],
+      )
+
+      this.packetSink = new mb.EncodedPacketSink(
+        this.videoTrack as unknown as ConstructorParameters<typeof mb.EncodedPacketSink>[0],
       )
 
       this.ready = true
@@ -448,21 +486,21 @@ export class VideoFrameExtractor {
     // Mediabunny's timestamp-based path can flush decoders at GOP boundaries;
     // for some files that leads to repeated "key frame required after flush".
     if (!this.sampleIterator) {
-      this.resetSampleIterator(timestamp, 'init')
+      await this.resetSampleIterator(timestamp, 'init')
     } else if (
       this.lastRequestedTimestamp !== null &&
       timestamp + VideoFrameExtractor.TIMESTAMP_EPSILON < this.lastRequestedTimestamp &&
       !this.currentSampleCoversTimestamp(timestamp)
     ) {
       // Timeline time moved backward for this clip. Restart stream.
-      this.resetSampleIterator(timestamp, 'backward')
+      await this.resetSampleIterator(timestamp, 'backward')
     } else if (
       this.lastRequestedTimestamp !== null &&
       timestamp - this.lastRequestedTimestamp > VideoFrameExtractor.FORWARD_JUMP_RESTART_SECONDS
     ) {
       // Large forward jump — restart stream at new position instead of reading
       // through hundreds of samples. Faster than sequential iteration.
-      this.resetSampleIterator(timestamp, 'backward')
+      await this.resetSampleIterator(timestamp, 'backward')
     }
 
     this.lastRequestedTimestamp = timestamp
@@ -541,18 +579,23 @@ export class VideoFrameExtractor {
     return this.nextSample
   }
 
-  private resetSampleIterator(
+  private async resetSampleIterator(
     startTimestamp: number,
     reason: 'init' | 'backward' | 'recover',
-  ): void {
+  ): Promise<void> {
     this.closeStreamState()
-    if (!this.sink) return
+    const generation = this.streamGeneration
+    const startsAtIdr = await this.decodesFromIdr(startTimestamp)
+    if (!this.sink || generation !== this.streamGeneration) return
 
-    // Use keyframe index for precise backtrack; fall back to fixed 1.0s.
-    // The index holds source times.
-    const adaptiveStart = getAdaptiveStreamStart(this.src, startTimestamp - this.timeOrigin)
-    const streamStart =
-      adaptiveStart !== null
+    // Otherwise use keyframe index for precise backtrack; fall back to fixed
+    // 1.0s. The index holds source times.
+    const adaptiveStart = startsAtIdr
+      ? null
+      : getAdaptiveStreamStart(this.src, startTimestamp - this.timeOrigin)
+    const streamStart = startsAtIdr
+      ? startTimestamp + VideoFrameExtractor.TIMESTAMP_EPSILON
+      : adaptiveStart !== null
         ? adaptiveStart + this.timeOrigin
         : Math.max(this.timeOrigin, startTimestamp - VideoFrameExtractor.STREAM_BACKTRACK_SECONDS)
     if (reason === 'recover') {
@@ -568,6 +611,28 @@ export class VideoFrameExtractor {
     this.sampleIterator = this.sink.samples(streamStart, Infinity)
     this.iteratorDone = false
     this.lastRequestedTimestamp = null
+  }
+
+  /**
+   * Whether the key packet the frame at `timestamp` decodes from is an H.264
+   * IDR, so a stream may start at the frame itself: from an earlier start,
+   * mediabunny decodes the group of pictures before it too. An open GOP's key
+   * packet isn't one, and keeps the earlier start (`getAdaptiveStreamStart`).
+   */
+  private async decodesFromIdr(timestamp: number): Promise<boolean> {
+    if (this.videoTrack?.codec !== 'avc' || !this.packetSink) return false
+    try {
+      const [packet, config] = await Promise.all([
+        this.packetSink.getKeyPacket(timestamp + VideoFrameExtractor.TIMESTAMP_EPSILON, {
+          verifyKeyPackets: true,
+        }),
+        this.videoTrack.getDecoderConfig(),
+      ])
+      return packet !== null && isAvcIdr(packet.data, config)
+    } catch {
+      // The stream reads the same packets, and reports what's wrong with them.
+      return false
+    }
   }
 
   private drawCurrentSample(
@@ -708,7 +773,7 @@ export class VideoFrameExtractor {
     }
 
     try {
-      this.resetSampleIterator(timestamp, 'recover')
+      await this.resetSampleIterator(timestamp, 'recover')
       await this.ensureSampleForTimestamp(timestamp, shouldContinue)
       return this.currentSample !== null
     } catch (recoveryError) {
@@ -899,6 +964,7 @@ export class VideoFrameExtractor {
       // Ignore dispose errors
     }
     this.sink = null
+    this.packetSink = null
     this.input = null
     this.videoTrack = null
     this.ready = false

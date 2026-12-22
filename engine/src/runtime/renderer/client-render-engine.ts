@@ -89,8 +89,10 @@ import { shouldUseScrubbingFrameCache } from './render-path-optimizer'
 import { resolveReverseConformedVideoItem } from '@/shared/utils/reverse-conform-item'
 import {
   applyRenderTimelineSpan,
+  getItemRenderTimelineSpan,
   resolveCompositionSourceFrame,
   resolveTransitionRenderTimelineSpan,
+  resolveVideoRenderSourceTimeSeconds,
 } from './render-span'
 import {
   itemHasEnabledGpuEffect,
@@ -236,6 +238,8 @@ const ISOLATED_SEEK_WORKER_WAIT_MS = 900
 /** EmbeddableCut: sources an export keeps open, and opens at once. */
 const EXPORT_MAX_ACTIVE_SOURCES = 8
 const SOURCE_INIT_CONCURRENCY = 8
+/** EmbeddableCut: how long before a video first shows an export starts decoding it. */
+const EXPORT_READ_AHEAD_SECONDS = 1.5
 
 export interface VideoPreloadPlan {
   priorityItemIds: string[]
@@ -2198,6 +2202,61 @@ export async function createCompositionRenderer(
     return failures
   }
 
+  /** The timeline's videos an export hasn't reached, the next one to show last. */
+  let videosAhead: Array<{ item: VideoItem; from: number; sourceTime: number }> | null = null
+  let readingAhead = false
+
+  const collectVideosAhead = (): NonNullable<typeof videosAhead> => {
+    const windowByIncomingClip = new Map(
+      input.renderPlan.transitionWindows.map((window) => [window.rightClip.id, window]),
+    )
+    const videos: NonNullable<typeof videosAhead> = []
+    for (const track of input.tracks) {
+      if (!input.visibleTrackIds.has(track.id)) continue
+      for (const item of track.items ?? []) {
+        // A reversed clip decodes in windows of its own.
+        if (item.type !== 'video' || item.isReversed) continue
+        const window = windowByIncomingClip.get(item.id)
+        const span = window
+          ? resolveTransitionRenderTimelineSpan(
+              item,
+              { transitionStart: window.startFrame, transitionEnd: window.endFrame },
+              fps,
+            )
+          : getItemRenderTimelineSpan(item)
+        const sourceTime = resolveVideoRenderSourceTimeSeconds(item, span, span.from, fps)
+        videos.push({ item, from: span.from, sourceTime })
+      }
+    }
+    return videos.sort((a, b) => b.from - a.from)
+  }
+
+  /**
+   * Starts decoding the next video an export will show, one at a time: opening
+   * its decoder and decoding from its keyframe otherwise held up the frame it
+   * first shows in.
+   */
+  const readNextVideoAhead = (frame: number): void => {
+    if (rendererMode !== 'export' || frameMedia || readingAhead) return
+    videosAhead ??= collectVideosAhead()
+    let next = videosAhead.at(-1)
+    while (next && (next.from <= frame || !isPrewarmDecodeEligible(next.item.id))) {
+      videosAhead.pop()
+      next = videosAhead.at(-1)
+    }
+    if (!next || next.from > frame + EXPORT_READ_AHEAD_SECONDS * fps) return
+    videosAhead.pop()
+    const src = videoSourceByItemId.get(next.item.id)
+    if (!src) return
+    readingAhead = true
+    void sharedVideoExtractors
+      .readAhead(next.item.id, src, next.sourceTime, () => !isDisposed)
+      .catch((error) => getLog().debug('Reading ahead failed', { itemId: next.item.id, error }))
+      .finally(() => {
+        readingAhead = false
+      })
+  }
+
   /** Notifies onPriorityMediaReady once; warns (never throws) on callback failure. */
   const createPriorityReadyNotifier = (onPriorityMediaReady?: () => void): (() => void) => {
     let notified = false
@@ -2908,6 +2967,7 @@ export async function createCompositionRenderer(
       // EmbeddableCut: so the pool keeps every source a frame shows.
       sharedVideoExtractors.beginFrame()
       await runWithFrameItems(() => frameRenderPass.run(frame))
+      readNextVideoAhead(frame)
       releaseUnusedStills()
     },
 
@@ -2945,6 +3005,7 @@ export async function createCompositionRenderer(
       if (gpu.isStale()) throw new Error('The GPU device was lost during the render')
       if (!sharedPreviewExtractorLease) sharedVideoExtractors.beginFrame()
       const composite = await runWithFrameItems(() => frameRenderPass.runGpu(frame))
+      readNextVideoAhead(frame)
       itemRenderContext.gpuMediaUploads.endFrame()
       releaseUnusedStills()
       return composite
@@ -3209,6 +3270,7 @@ export async function createCompositionRenderer(
       )
       liveTransitionRenderPlan = input.renderPlan
       liveTransitionRenderPlanRevision = -1
+      videosAhead = null
       for (const itemId of lastLiveItemById.keys()) {
         if (!input.expressionItemsById.has(itemId)) lastLiveItemById.delete(itemId)
       }

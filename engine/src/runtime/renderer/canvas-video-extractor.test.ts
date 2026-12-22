@@ -113,4 +113,39 @@ describe('VideoFrameExtractor lifecycle', () => {
     expect(internals.drawFailureCount).toBe(0)
     expect(internals.lastFailureKind).toBe('none')
   })
+
+  it('starts a stream at the frame itself only where its key packet is an H.264 IDR', async () => {
+    // avcC with four-byte lengths, as MP4 stores H.264; without it, Annex B.
+    const avcC = new Uint8Array([1, 0x64, 0, 0x28, 0xff])
+    const idr = [0, 0, 0, 2, 0x65, 0x88]
+    const recoveryPoint = [0, 0, 0, 2, 0x06, 0x06]
+    const slice = [0, 0, 0, 2, 0x41, 0x9a]
+    for (const [codec, description, data, start] of [
+      ['avc', avcC, [...recoveryPoint, ...idr], 5.0001],
+      ['avc', avcC, [...recoveryPoint, ...slice], 4],
+      ['avc', undefined, [0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x65, 0x88], 5.0001],
+      ['avc', undefined, [0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x41, 0x9a], 4],
+      ['hevc', avcC, idr, 4],
+    ] as const) {
+      const extractor = new VideoFrameExtractor('blob:test', 'test-item')
+      const samples = vi.fn((_start: number) => ({
+        next: async () => ({ value: undefined, done: true }),
+        return: async () => ({ value: undefined, done: true }),
+      }))
+      Object.assign(extractor, {
+        ready: true,
+        duration: 10,
+        sink: { samples },
+        packetSink: { getKeyPacket: async () => ({ data: new Uint8Array(data) }) },
+        videoTrack: {
+          codec,
+          getDecoderConfig: async () => ({ codec: 'avc1.640028', description }),
+        },
+      })
+
+      await extractor.captureFrame(5)
+
+      expect(samples.mock.calls[0]![0]).toBeCloseTo(start, 6)
+    }
+  })
 })

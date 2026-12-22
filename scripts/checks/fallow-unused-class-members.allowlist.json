@@ -17,11 +17,6 @@
       "members": [
         {
           "parentName": "VideoFrameExtractor",
-          "memberName": "captureFrame",
-          "kind": "class_method"
-        },
-        {
-          "parentName": "VideoFrameExtractor",
           "memberName": "drawFrameWithCapture",
           "kind": "class_method"
         },

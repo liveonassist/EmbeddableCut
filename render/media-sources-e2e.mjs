@@ -526,6 +526,32 @@ check(
   },
 )
 
+check('pieces of one source read on across cuts, whatever its groups of pictures', async () => {
+  for (const [name, x264] of [
+    ['closed', 'keyint=30:min-keyint=30:scenecut=0:bframes=3'],
+    ['open', 'open-gop=1:keyint=30:min-keyint=30:scenecut=0:bframes=3'],
+  ]) {
+    const file = await source(`pieces-${name}`, {
+      seconds: 12,
+      video: ['-c:v', 'libx264', '-x264-params', x264],
+    })
+    // A split, a jump ahead, a step back, a far jump, one back to near the first, and a gap.
+    const starts = [1, 1.5, 2.6, 2.4, 9, 3.2, 6]
+    const clips = starts.map((start, n) => ({
+      from: n * 15 + (n === 6 ? 40 : 0),
+      frames: 15,
+      start,
+    }))
+    const run = await render(
+      `pieces-${name}`,
+      clips.map((c, n) => clip(`c${n}`, c)),
+      { src: [file, { seconds: 12 }] },
+    )
+    assert.equal(run.code, 0, run.stderr)
+    await assertFrames(run.out, clips, await frameTimes(file))
+  }
+})
+
 check('a clip at another speed keeps its sound with its picture', async () => {
   const file = await source('speed', { seconds: 12 })
   for (const speed of [2, 0.5]) {

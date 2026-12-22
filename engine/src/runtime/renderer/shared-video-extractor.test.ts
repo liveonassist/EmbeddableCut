@@ -29,34 +29,53 @@ vi.mock('./canvas-video-extractor', () => ({
     extractorState.opened.push(opened)
     return opened
   }),
-  VideoFrameExtractor: vi.fn(function VideoFrameExtractorMock(
-    this: Record<string, unknown>,
-    src: string,
-    _id: string,
-    options: { openSource?: () => Promise<unknown> } = {},
-  ) {
-    const instance = {
-      src,
-      init: vi.fn(async () => (await options.openSource?.()) !== null),
-      drawFrame: vi.fn(async () => true),
-      drawFrameWithCapture: vi.fn(async () => ({
-        success: true,
-        capturedFrame: null,
-        capturedSourceTime: 0,
-      })),
-      captureFrame: vi.fn(async () => ({ success: true, frame: null, sourceTime: 0 })),
-      getLastFailureKind: vi.fn(() => 'none'),
-      getDimensions: vi.fn(() => ({ width: 1920, height: 1080 })),
-      getDuration: vi.fn(() => 120),
-      prewarmBatch: vi.fn(async () => 1),
-      isBatchPrewarmAvailable: vi.fn(() => true),
-      closeStream: vi.fn(),
-      dispose: vi.fn(),
-    }
-    extractorState.instances.push(instance)
-    Object.assign(this, instance)
-  }),
+  VideoFrameExtractor: Object.assign(
+    vi.fn(function VideoFrameExtractorMock(
+      this: Record<string, unknown>,
+      src: string,
+      _id: string,
+      options: { openSource?: () => Promise<unknown> } = {},
+    ) {
+      const instance = {
+        src,
+        init: vi.fn(async () => (await options.openSource?.()) !== null),
+        drawFrame: vi.fn(async () => true),
+        drawFrameWithCapture: vi.fn(async () => ({
+          success: true,
+          capturedFrame: null,
+          capturedSourceTime: 0,
+        })),
+        captureFrame: vi.fn(async () => ({ success: true, frame: null, sourceTime: 0 })),
+        getLastFailureKind: vi.fn(() => 'none'),
+        getDimensions: vi.fn(() => ({ width: 1920, height: 1080 })),
+        getDuration: vi.fn(() => 120),
+        prewarmBatch: vi.fn(async () => 1),
+        isBatchPrewarmAvailable: vi.fn(() => true),
+        closeStream: vi.fn(),
+        dispose: vi.fn(),
+      }
+      extractorState.instances.push(instance)
+      Object.assign(this, instance)
+    }),
+    { FORWARD_JUMP_RESTART_SECONDS: 3 },
+  ),
 }))
+
+/** The source times each lane was asked for, in the order the lanes opened. */
+const timesByLane = () =>
+  extractorState.instances.map((instance) => instance.drawFrame.mock.calls.map((call) => call[1]))
+
+/** Draws `[itemId, sourceTime]` reads of one source, all at once, as a frame does. */
+async function drawFrameOf(pool: SharedVideoExtractorPool, reads: Array<[string, number]>) {
+  pool.beginFrame()
+  await Promise.all(
+    reads.map(([itemId, time]) =>
+      pool
+        .getOrCreateItemExtractor(itemId, 'blob:source')
+        .drawFrame({} as CanvasRenderingContext2D, time, 0, 0, 1, 1),
+    ),
+  )
+}
 
 describe('SharedVideoExtractorPool', () => {
   beforeEach(() => {
@@ -159,6 +178,140 @@ describe('SharedVideoExtractorPool', () => {
 
     expect(timesRead(0)).toEqual([0, 0, 1, 2, 3, 3])
     expect(timesRead(1)).toEqual([8, 9])
+  })
+
+  it('reads on from the lane a finished piece left, at each cut of an export', async () => {
+    const pool = new SharedVideoExtractorPool({ purpose: 'export' })
+
+    // A split, a jump within the reach of a lane, one past it, and one back.
+    for (const read of [
+      ['a', 0],
+      ['a', 1],
+      ['b', 1.1],
+      ['c', 4],
+      ['d', 9],
+      ['e', 5],
+    ] as Array<[string, number]>) {
+      await drawFrameOf(pool, [read])
+    }
+
+    expect(timesByLane()).toEqual([[0, 1, 1.1, 4, 5], [9]])
+  })
+
+  it('leaves the outgoing clip of a transition its lane, whichever side asks first', async () => {
+    const pool = new SharedVideoExtractorPool({ purpose: 'export' })
+
+    await drawFrameOf(pool, [['out', 1]])
+    await drawFrameOf(pool, [
+      ['in', 2],
+      ['out', 1.1],
+    ])
+    await drawFrameOf(pool, [
+      ['out', 1.2],
+      ['in', 2.1],
+    ])
+    await drawFrameOf(pool, [['in', 2.2]])
+    // The next one reads on from the lane the first clip left.
+    await drawFrameOf(pool, [
+      ['in', 2.3],
+      ['next', 3],
+    ])
+
+    expect(timesByLane()).toEqual([
+      [1, 1.1, 1.2, 3],
+      [2, 2.1, 2.2, 2.3],
+    ])
+  })
+
+  it('takes the lane unread longest once every lane is open', async () => {
+    const pool = new SharedVideoExtractorPool({ purpose: 'export', maxLanesPerSource: 2 })
+
+    for (const [frame, time] of [0, 50, 100, 20].entries()) {
+      await drawFrameOf(pool, [[`item-${frame}`, time]])
+    }
+
+    expect(timesByLane()).toEqual([
+      [0, 100],
+      [50, 20],
+    ])
+  })
+
+  it('keeps each clip its lane as the preview scrubs back and forth over a cut', async () => {
+    const pool = new SharedVideoExtractorPool()
+
+    for (const [itemId, time] of [
+      ['a', 0.9],
+      ['a', 1],
+      ['b', 1.1],
+      ['b', 1.2],
+      ['b', 1.3],
+      ['a', 1],
+      ['a', 0.9],
+      ['a', 1],
+      ['b', 1.1],
+    ] as Array<[string, number]>) {
+      await drawFrameOf(pool, [[itemId, time]])
+    }
+
+    expect(timesByLane()).toEqual([
+      [0.9, 1, 1, 0.9, 1],
+      [1.1, 1.2, 1.3, 1.1],
+    ])
+  })
+
+  it('reads ahead on a lane of its own, only where none reads on and one is spare', async () => {
+    const pool = new SharedVideoExtractorPool({ purpose: 'export', maxLanesPerSource: 2 })
+    const readAhead = (itemId: string, time: number) => {
+      pool.getOrCreateItemExtractor(itemId, 'blob:source')
+      return pool.readAhead(itemId, 'blob:source', time, () => true)
+    }
+    const timesReadAhead = () =>
+      extractorState.instances.map((instance) =>
+        instance.captureFrame.mock.calls.map((call) => call[0]),
+      )
+
+    await drawFrameOf(pool, [['a', 1]])
+    await readAhead('split', 2)
+    expect(timesReadAhead()).toEqual([[]])
+
+    await readAhead('far', 30)
+    expect(timesReadAhead()).toEqual([[], [30]])
+    await drawFrameOf(pool, [['far', 30]])
+    expect(timesByLane()).toEqual([[1], [30]])
+
+    await drawFrameOf(pool, [
+      ['a', 1.1],
+      ['far', 30.1],
+    ])
+    await readAhead('later', 60)
+    expect(timesReadAhead()).toEqual([[], [30]])
+  })
+
+  it('opens no source to read ahead past the bound the last frames fill', async () => {
+    const pool = new SharedVideoExtractorPool({ purpose: 'export', maxActiveSources: 2 })
+    const ctx = {} as CanvasRenderingContext2D
+    const shown = ['blob:first', 'blob:second'].map((src, index) =>
+      pool.getOrCreateItemExtractor(`item-${index}`, src),
+    )
+    pool.getOrCreateItemExtractor('next', 'blob:next')
+
+    pool.beginFrame()
+    for (const source of shown) await source.drawFrame(ctx, 0, 0, 0, 1, 1)
+    await pool.readAhead('next', 'blob:next', 5, () => true)
+
+    expect(extractorState.opened.map(({ src }) => src)).toEqual(['blob:first', 'blob:second'])
+  })
+
+  it('restarts the stream a failed read ahead leaves, for the read that reports it', async () => {
+    const pool = new SharedVideoExtractorPool({ purpose: 'export' })
+    const item = pool.getOrCreateItemExtractor('item', 'blob:source')
+    await item.init()
+    const [lane] = extractorState.instances
+    lane!.captureFrame.mockResolvedValueOnce({ success: false, frame: null, sourceTime: null })
+
+    await pool.readAhead('item', 'blob:source', 5, () => true)
+
+    expect(lane!.closeStream).toHaveBeenCalledOnce()
   })
 
   it('keeps registered sources allocation-free until one is initialized', async () => {
