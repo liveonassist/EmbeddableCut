@@ -46,6 +46,9 @@ import {
   shouldHoldPreviewGpuEffectFrame,
 } from '../frame-source-policy'
 import type { CaptureFrameResult } from '../canvas-video-extractor'
+import type { MediaTexture } from '../gpu-media-uploads'
+import type { VideoFrameSource } from '../shared-video-extractor'
+import { acquireScratchCanvas, releaseScratchCanvas } from '../scratch-canvas-pool'
 import type {
   GpuBitmapMaskTextureCacheEntry,
   GpuTextTextureCacheEntry,
@@ -84,6 +87,8 @@ import {
   type SubCompLayerMode,
 } from './gpu-subcomp-layer-policy'
 import {
+  isSubCompChildDrawnOnCanvas,
+  isSubCompDrawnAsOnCanvas,
   resolveSubCompChildLayerWrites,
   resolveSubCompChildLayers,
   type SubCompChildLayer,
@@ -157,7 +162,7 @@ function renderGpuTextureParticipantToTexture(
   options?: GpuParticipantRenderOptions,
 ): boolean {
   const { media, participant } = prepared
-  if (media.kind !== 'text' && media.kind !== 'composition') return false
+  if (media.kind !== 'text' && media.kind !== 'composition' && media.kind !== 'drawn') return false
 
   const isComposition = media.kind === 'composition'
   return (
@@ -228,6 +233,7 @@ function renderPreparedGpuParticipantToTexture(
       return renderGpuShapeParticipantToTexture(prepared, rctx, outputTexture, options)
     case 'text':
     case 'composition':
+    case 'drawn':
       return renderGpuTextureParticipantToTexture(prepared, rctx, outputTexture, options)
     case 'media':
       return renderGpuSourceParticipantToTexture(prepared, rctx, outputTexture, options)
@@ -281,11 +287,13 @@ export async function renderItemGpuEffectsToTexture(
   renderSpan?: RenderTimelineSpan,
 ): Promise<boolean> {
   if (!rctx.gpuPipeline || !rctx.gpuMediaPipeline) return false
-  if (item.type !== 'video' && item.type !== 'image') return false
 
   const enabledEffects = effects.filter((effect) => effect.enabled)
   // EmbeddableCut: plain media takes this path too; see rendersPlainMediaOnGpu.
-  if (enabledEffects.length === 0 && !rendersPlainMediaOnGpu(item, rctx)) return false
+  if (!rendersPlainMediaOnGpu(item, rctx)) {
+    if (item.type !== 'video' && item.type !== 'image') return false
+    if (enabledEffects.length === 0) return false
+  }
   if (enabledEffects.some((effect) => effect.effect.type !== 'gpu-effect')) return false
   if (item.type === 'video' && rctx.renderMode === 'preview') {
     notePreviewVideoShownSize(
@@ -313,7 +321,11 @@ export async function renderItemGpuEffectsToTexture(
     effects: enabledEffects,
     renderSpan: renderSpan ?? getItemRenderTimelineSpan(item),
   }
-  const prepared = await prepareGpuMediaParticipant(participant, frame, rctx)
+  const prepared = await prepareGpuMediaParticipant(
+    participant,
+    frame,
+    item.type === 'composition' ? { ...rctx, matchesCanvas: true } : rctx,
+  )
   if (!prepared) return false
 
   try {
@@ -1037,14 +1049,64 @@ async function resolveGpuVideoParticipantSource(
     return null
   }
 
+  const reversed = await resolveGpuReversedVideoSource(participant, frame, extractor, rctx)
+  if (reversed) return reversed
   const uploaded = await resolveGpuUploadedVideoSource(extractor, sourceTime, item, rctx)
   if (uploaded) return uploaded
   return resolveGpuCapturedVideoSource(await extractor.captureFrame(sourceTime), item)
 }
 
+/** A reversed clip's frame out of the window decoded for it, or null to capture it alone. */
+async function resolveGpuReversedVideoSource(
+  participant: TransitionParticipantRenderState<VideoItem>,
+  frame: number,
+  extractor: VideoFrameSource,
+  rctx: ItemRenderContext,
+): Promise<ResolvedGpuMediaParticipantSource | null> {
+  const { item, renderSpan } = participant
+  const cache = rctx.reverseVideoFrameCache
+  if (!item.isReversed || !cache) return null
+  const uploads = rctx.gpuMediaUploads
+  const cached = await cache.getFrame({
+    item,
+    extractor,
+    frame,
+    renderSpan,
+    fps: rctx.fps,
+    raw: Boolean(uploads) && typeof VideoFrame !== 'undefined',
+    lookAhead: !rctx.allowPredecodedVideoFrames,
+  })
+  if (!cached) return null
+  if (!cached.raw) {
+    const source = resolveGpuCapturedVideoSource(
+      { success: true, frame: cached.frame, sourceTime: null },
+      item,
+    )
+    return source && { ...source, close: undefined }
+  }
+  const uploaded = await uploads!.uploadFrame(cached.frame as VideoFrame, cached.rotation)
+  if (uploaded) return toGpuVideoSource(uploaded, item)
+  cache.useBitmaps(item.id)
+  return resolveGpuReversedVideoSource(participant, frame, extractor, rctx)
+}
+
+function toGpuVideoSource(
+  uploaded: MediaTexture,
+  item: VideoItem,
+): ResolvedGpuMediaParticipantSource {
+  return {
+    kind: 'media',
+    item,
+    texture: uploaded.texture,
+    sourceWidth: uploaded.width,
+    sourceHeight: uploaded.height,
+    close: uploaded.release,
+  }
+}
+
 /** The decoded frame itself, converted on the GPU, where the renderer uploads frames that way. */
 async function resolveGpuUploadedVideoSource(
-  extractor: NonNullable<ReturnType<ItemRenderContext['videoExtractors']['get']>>,
+  extractor: VideoFrameSource,
   sourceTime: number,
   item: VideoItem,
   rctx: ItemRenderContext,
@@ -1059,15 +1121,7 @@ async function resolveGpuUploadedVideoSource(
   }
   try {
     const uploaded = await uploads.uploadFrame(frame, captured.rotation ?? 0)
-    if (!uploaded) return null
-    return {
-      kind: 'media',
-      item,
-      texture: uploaded.texture,
-      sourceWidth: uploaded.width,
-      sourceHeight: uploaded.height,
-      close: uploaded.release,
-    }
+    return uploaded && toGpuVideoSource(uploaded, item)
   } finally {
     frame.close()
   }
@@ -1325,6 +1379,11 @@ async function resolveGpuCompositionParticipantSource(
   const renderScale = getCanvasRenderScale(rctx.canvasSettings)
   const width = Math.max(2, Math.ceil(participant.item.compositionWidth * renderScale.x))
   const height = Math.max(2, Math.ceil(participant.item.compositionHeight * renderScale.y))
+  if (rctx.matchesCanvas) {
+    // Content larger than the device's textures fits a 2D canvas.
+    const maxDimension = rctx.gpuPipeline.getDevice().limits.maxTextureDimension2D
+    if (width > maxDimension || height > maxDimension) return null
+  }
   const gpuCompositionStack = new Set(rctx.gpuCompositionStack)
   gpuCompositionStack.add(participant.item.compositionId)
   const directTexture = await renderGpuSubCompChildrenToTexture(
@@ -1344,7 +1403,7 @@ async function resolveGpuCompositionParticipantSource(
       sourceWidth: width,
       sourceHeight: height,
       texture: directTexture,
-      close: () => directTexture.destroy(),
+      close: () => releaseGpuScratchTexture(rctx, directTexture),
     }
   }
   return null
@@ -1413,6 +1472,19 @@ async function renderGpuSubCompChildrenToTexture(
     areChildMasksSupported: areGpuSubCompMasksSupported,
   })
   if (!childLayers) return null
+  if (
+    rctx.matchesCanvas &&
+    !isSubCompDrawnAsOnCanvas({
+      item: participant.item,
+      transform: participant.transform,
+      layers: childLayers,
+      opaque: occlusionCutoffOrder !== null,
+      content: { width, height },
+      canvas: rctx.canvasSettings,
+    })
+  ) {
+    return null
+  }
   return renderSubCompChildLayers({
     gpuPipeline,
     layers: childLayers,
@@ -1426,7 +1498,7 @@ async function renderGpuSubCompChildrenToTexture(
 /**
  * Composites every planned child layer into one output texture, in plan order:
  * the first layer clears the target, the rest blend over it. Any failure
- * destroys the texture before the caller falls back.
+ * releases the texture before the caller falls back.
  */
 async function renderSubCompChildLayers(input: {
   gpuPipeline: NonNullable<ItemRenderContext['gpuPipeline']>
@@ -1436,47 +1508,80 @@ async function renderSubCompChildLayers(input: {
   width: number
   height: number
 }): Promise<GPUTexture | null> {
-  const texture = input.gpuPipeline.getDevice().createTexture({
-    size: { width: input.width, height: input.height },
-    format: 'rgba8unorm',
-    usage:
-      GPUTextureUsage.TEXTURE_BINDING |
-      GPUTextureUsage.RENDER_ATTACHMENT |
-      GPUTextureUsage.COPY_DST,
-  })
+  const { rctx, localFrame } = input
+  const device = input.gpuPipeline.getDevice()
+  const texture = acquireGpuScratchTexture(rctx, device, input.width, input.height)
   const writes = resolveSubCompChildLayerWrites(input.layers.length)
+  let complete = false
   try {
     for (let index = 0; index < input.layers.length; index++) {
       const layer = input.layers[index]!
-      const prepared = await prepareGpuMediaParticipant(
-        layer.participant,
-        input.localFrame,
-        input.rctx,
-      )
-      if (!prepared) {
-        texture.destroy()
-        return null
+      const { participant } = layer
+      let prepared =
+        rctx.matchesCanvas && isSubCompChildDrawnOnCanvas(participant.item)
+          ? null
+          : await prepareGpuMediaParticipant(participant, localFrame, rctx)
+      if (!prepared && rctx.matchesCanvas) {
+        prepared = await drawSubCompChildOnCanvas(participant, localFrame, rctx, device)
       }
+      if (!prepared) return null
       try {
         const rendered = await renderPreparedGpuSubCompLayerToTexture(
           prepared,
-          input.rctx,
+          rctx,
           texture,
           layer.masks,
           writes[index]!,
         )
-        if (!rendered) {
-          texture.destroy()
-          return null
-        }
+        if (!rendered) return null
       } finally {
         prepared.media.close?.()
       }
     }
+    complete = true
     return texture
-  } catch (error) {
-    texture.destroy()
-    throw error
+  } finally {
+    if (!complete) releaseGpuScratchTexture(rctx, texture)
+  }
+}
+
+/** Draws a child, without its effects, on a 2D canvas and uploads it to composite with the rest. */
+async function drawSubCompChildOnCanvas(
+  participant: TransitionParticipantRenderState,
+  localFrame: number,
+  rctx: ItemRenderContext,
+  device: GPUDevice,
+): Promise<PreparedGpuMediaParticipant | null> {
+  const { width, height } = rctx.canvasSettings
+  const scratch = acquireScratchCanvas(width, height)
+  if (!scratch) return null
+  const { item, transform } = participant
+  try {
+    await rctx.renderItem(scratch.ctx, item, transform, localFrame, rctx)
+    const texture = acquireGpuScratchTexture(rctx, device, width, height)
+    copyImageToTexture(device, scratch.canvas, { texture }, { width, height })
+    const rect = { x: 0, y: 0, width, height }
+    return {
+      timelineTimeSeconds: localFrame / rctx.fps,
+      participant: { ...participant, transform: { ...transform, opacity: 1 } },
+      media: {
+        kind: 'drawn',
+        sourceWidth: width,
+        sourceHeight: height,
+        texture,
+        close: () => releaseGpuScratchTexture(rctx, texture),
+      },
+      sourceRect: rect,
+      destRect: rect,
+      transformRect: rect,
+      featherPixels: { left: 0, right: 0, top: 0, bottom: 0 },
+      cornerRadius: 0,
+      rotationRad: 0,
+      flipX: false,
+      flipY: false,
+    }
+  } finally {
+    releaseScratchCanvas(scratch.canvas)
   }
 }
 

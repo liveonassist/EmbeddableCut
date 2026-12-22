@@ -867,7 +867,11 @@ export class FrameRenderPass {
       frame,
       resolveFrameSceneState(frame),
     )
-    await ensureFrameGpuPipelines(hasAnyGpuEffects, activeTransitions.length > 0)
+    // A compound clip's children composite with the pipelines a transition's sides do.
+    const hasCompounds = renderTasks.some(
+      (task) => task.type === 'item' && task.item.type === 'composition',
+    )
+    await ensureFrameGpuPipelines(hasAnyGpuEffects, activeTransitions.length > 0 || hasCompounds)
 
     const itemRenderDeps: FrameItemRenderDeps = {
       frame,

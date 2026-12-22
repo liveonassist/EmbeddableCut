@@ -260,6 +260,10 @@ export interface ItemRenderContext {
 
   // Composition IDs currently resolving through the GPU subcomp path.
   gpuCompositionStack?: Set<string>
+
+  // Set while a compound clip is drawn for a frame composed on the GPU: a child
+  // the GPU draws unlike a 2D canvas is drawn on one and uploaded.
+  matchesCanvas?: boolean
 }
 
 /**
@@ -374,7 +378,16 @@ export type ResolvedGpuMediaParticipantSource =
 export type PreparedGpuMediaParticipant = {
   timelineTimeSeconds?: number
   participant: TransitionParticipantRenderState
-  media: ResolvedGpuMediaParticipantSource
+  media:
+    | ResolvedGpuMediaParticipantSource
+    | {
+        /** A whole layer already drawn at the output's size. */
+        kind: 'drawn'
+        sourceWidth: number
+        sourceHeight: number
+        texture: GPUTexture
+        close?: () => void
+      }
   sourceRect: GpuMediaRect
   destRect: GpuMediaRect
   transformRect: GpuMediaRect

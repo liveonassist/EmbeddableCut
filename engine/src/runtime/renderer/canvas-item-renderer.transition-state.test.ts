@@ -2755,30 +2755,13 @@ describe('renderTransitionToGpuTexture', () => {
     const leftTexture = createMockGpuTexture()
     const rightTexture = createMockGpuTexture()
     const subCompTexture = createDestroyableMockGpuTexture()
-    const bottomBaseTexture = createDestroyableMockGpuTexture()
-    const bottomEffectTexture = {
-      width: 640,
-      height: 360,
-      createView: vi.fn(),
-      destroy: vi.fn(),
-    } as unknown as GPUTexture
-    const bottomMaskTexture = {
-      width: 640,
-      height: 360,
-      createView: vi.fn(),
-      destroy: vi.fn(),
-    } as unknown as GPUTexture
     const outputTexture = { width: 1920, height: 1080 } as GPUTexture
     const device = {
-      createTexture: vi.fn().mockReturnValueOnce(subCompTexture),
+      createTexture: vi.fn(),
       queue: { copyExternalImageToTexture: vi.fn(), submit: vi.fn() },
     }
     const gpuScratchTexturePool = {
-      acquire: vi
-        .fn()
-        .mockReturnValueOnce(bottomBaseTexture)
-        .mockReturnValueOnce(bottomEffectTexture)
-        .mockReturnValueOnce(bottomMaskTexture),
+      acquire: vi.fn().mockReturnValueOnce(subCompTexture),
       release: vi.fn(),
     }
     const gpuPipeline = {
@@ -2846,11 +2829,11 @@ describe('renderTransitionToGpuTexture', () => {
         sourceHeight: 360,
       }),
     )
-    expect(gpuScratchTexturePool.acquire).not.toHaveBeenCalled()
-    expect(bottomBaseTexture.destroy).not.toHaveBeenCalled()
-    expect(bottomEffectTexture.destroy).not.toHaveBeenCalled()
-    expect(bottomMaskTexture.destroy).not.toHaveBeenCalled()
-    expect(subCompTexture.destroy).toHaveBeenCalledTimes(1)
+    // The compound's own texture only: the masked layer below takes none.
+    expect(gpuScratchTexturePool.acquire).toHaveBeenCalledTimes(1)
+    expect(gpuScratchTexturePool.release).toHaveBeenCalledWith(subCompTexture)
+    expect(device.createTexture).not.toHaveBeenCalled()
+    expect(subCompTexture.destroy).not.toHaveBeenCalled()
   })
 
   it('routes eligible shape participants through GPU shape textures without canvas rendering', async () => {

@@ -24,7 +24,7 @@ import { getAnimatedTransform } from '../canvas-keyframes'
 import { scalePartialTransformForCanvas } from '../canvas-render-scale'
 import type {
   ItemRenderContext,
-  ResolvedGpuMediaParticipantSource,
+  PreparedGpuMediaParticipant,
   TransitionParticipantRenderState,
 } from './types'
 import { applyAnimatedCropToItem, log } from './shared'
@@ -384,7 +384,7 @@ async function renderTransitionParticipantToTexture(
 
 function logTransitionGpuParticipantPath(
   participant: TransitionParticipantRenderState,
-  mediaKind: ResolvedGpuMediaParticipantSource['kind'] | null,
+  mediaKind: PreparedGpuMediaParticipant['media']['kind'] | null,
   path: 'gpu-direct' | 'canvas-rasterize',
   extra: Record<string, unknown> = {},
 ): void {

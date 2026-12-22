@@ -12,6 +12,7 @@ import {
 } from '../canvas-effects'
 import { getItemRenderTimelineSpan } from '../render-span'
 import {
+  isSubCompDrawnAsOnCanvas,
   resolveSubCompChildLayers,
   resolveSubCompChildLayerWrites,
 } from './gpu-subcomp-children-policy'
@@ -424,6 +425,55 @@ describe('resolveSubCompChildLayers', () => {
     expect(layers?.[0]?.participant.transform).toEqual(
       getAnimatedTransform(item, undefined, 6, CANVAS),
     )
+  })
+})
+
+describe('isSubCompDrawnAsOnCanvas', () => {
+  const content = { width: 640, height: 360 }
+  const drawn = (
+    children: Array<{ item?: Record<string, unknown>; masks?: FixtureMask[] }>,
+    options: { item?: Record<string, unknown>; opaque?: boolean; transform?: object } = {},
+  ) =>
+    isSubCompDrawnAsOnCanvas({
+      item: makeItem('compound', { type: 'composition', ...options.item }),
+      transform: {
+        x: 0,
+        y: 0,
+        ...content,
+        rotation: 0,
+        opacity: 1,
+        cornerRadius: 0,
+        ...options.transform,
+      },
+      layers: children.map(({ item, masks = [] }, index) => ({
+        participant: { item: makeItem(`child-${index}`, item) },
+        masks,
+      })) as Array<SubCompChildLayer<FixtureMask>>,
+      opaque: options.opaque ?? false,
+      content,
+      canvas: CANVAS,
+    })
+
+  it('leaves masked and blended children and a pinned compound to the 2D canvas', () => {
+    const opaque = { opaque: true }
+    expect(drawn([{}, {}], opaque)).toBe(true)
+    expect(drawn([{}, { masks: [{ trackOrder: 0, supported: true }] }], opaque)).toBe(false)
+    expect(drawn([{}, { item: { blendMode: 'multiply' } }], opaque)).toBe(false)
+    const cornerPin = {
+      topLeft: [8, 0],
+      topRight: [0, 0],
+      bottomRight: [0, 0],
+      bottomLeft: [0, 0],
+    }
+    expect(drawn([{}], { ...opaque, item: { cornerPin } })).toBe(false)
+  })
+
+  it('resamples only opaque content', () => {
+    for (const transform of [{ width: 320, height: 180 }, { rotation: 10 }, { x: 0.5 }]) {
+      expect(drawn([{}], { transform })).toBe(false)
+      expect(drawn([{}], { transform, opaque: true })).toBe(true)
+    }
+    expect(drawn([{}], { transform: { x: 40, opacity: 0.5 } })).toBe(true)
   })
 })
 

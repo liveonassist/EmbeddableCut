@@ -1054,14 +1054,13 @@ async function tryReverseFrameCache(
     frame,
     renderSpan: state.effectiveRenderSpan,
     fps: state.fps,
-    sourceFps: state.sourceFps,
-    speed: state.speed,
+    lookAhead: !rctx.allowPredecodedVideoFrames,
   })
   if (
     cachedReverseFrame &&
     drawTier2VideoFrame(
       ctx,
-      cachedReverseFrame,
+      cachedReverseFrame.frame,
       dims.width,
       dims.height,
       transform,

@@ -13,6 +13,7 @@
 import type { TimelineItem } from '@/types/timeline'
 import type { ItemEffect } from '@/types/effects'
 import { doesMaskAffectTrack } from '@/shared/utils/mask-scope'
+import { hasCornerPin } from '@/runtime/renderer/deps/composition-runtime-contract'
 import { getAnimatedTransform } from '../canvas-keyframes'
 import {
   combineEffects,
@@ -23,6 +24,7 @@ import { getItemRenderTimelineSpan } from '../render-span'
 import type {
   CanvasSettings,
   ItemRenderContext,
+  ItemTransform,
   SubCompRenderData,
   TransitionParticipantRenderState,
 } from './types'
@@ -236,4 +238,40 @@ export function resolveSubCompChildLayers<TMask extends SubCompChildMaskScope>(
   const candidates = collectSubCompChildCandidates(input)
   if (!candidates) return null
   return buildSubCompChildLayers(candidates, input)
+}
+
+/** The GPU's glyphs, strokes, outlines and pinned edges aren't a 2D canvas's. */
+export function isSubCompChildDrawnOnCanvas(item: TimelineItem): boolean {
+  return item.type === 'text' || item.type === 'shape' || hasCornerPin(item.cornerPin)
+}
+
+/**
+ * Whether a compound composited on the GPU comes out as a 2D canvas draws it,
+ * its children that don't drawn there first (`isSubCompChildDrawnOnCanvas`).
+ */
+export function isSubCompDrawnAsOnCanvas(input: {
+  item: TimelineItem
+  transform: ItemTransform
+  layers: ReadonlyArray<SubCompChildLayer<SubCompChildMaskScope>>
+  /** A child covers all of the content. */
+  opaque: boolean
+  content: { width: number; height: number }
+  canvas: { width: number; height: number }
+}): boolean {
+  const { item, transform, layers, opaque, content, canvas } = input
+  if (hasCornerPin(item.cornerPin)) return false
+  for (const { participant, masks } of layers) {
+    // The shape pipeline's masks feather and outline differently, and a 2D
+    // canvas ignores a child's blend mode.
+    if (masks.length > 0 || (participant.item.blendMode ?? 'normal') !== 'normal') return false
+  }
+  // Scaling straight alpha darkens the edges of what's transparent.
+  return (
+    opaque ||
+    (transform.width === content.width &&
+      transform.height === content.height &&
+      transform.rotation % 360 === 0 &&
+      Number.isInteger(canvas.width / 2 + transform.x - transform.width / 2) &&
+      Number.isInteger(canvas.height / 2 + transform.y - transform.height / 2))
+  )
 }

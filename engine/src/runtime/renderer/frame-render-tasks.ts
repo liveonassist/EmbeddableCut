@@ -243,9 +243,10 @@ export async function renderPreparedItem(
     itemRenderContext.gpuMediaPipeline &&
     renderMasks.length === 0 &&
     // EmbeddableCut: plain media too, when frames compose on the GPU or a 2D canvas would read video back (Firefox).
-    (combinedEffects.length > 0 || rendersPlainMediaOnGpu(effectiveItem, itemRenderContext)) &&
-    combinedEffects.every((effect) => effect.enabled && effect.effect.type === 'gpu-effect') &&
-    (effectiveItem.type === 'video' || effectiveItem.type === 'image')
+    (rendersPlainMediaOnGpu(effectiveItem, itemRenderContext) ||
+      (combinedEffects.length > 0 &&
+        (effectiveItem.type === 'video' || effectiveItem.type === 'image'))) &&
+    combinedEffects.every((effect) => effect.enabled && effect.effect.type === 'gpu-effect')
   if (canRenderDirectGpuEffects && gpu.texturePool) {
     const outputTexture = gpu.texturePool.acquire(canvasSettings.width, canvasSettings.height)
     let renderedDirect = false

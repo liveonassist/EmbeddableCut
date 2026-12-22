@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { ItemEffect } from '@/types/effects'
-import type { VideoItem } from '@/types/timeline'
+import type { CompositionItem, VideoItem } from '@/types/timeline'
 import type { ItemRenderContext } from './types'
 import { EffectsPipeline } from '@/infrastructure/gpu-effects/effects-pipeline'
 import { createGpuRenderPipelineMocks } from '@/infrastructure/gpu-test-helpers'
@@ -207,5 +207,54 @@ describe('renderItemGpuEffectsToTexture', () => {
 
     expect(rendered).toBe(false)
     expect(extractor.captureFrame).not.toHaveBeenCalled()
+  })
+
+  it('leaves an export’s compound larger than the device’s textures to the 2D canvas', async () => {
+    const child = { ...video('child'), effects: [] }
+    const compound = {
+      id: 'compound',
+      type: 'composition',
+      trackId: 'track',
+      from: 0,
+      durationInFrames: 300,
+      label: 'compound',
+      compositionId: 'content',
+      compositionWidth: 96,
+      compositionHeight: 48,
+    } as CompositionItem
+    const gpuScratchTexturePool = createMockGpuTexturePool()
+    const rctx = createItemRenderContext({
+      canvasSettings: { width: 32, height: 18, fps },
+      gpuPipeline: {
+        getDevice: () => ({ limits: { maxTextureDimension2D: 64 } }),
+      } as unknown as EffectsPipeline,
+      gpuMediaPipeline: {} as unknown as ItemRenderContext['gpuMediaPipeline'],
+      gpuMediaUploads: {} as unknown as ItemRenderContext['gpuMediaUploads'],
+      gpuScratchTexturePool,
+      subCompRenderData: new Map([
+        [
+          'content',
+          {
+            fps,
+            durationInFrames: 300,
+            sortedTracks: [{ order: 0, visible: true, items: [child] }],
+            keyframesMap: new Map(),
+          },
+        ],
+      ]),
+    })
+
+    const rendered = await renderItemGpuEffectsToTexture(
+      compound,
+      createItemTransform({ width: 32, height: 18 }),
+      [],
+      10,
+      rctx,
+      createMockGpuTexture(32, 18),
+      createMockGpuTexturePool(),
+    )
+
+    expect(rendered).toBe(false)
+    expect(gpuScratchTexturePool.acquire).not.toHaveBeenCalled()
   })
 })

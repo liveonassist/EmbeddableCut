@@ -327,6 +327,34 @@ const shape = (id, trackId, extra = {}) => ({
   ...extra,
 })
 
+const compound = (id, compositionId, trackId, extra = {}) => ({
+  id,
+  type: 'composition',
+  trackId,
+  from: 0,
+  durationInFrames: SECONDS * FPS,
+  label: id,
+  compositionId,
+  compositionWidth: WIDTH,
+  compositionHeight: HEIGHT,
+  ...extra,
+})
+
+/** What a compound clip holds. */
+const composition = (id, items, extra = {}) => ({
+  id,
+  name: id,
+  items,
+  tracks: [track('v1', 0)],
+  transitions: [],
+  keyframes: [],
+  fps: FPS,
+  width: WIDTH,
+  height: HEIGHT,
+  durationInFrames: SECONDS * FPS,
+  ...extra,
+})
+
 const gpuEffect = (gpuEffectType, params = {}) => ({
   id: gpuEffectType,
   enabled: true,
@@ -350,6 +378,7 @@ function project({
   items,
   transitions = [],
   keyframes = [],
+  compositions = [],
   background,
   width = WIDTH,
   height = HEIGHT,
@@ -363,7 +392,7 @@ function project({
     duration: SECONDS * FPS,
     schemaVersion: 1,
     metadata: { width, height, fps: FPS, ...(background ? { backgroundColor: background } : {}) },
-    timeline: { masterBusDb: 0, tracks, items, transitions, keyframes, compositions: [] },
+    timeline: { masterBusDb: 0, tracks, items, transitions, keyframes, compositions },
   }
 }
 
@@ -547,6 +576,154 @@ const PARITY = [
       ],
     }),
     frame: 10,
+  },
+  {
+    name: 'reversed video',
+    minPsnr: 46,
+    project: project({ items: [video('clip', 'bars', 'v1', { isReversed: true })] }),
+    frame: 12,
+  },
+  {
+    name: 'reversed video turned for display',
+    minPsnr: 49,
+    project: project({ items: [video('clip', 'quadrants', 'v1', { isReversed: true })] }),
+    frame: 5,
+  },
+  {
+    name: 'reversed 10-bit VP9 (the browser converts it)',
+    minPsnr: 50,
+    project: project({ items: [video('clip', 'bars-10bit', 'v1', { isReversed: true })] }),
+    frame: 12,
+  },
+  {
+    name: 'compound of one clip',
+    minPsnr: 46,
+    project: project({
+      items: [compound('compound', 'content', 'v1')],
+      compositions: [composition('content', [video('clip', 'bars', 'v1')])],
+    }),
+    frame: 12,
+  },
+  {
+    name: 'compound with a masked child',
+    minPsnr: 48,
+    project: project({
+      tracks: [track('v2', 0), track('v1', 1)],
+      items: [video('base', 'bars', 'v1'), compound('compound', 'content', 'v2')],
+      compositions: [
+        composition(
+          'content',
+          [
+            video('clip', 'mandelbrot', 'v1'),
+            shape('mask', 'm1', {
+              shapeType: 'star',
+              isMask: true,
+              maskType: 'alpha',
+              maskFeather: 6,
+              transform: { width: 180, height: 120 },
+            }),
+          ],
+          { tracks: [track('m1', 0), track('v1', 1)] },
+        ),
+      ],
+    }),
+    frame: 10,
+  },
+  {
+    name: 'compound with a title and shapes under an adjustment layer',
+    minPsnr: 48,
+    project: project({
+      items: [compound('compound', 'content', 'v1')],
+      compositions: [
+        composition(
+          'content',
+          [
+            video('clip', 'mandelbrot', 'v1'),
+            shape('star', 's1', {
+              shapeType: 'star',
+              strokeWidth: 4,
+              strokeColor: '#ff0000',
+              transform: { x: 60, y: 20, width: 120, height: 90, rotation: 8, opacity: 0.85 },
+            }),
+            text('title', 't1'),
+            {
+              id: 'grade',
+              type: 'adjustment',
+              trackId: 'a1',
+              from: 0,
+              durationInFrames: SECONDS * FPS,
+              label: 'grade',
+              effects: [gpuEffect('gpu-saturation', { amount: 0.3 })],
+            },
+          ],
+          { tracks: [track('a1', 0), track('t1', 1), track('s1', 2), track('v1', 3)] },
+        ),
+      ],
+    }),
+    frame: 10,
+  },
+  {
+    // Resampled as straight alpha, a transparent compound's edges would darken.
+    name: 'scaled compound with a transparent background',
+    minPsnr: 47,
+    project: project({
+      tracks: [track('v2', 0), track('v1', 1)],
+      items: [
+        video('base', 'bars', 'v1'),
+        compound('compound', 'content', 'v2', {
+          transform: { x: 20, y: 5, width: 200, height: 112, rotation: 10 },
+        }),
+      ],
+      compositions: [
+        composition('content', [
+          shape('disc', 'v1', {
+            shapeType: 'ellipse',
+            fillColor: '#ffffff',
+            transform: { width: 200, height: 120 },
+          }),
+        ]),
+      ],
+    }),
+    frame: 10,
+  },
+  {
+    name: 'nested compound with a blend mode',
+    minPsnr: 50,
+    project: project({
+      items: [compound('compound', 'outer', 'v1')],
+      compositions: [
+        composition(
+          'outer',
+          [
+            video('clip', 'mandelbrot', 'v1'),
+            compound('nested', 'inner', 'v2', { blendMode: 'screen' }),
+          ],
+          { tracks: [track('v2', 0), track('v1', 1)] },
+        ),
+        composition('inner', [
+          video('inset', 'bars', 'v1', { transform: { x: 40, y: 20, width: 160, height: 90 } }),
+        ]),
+      ],
+    }),
+    frame: 10,
+  },
+  {
+    name: 'compound with a transition inside',
+    minPsnr: 50,
+    project: project({
+      items: [compound('compound', 'content', 'v1')],
+      compositions: [
+        composition(
+          'content',
+          [
+            cut(video('left', 'bars', 'v1'), 0, 30),
+            cut(video('right', 'mandelbrot', 'v1'), 30, 30, 0),
+          ],
+          { transitions: [fade('fade', 'v1', 'left', 'right')] },
+        ),
+      ],
+    }),
+    frame: 30,
   },
 ]
 
@@ -982,6 +1159,68 @@ async function checkAnimatedAdjustment(page, media, tempDir, label) {
   )
 }
 
+/**
+ * A reversed clip, and one inside a compound, export every frame in order out
+ * of the windows decoded for them. A decoder started again for each frame
+ * decodes from the keyframe every time.
+ */
+async function checkReversedExport(page, media, file) {
+  const clip = video('clip', 'steps', 'v1', { isReversed: true })
+  const layouts = {
+    'reversed clip': project({ items: [clip] }),
+    'reversed clip in a compound': project({
+      items: [compound('compound', 'content', 'v1')],
+      compositions: [composition('content', [clip])],
+    }),
+  }
+  for (const [name, reversed] of Object.entries(layouts)) {
+    const counter = await page.evaluateHandle(() => {
+      const { configure } = VideoDecoder.prototype
+      let started = 0
+      VideoDecoder.prototype.configure = function (config) {
+        started++
+        return configure.call(this, config)
+      }
+      return () => {
+        VideoDecoder.prototype.configure = configure
+        return started
+      }
+    })
+    let started
+    try {
+      fs.writeFileSync(
+        file,
+        await renderVideo(page, {
+          project: reversed,
+          media,
+          composeOn: 'gpu',
+          width: WIDTH,
+          height: HEIGHT,
+        }),
+      )
+    } finally {
+      started = await counter.evaluate((stop) => stop())
+      await counter.dispose()
+    }
+    const frames = await decodeFrames(file, WIDTH, HEIGHT)
+    const center = ((HEIGHT / 2) * WIDTH + WIDTH / 2) * 3
+    const wrong = frames.findIndex(
+      (frame, index) =>
+        !near(
+          [...frame.subarray(center, center + 3)],
+          PALETTE[(SECONDS * FPS - 1 - index) % PALETTE.length],
+          24,
+        ),
+    )
+    check(
+      `a ${name} has every frame, last first`,
+      frames.length === SECONDS * FPS && wrong === -1,
+      `${frames.length} frames${wrong === -1 ? '' : `, first wrong at ${wrong}`}`,
+    )
+    check(`a ${name} decodes in few passes`, started <= 4, `${started} decoder starts`)
+  }
+}
+
 async function runAdapter(label, extraArgs, server, media, tempDir) {
   console.log(`\n${label}:`)
   const browser = await chromium.launch({
@@ -1054,6 +1293,16 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
       distinct &&
         quadrants(turnedGpu.rgba).every((color, index) => near(color, expected[index], 12)),
       JSON.stringify({ gpu: quadrants(turnedGpu.rgba), canvas: expected }),
+    )
+
+    // On a 2D canvas its pixels would differ slightly, so equal ones came through the GPU.
+    const parityProject = (name) => PARITY.find((entry) => entry.name === name).project
+    const [flat, compounded] = await inTurn(['H.264 BT.709', 'compound of one clip'], (name) =>
+      grabFrame(page, { project: parityProject(name), media, frame: 12, composeOn: 'gpu' }),
+    )
+    check(
+      'a compound of one clip shows exactly what the clip does',
+      flat.rgba.every((value, index) => value === compounded.rgba[index]),
     )
 
     // A small item on a colored background: the background comes from the last stage.
@@ -1171,6 +1420,11 @@ async function runAdapter(label, extraArgs, server, media, tempDir) {
     )
     await checkStaticEffectLayers(page, media, tempDir, label)
     await checkAnimatedAdjustment(page, media, tempDir, label)
+    await checkReversedExport(
+      page,
+      media,
+      path.join(tempDir, `${label.replace(/\W+/g, '-')}-reversed.mp4`),
+    )
 
     // A shape moving by keyframes is drawn anew each frame, never cached.
     const moving = project({
