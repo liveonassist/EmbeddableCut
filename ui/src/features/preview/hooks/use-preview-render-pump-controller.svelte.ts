@@ -2162,6 +2162,12 @@ export function usePreviewRenderPump(params: () => UsePreviewRenderPumpParams) {
         !playStateChanged &&
         settlingReleasedScrubFrame === null
       ) {
+        // A scrub leaves its overlay covering the Player, which alone would
+        // follow a step off that frame.
+        if (showFastScrubOverlayRef.current && state.currentFrame !== prev.currentFrame) {
+          scrubRequestedFrameRef.current = state.currentFrame
+          void pumpRenderLoop()
+        }
         return
       }
       if (

@@ -2,9 +2,10 @@
 
 // The editor app in WebKit, end to end, as a user drives it: the workspace
 // opens in private storage, a clip imported through the file input is copied
-// in and dragged to the timeline, plays, and exports to H.264/AAC from the
-// export dialog. Checks the download with ffprobe and that the page logged no
-// errors. A smoke test of the app's WebKit paths, not of its features.
+// in and dragged to the timeline, plays, steps from a scrubbed frame, and
+// exports to H.264/AAC from the export dialog. Checks the download with ffprobe
+// and that the page logged no errors. A smoke test of the app's WebKit paths,
+// not of its features.
 //
 // Don't make a preview <video> fail here: replacing the source of one that's
 // still loading can deadlock WebKit's GStreamer pipeline, which freezes the page
@@ -70,6 +71,21 @@ async function serveApp(dist) {
   }
 }
 
+/** What the canvas covering the player shows, scaled down; empty while none does. */
+const MONITOR_PIXELS = `(() => {
+  const canvas = [...document.querySelectorAll('canvas')].find((candidate) => {
+    const box = candidate.getBoundingClientRect()
+    return getComputedStyle(candidate).visibility === 'visible' && box.width > 300 && box.height > 200
+  })
+  if (!canvas) return ''
+  const sample = document.createElement('canvas')
+  sample.width = 64
+  sample.height = 36
+  const ctx = sample.getContext('2d')
+  ctx.drawImage(canvas, 0, 0, 64, 36)
+  return ctx.getImageData(0, 0, 64, 36).data.join()
+})()`
+
 async function step(name, run) {
   const started = Date.now()
   await run()
@@ -134,6 +150,21 @@ async function main() {
       await page.waitForTimeout(1500)
       await page.keyboard.press('Space')
       assert.notEqual(await timecode.innerText(), before, 'the playhead moved')
+    })
+    await step('stepping from a scrubbed frame redraws the monitor', async () => {
+      // A drag along the ruler, which shows its frames on a canvas over the player.
+      const ruler = await page.locator('.timeline-ruler').first().boundingBox()
+      await page.mouse.move(ruler.x + 40, ruler.y + ruler.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(ruler.x + 80, ruler.y + ruler.height / 2, { steps: 4 })
+      await page.waitForFunction(MONITOR_PIXELS, null, { timeout: 60_000 })
+      await page.mouse.up()
+      await page.waitForTimeout(1000)
+      const scrubbed = await page.evaluate(MONITOR_PIXELS)
+      for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowRight')
+      await page.waitForFunction(`(${MONITOR_PIXELS}) !== ${JSON.stringify(scrubbed)}`, null, {
+        timeout: 60_000,
+      })
     })
     // Where the drop lands decides the timeline's length; the export must have all of it.
     const totalFrames = Number(
