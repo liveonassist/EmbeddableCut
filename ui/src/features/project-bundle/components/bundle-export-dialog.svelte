@@ -26,6 +26,7 @@
   import Loader2 from '@lucide/svelte/icons/loader-2'
   import CheckCircle2 from '@lucide/svelte/icons/check-circle-2'
   import AlertCircle from '@lucide/svelte/icons/alert-circle'
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert'
   import FolderArchive from '@lucide/svelte/icons/folder-archive'
   import Clock from '@lucide/svelte/icons/clock'
   import HardDrive from '@lucide/svelte/icons/hard-drive'
@@ -43,7 +44,6 @@
   import { Alert, AlertDescription } from '@/components/ui/alert'
   import {
     exportProjectBundle,
-    exportProjectBundleStreaming,
     downloadBundle,
   } from '@/features/project-bundle/services/bundle-export-service'
   import { formatDuration } from '@/shared/utils/time-utils'
@@ -67,6 +67,7 @@
 
   // Whether the completed export used streaming (file already on disk)
   const usedStreaming = $derived(isCompleted && !!fileHandle)
+  const unreadableFiles = $derived(result?.unreadableFiles ?? [])
 
   // Track elapsed time
   $effect(() => {
@@ -105,21 +106,12 @@
 
       status = 'exporting'
 
-      let exportResult: ExportResult
-
-      if (fileHandle) {
-        // Streaming path: write directly to the pre-acquired file handle
-        exportResult = await exportProjectBundleStreaming(projectId, fileHandle, (p) => {
+      result = await exportProjectBundle(projectId, {
+        fileHandle,
+        onProgress: (p) => {
           progress = p
-        })
-      } else {
-        // Fallback: in-memory export
-        exportResult = await exportProjectBundle(projectId, (p) => {
-          progress = p
-        })
-      }
-
-      result = exportResult
+        },
+      })
       status = 'completed'
     } catch (err) {
       error = err instanceof Error ? err.message : t('projects.bundleExport.exportFailed')
@@ -171,12 +163,20 @@
     <DialogHeader>
       <DialogTitle class="flex items-center gap-2">
         {#if isExporting}<Loader2 class="h-5 w-5 animate-spin text-primary" />{/if}
-        {#if isCompleted}<CheckCircle2 class="h-5 w-5 text-green-500" />{/if}
+        {#if isCompleted}
+          {#if unreadableFiles.length > 0}
+            <TriangleAlert class="h-5 w-5 text-amber-500" />
+          {:else}
+            <CheckCircle2 class="h-5 w-5 text-green-500" />
+          {/if}
+        {/if}
         {#if isFailed}<AlertCircle class="h-5 w-5 text-destructive" />{/if}
         {#if status === 'idle'}<FolderArchive class="h-5 w-5" />{/if}
         {#if status === 'saving'}{t('projects.bundleExport.savingProject')}{/if}
         {#if status === 'exporting'}{t('projects.bundleExport.exportingProject')}{/if}
-        {#if isCompleted}{t('projects.bundleExport.exportComplete')}{/if}
+        {#if isCompleted}{unreadableFiles.length > 0
+            ? t('projects.bundleExport.exportIncomplete')
+            : t('projects.bundleExport.exportComplete')}{/if}
         {#if isFailed}{t('projects.bundleExport.exportFailed')}{/if}
         {#if status === 'idle'}{t('projects.bundleExport.title')}{/if}
       </DialogTitle>
@@ -238,14 +238,28 @@
       <!-- Success state -->
       {#if isCompleted && result}
         <div class="space-y-4">
-          <Alert class="border-green-200 bg-green-50 dark:border-green-900 dark:bg-green-950">
-            <CheckCircle2 class="h-4 w-4 text-green-600" />
-            <AlertDescription class="text-green-700 dark:text-green-400">
-              {usedStreaming
-                ? t('projects.bundleExport.savedSuccess')
-                : t('projects.bundleExport.createdSuccess')}
-            </AlertDescription>
-          </Alert>
+          {#if unreadableFiles.length > 0}
+            <Alert class="border-amber-500/30 bg-amber-500/10">
+              <TriangleAlert class="h-4 w-4 text-amber-500" />
+              <AlertDescription>
+                <p>{t('projects.bundleExport.unreadableFiles', { count: unreadableFiles.length })}</p>
+                <ul class="mt-2 max-h-32 list-disc space-y-1 overflow-y-auto pl-4">
+                  {#each unreadableFiles as fileName, i (i)}
+                    <li class="break-all">{fileName}</li>
+                  {/each}
+                </ul>
+              </AlertDescription>
+            </Alert>
+          {:else}
+            <Alert class="border-green-200 bg-green-50 dark:border-green-900 dark:bg-green-950">
+              <CheckCircle2 class="h-4 w-4 text-green-600" />
+              <AlertDescription class="text-green-700 dark:text-green-400">
+                {usedStreaming
+                  ? t('projects.bundleExport.savedSuccess')
+                  : t('projects.bundleExport.createdSuccess')}
+              </AlertDescription>
+            </Alert>
+          {/if}
 
           <div class="space-y-2">
             <div class="flex items-center gap-2 text-sm">

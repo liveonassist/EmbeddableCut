@@ -49,7 +49,6 @@ vi.mock('@/features/project-bundle/deps/media-library', () => ({
       getMediaFile: vi.fn(async () => null),
     },
   })),
-  computeContentHashFromBuffer: vi.fn(async () => 'hash'),
   generateThumbnail: vi.fn(async () => new Blob()),
 }))
 
@@ -61,7 +60,7 @@ vi.mock('./file-system-service', () => ({
   },
 }))
 
-import { exportProjectBundleStreaming } from './bundle-export-service'
+import { exportProjectBundle } from './bundle-export-service'
 import { importProjectBundle } from './bundle-import-service'
 
 function makeProject(): Project {
@@ -129,37 +128,9 @@ function makePresets(): AnimationPreset[] {
   ]
 }
 
-function fileFromBytes(bytes: Uint8Array<ArrayBuffer>): File {
-  return new File([bytes], 'test.embeddablecut.zip')
-}
-
-/**
- * Drive the streaming export against a fake writable so we capture the raw zip
- * bytes directly.
- */
 async function exportToFile(): Promise<File> {
-  const written: Uint8Array[] = []
-  const writable = {
-    write: async (chunk: Uint8Array) => {
-      written.push(chunk)
-    },
-    close: async () => {},
-    abort: async () => {},
-  }
-  const fileHandle = {
-    createWritable: async () => writable,
-  } as unknown as FileSystemFileHandle
-
-  await exportProjectBundleStreaming('project-a', fileHandle)
-
-  const total = written.reduce((acc, c) => acc + c.length, 0)
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const c of written) {
-    out.set(c, offset)
-    offset += c.length
-  }
-  return fileFromBytes(out)
+  const { blob, filename } = await exportProjectBundle('project-a')
+  return new File([blob!], filename)
 }
 
 const destinationDirectory = {} as FileSystemDirectoryHandle
@@ -283,12 +254,5 @@ async function buildBundleWithRawPresets(rawPresets: string): Promise<File> {
     zip.end()
   })
 
-  const total = chunks.reduce((acc, c) => acc + c.length, 0)
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const c of chunks) {
-    out.set(c, offset)
-    offset += c.length
-  }
-  return fileFromBytes(out)
+  return new File(chunks as BlobPart[], 'test.embeddablecut.zip')
 }

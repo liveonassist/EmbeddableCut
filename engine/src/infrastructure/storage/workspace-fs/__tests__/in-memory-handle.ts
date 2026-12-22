@@ -171,7 +171,8 @@ export class MemWritable {
       return
     }
     if (data instanceof Uint8Array) {
-      this.chunks.push(data)
+      // A copy, as the real one takes: the caller may reuse the buffer.
+      this.chunks.push(data.slice())
       return
     }
     if (data instanceof ArrayBuffer) {

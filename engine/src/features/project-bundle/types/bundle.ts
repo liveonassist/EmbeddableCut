@@ -64,10 +64,10 @@ export const BUNDLE_ANIMATION_PRESETS_PATH = 'animation-presets.json'
  */
 export interface BundleMediaEntry {
   originalId: string // Original mediaId in source project
-  relativePath: string // Path within bundle: media/{hash}/{filename}
+  relativePath: string // Path within bundle: media/{hash, or originalId without one}/{filename}
   fileName: string
   fileSize: number
-  sha256: string // Content hash for integrity verification
+  sha256?: string // SHA-256 of the content, when the library knows it
   mimeType: string
   metadata: {
     duration: number
@@ -135,10 +135,11 @@ export interface ImportOptions {
  * Export result
  */
 export interface ExportResult {
-  blob?: Blob
+  blob?: Blob // Unless it was written to a file
   filename: string
   size: number
   mediaCount: number
+  unreadableFiles: string[] // Names of the media files left out
 }
 
 /**

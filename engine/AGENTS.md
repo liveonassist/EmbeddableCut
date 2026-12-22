@@ -77,6 +77,13 @@ Don't break these without an architecture discussion in the PR description.
 - HLS keeps its playlist MIME type; test kinds with `isVideoMimeType` (`shared/utils/media-mime.ts`), not a `video/` prefix, where a stream must count as video.
 - **Nothing reads a URL asset whole on the editing path.** `getMediaBlobUrl` hands back its URL, waveform requests cap at `REMOTE_WAVEFORM_MAX_SPAN_SEC` of its source, and lazy keyframe indexes are built only for ISOBMFF. Whole-file jobs (proxies, transcription, analysis, bundles) are the exception, and stay opt-in.
 
+### Project bundles
+
+- **A bundle is never in memory whole**: `ZipWriter` (`infrastructure/zip/zip.ts`) makes a ZIP64 that refers to the media's `Blob`s, and `readZip` gives entries back as slices. Read a file with `readChunks`, which frees each chunk; left to the garbage collector, a 7 GB export held 1 GB, against 50 MB.
+- **`readZip` also opens what the editor wrote before**: deflated JSON, and past 4 GiB a ZIP without ZIP64 whose offsets wrapped at 2^32. Keep both.
+- **Every file that can be read is exported, and the others are named** (`ExportResult.unreadableFiles`). A failed write fails the export, as does a file that changes between its checksum and its copy.
+- **Check the size of a file copied from a `Blob`**: Chrome's `write(blob)` reports no error when what it copies from is cut short. Copy in slices, as WebKit reads each `Blob` into memory whole.
+
 ### Rendering
 
 - **Source time counts from `getMediaTimeOrigin(input)`** (`infrastructure/browser/media-time-origin.ts`): an MPEG-TS file's first frame, the file's zero for every other container. Every mediabunny reader adds it before asking for a time and takes it off what the file answers, and media duration and keyframe indexes are stored in source time. A new reader that skips it plays MPEG-TS late by however far its clock started, 1.4 s from ffmpeg and up to hours from a broadcast.
