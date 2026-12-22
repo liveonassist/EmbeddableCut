@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 /**
  * Round-trip coverage for animation presets travelling inside the project
  * bundle (.embeddablecut.zip). Exercises the real export → import seam in memory:
@@ -127,22 +129,13 @@ function makePresets(): AnimationPreset[] {
   ]
 }
 
-/**
- * jsdom's File/Blob does not implement `arrayBuffer()`, which the import
- * service relies on. Wrap raw zip bytes in a minimal File-like that does.
- */
-function fileFromBytes(bytes: Uint8Array): File {
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-  return {
-    name: 'test.embeddablecut.zip',
-    type: 'application/zip',
-    arrayBuffer: async () => buffer,
-  } as unknown as File
+function fileFromBytes(bytes: Uint8Array<ArrayBuffer>): File {
+  return new File([bytes], 'test.embeddablecut.zip')
 }
 
 /**
  * Drive the streaming export against a fake writable so we capture the raw zip
- * bytes directly — avoids jsdom Blob's missing `arrayBuffer()`.
+ * bytes directly.
  */
 async function exportToFile(): Promise<File> {
   const written: Uint8Array[] = []

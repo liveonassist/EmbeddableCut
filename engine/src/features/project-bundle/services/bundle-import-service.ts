@@ -6,7 +6,6 @@
  * FileSystemFileHandle for local-first storage.
  */
 
-import { unzip } from 'fflate'
 import type { Project } from '@/types/project'
 import type { MediaMetadata, ThumbnailData } from '@/types/storage'
 import type {
@@ -27,6 +26,7 @@ import {
   saveAnimationPresets,
   sanitizeAnimationPresets,
 } from '@/infrastructure/storage'
+import { type ZipEntry, readZip, readZipEntry } from '@/infrastructure/zip/zip'
 import { generateThumbnail } from '@/features/project-bundle/deps/media-library'
 import { createLogger } from '@/shared/logging/logger'
 import { fileSystemService } from './file-system-service'
@@ -54,16 +54,15 @@ export async function importProjectBundle(
   // Step 1: Validate bundle
   onProgress?.({ percent: 0, stage: 'validating' })
   const validation = await validateBundle(file)
-  if (!validation.valid || !validation.manifest) {
+  if (!validation.valid || !validation.manifest || !validation.entries) {
     throw new Error(`Invalid bundle: ${validation.errors.join(', ')}`)
   }
 
-  const manifest = validation.manifest
+  const { manifest, entries } = validation
   onProgress?.({ percent: 10, stage: 'validating' })
 
-  // Step 2: Unzip bundle to memory
-  const files = await unzipBundle(file)
-  const bundleProject = JSON.parse(new TextDecoder().decode(files['project.json'])) as BundleProject
+  // Step 2: Read the project
+  const bundleProject = (await readJsonEntry(entries.get('project.json')!)) as BundleProject
 
   // Step 3: Create project subdirectory in destination
   const projectName = options.newProjectName ?? bundleProject.name
@@ -89,9 +88,8 @@ export async function importProjectBundle(
     })
 
     try {
-      // Get the file data from the unzipped bundle
-      const fileData = files[entry.relativePath]
-      if (!fileData) {
+      const zipEntry = entries.get(entry.relativePath)
+      if (!zipEntry) {
         logger.warn(`Missing file in bundle: ${entry.relativePath}`)
         skipped++
         continue
@@ -101,7 +99,11 @@ export async function importProjectBundle(
       const uniqueFileName = await fileSystemService.getUniqueFileName(projectDir, entry.fileName)
 
       // Write file to destination directory
-      const fileHandle = await fileSystemService.writeFile(projectDir, uniqueFileName, fileData)
+      const fileHandle = await fileSystemService.writeFile(
+        projectDir,
+        uniqueFileName,
+        await readZipEntry(zipEntry),
+      )
 
       // Create new media ID
       const newMediaId = crypto.randomUUID()
@@ -195,10 +197,10 @@ export async function importProjectBundle(
   await createProject(project)
 
   // Step 7: Restore project cover thumbnail if exists in bundle
-  const coverData = files['cover.jpg']
-  if (coverData) {
+  const cover = entries.get('cover.jpg')
+  if (cover) {
     try {
-      const blob = new Blob([new Uint8Array(coverData)], { type: 'image/jpeg' })
+      const blob = new Blob([await readZipEntry(cover)], { type: 'image/jpeg' })
       const thumbnailId = `project:${newProjectId}:cover`
       await saveProjectThumbnail(newProjectId, blob)
       project.thumbnailId = thumbnailId
@@ -213,11 +215,10 @@ export async function importProjectBundle(
   // an undeclared sidecar isn't covered by the manifest checksum, so it is not
   // trusted. Absent → empty set; a malformed declared file is sanitized.
   const presetsPath = manifest.animationPresets?.relativePath
-  const presetsData = presetsPath ? files[presetsPath] : undefined
-  if (presetsData) {
+  const presetsEntry = presetsPath ? entries.get(presetsPath) : undefined
+  if (presetsEntry) {
     try {
-      const parsed: unknown = JSON.parse(new TextDecoder().decode(presetsData))
-      const presets = sanitizeAnimationPresets(parsed)
+      const presets = sanitizeAnimationPresets(await readJsonEntry(presetsEntry))
       if (presets.length > 0) {
         await saveAnimationPresets(newProjectId, presets)
       }
@@ -244,42 +245,36 @@ export async function importProjectBundle(
   }
 }
 
-/**
- * Unzip a bundle file to memory
- */
-async function unzipBundle(file: File): Promise<Record<string, Uint8Array>> {
-  const buffer = await file.arrayBuffer()
-  return new Promise((resolve, reject) => {
-    unzip(new Uint8Array(buffer), (err, result) => {
-      if (err) reject(err)
-      else resolve(result)
-    })
-  })
+async function readJsonEntry(entry: ZipEntry): Promise<unknown> {
+  return JSON.parse(await (await readZipEntry(entry)).text())
 }
 
 /**
- * Validate a bundle file without importing
+ * Validate a bundle file without importing: its directory and manifest are
+ * read, its media isn't
  */
 async function validateBundle(file: File): Promise<{
   valid: boolean
   manifest?: BundleManifest
+  entries?: Map<string, ZipEntry>
   errors: string[]
 }> {
   const errors: string[] = []
 
   try {
-    const files = await unzipBundle(file)
+    const entries = await readZip(file)
 
     // Check manifest
-    if (!files['manifest.json']) {
+    const manifestEntry = entries.get('manifest.json')
+    if (!manifestEntry) {
       errors.push('Missing manifest.json')
       return { valid: false, errors }
     }
 
-    const manifest: BundleManifest = JSON.parse(new TextDecoder().decode(files['manifest.json']))
+    const manifest = (await readJsonEntry(manifestEntry)) as BundleManifest
 
     // Check project.json
-    if (!files['project.json']) {
+    if (!entries.has('project.json')) {
       errors.push('Missing project.json')
       return { valid: false, manifest, errors }
     }
@@ -301,7 +296,7 @@ async function validateBundle(file: File): Promise<{
 
     // Check media files exist
     for (const media of manifest.media) {
-      if (!files[media.relativePath]) {
+      if (!entries.has(media.relativePath)) {
         errors.push(`Missing media file: ${media.fileName}`)
       }
     }
@@ -309,13 +304,14 @@ async function validateBundle(file: File): Promise<{
     // Check the animation presets sidecar exists when referenced. A malformed
     // file is tolerated on import (sanitized), but a referenced-yet-absent file
     // signals a corrupt bundle.
-    if (manifest.animationPresets && !files[manifest.animationPresets.relativePath]) {
+    if (manifest.animationPresets && !entries.has(manifest.animationPresets.relativePath)) {
       errors.push('Missing animation presets file')
     }
 
     return {
       valid: errors.length === 0,
       manifest,
+      entries,
       errors,
     }
   } catch (error) {

@@ -7,6 +7,9 @@
 
 import { sanitizeBundleDirectoryName, sanitizeBundleFileName } from './pure-utils'
 
+/** How much of a file is copied at once. */
+const SLICE_LENGTH = 64 << 20
+
 interface FileSystemServiceError {
   type: 'permission_denied' | 'user_cancelled' | 'write_failed' | 'unknown'
   message: string
@@ -56,31 +59,35 @@ async function getOrCreateSubdirectory(
 }
 
 /**
- * Write a file to a directory and return the file handle
+ * Write a file to a directory and return the file handle. A write that fails
+ * leaves nothing behind.
  */
 async function writeFile(
   directory: FileSystemDirectoryHandle,
   fileName: string,
-  content: Blob | ArrayBuffer | Uint8Array,
+  content: Blob,
 ): Promise<FileSystemFileHandle> {
   try {
-    const fileHandle = await directory.getFileHandle(sanitizeBundleFileName(fileName), {
+    const name = sanitizeBundleFileName(fileName)
+    const existed = await fileExists(directory, name)
+    const fileHandle = await directory.getFileHandle(name, {
       create: true,
     })
 
     const writable = await fileHandle.createWritable()
     try {
-      if (content instanceof Blob) {
-        await writable.write(content)
-      } else if (content instanceof Uint8Array) {
-        // Uint8Array can be written directly
-        await writable.write(content as unknown as BufferSource)
-      } else {
-        // ArrayBuffer
-        await writable.write(content as BufferSource)
+      // In slices, as WebKit reads what it's given into memory whole.
+      for (let at = 0; at < content.size; at += SLICE_LENGTH) {
+        await writable.write(content.slice(at, at + SLICE_LENGTH))
       }
-    } finally {
       await writable.close()
+      // Chrome reports no error when what it copies from is cut short meanwhile.
+      const { size } = await fileHandle.getFile()
+      if (size !== content.size) throw new Error(`Wrote ${size} of ${content.size} bytes`)
+    } catch (error) {
+      await writable.abort().catch(() => {})
+      if (!existed) await directory.removeEntry(name).catch(() => {})
+      throw error
     }
 
     return fileHandle
