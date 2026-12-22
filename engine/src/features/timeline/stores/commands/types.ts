@@ -5,6 +5,15 @@ import type { ItemKeyframes } from '@/types/keyframe'
 import type { SubComposition } from '../compositions-store'
 import type { ProjectResolution } from '@/types/project'
 
+/** A timeline that's open but not on screen; `compositionId` is null for Main. */
+export interface ParkedTimeline {
+  compositionId: string | null
+  items: TimelineItem[]
+  tracks: TimelineTrack[]
+  transitions: Transition[]
+  keyframes: ItemKeyframes[]
+}
+
 /**
  * Snapshot of all timeline state for undo/redo.
  * This captures the complete state that can be restored.
@@ -17,6 +26,8 @@ export interface TimelineSnapshot {
   keyframes: ItemKeyframes[]
   markers: ProjectMarker[]
   compositions: SubComposition[]
+  /** Not restored as a whole: see `parked-timelines.ts`. */
+  parked: readonly ParkedTimeline[]
   /** Standalone-timeline tab membership — undone with the compositions it references. */
   topLevelSequenceIds: string[]
   inPoint: number | null
@@ -48,5 +59,7 @@ export interface TimelineCommand {
 export interface CommandEntry {
   command: TimelineCommand
   beforeSnapshot: TimelineSnapshot
+  /** The state either side of the command when it first ran. */
+  change: { before: TimelineSnapshot; after: TimelineSnapshot }
   timestamp: number
 }

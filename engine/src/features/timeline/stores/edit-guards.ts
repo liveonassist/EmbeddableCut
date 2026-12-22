@@ -9,6 +9,7 @@
 
 import type { TimelineItem } from '@/types/timeline'
 import type { TimelineCommand, TimelineSnapshot } from './commands/types'
+import { parkedTimelinesEqual } from './commands/parked-timelines'
 
 /** What a guard is told about the edit it judges. */
 export interface GuardedEdit {
@@ -65,6 +66,9 @@ function itemsById(snapshot: TimelineSnapshot): Map<string, TimelineItem> {
   for (const composition of snapshot.compositions) {
     for (const item of composition.items) byId.set(item.id, item)
   }
+  for (const timeline of snapshot.parked) {
+    for (const item of timeline.items) byId.set(item.id, item)
+  }
   return byId
 }
 
@@ -76,7 +80,13 @@ export function findRefusedEdit(
 ): RefusedEdit | null {
   const remove = guards?.remove
   if (!remove) return null
-  if (before.items === after.items && before.compositions === after.compositions) return null
+  if (
+    before.items === after.items &&
+    before.compositions === after.compositions &&
+    parkedTimelinesEqual(before.parked, after.parked)
+  ) {
+    return null
+  }
   const remaining = itemsById(after)
   const removed = [...itemsById(before).values()].filter((item) => !remaining.has(item.id))
   if (removed.length === 0) return null

@@ -13,6 +13,7 @@ import { createLogger } from '@/shared/logging/logger'
 import { isDetachedProject } from '@/shared/projects/detached-project'
 import { sanitizeInOutPoints } from '../../utils/in-out-points'
 import { getActiveInOutMaxFrame } from '../in-out-bound'
+import { captureParkedTimelines, parkedTimelinesEqual } from './parked-timelines'
 
 const logger = createLogger('TimelineSnapshot')
 
@@ -106,6 +107,7 @@ export function captureSnapshot(): TimelineSnapshot {
     keyframes: keyframesState.keyframes,
     markers: markersState.markers,
     compositions: compositionsState.compositions,
+    parked: captureParkedTimelines(),
     topLevelSequenceIds: useSequencesStore.getState().topLevelSequenceIds,
     inPoint: markersState.inPoint,
     outPoint: markersState.outPoint,
@@ -177,6 +179,7 @@ export function snapshotsEqual(a: TimelineSnapshot, b: TimelineSnapshot): boolea
     a.keyframes === b.keyframes &&
     a.markers === b.markers &&
     a.compositions === b.compositions &&
+    parkedTimelinesEqual(a.parked, b.parked) &&
     a.topLevelSequenceIds === b.topLevelSequenceIds &&
     a.inPoint === b.inPoint &&
     a.outPoint === b.outPoint &&

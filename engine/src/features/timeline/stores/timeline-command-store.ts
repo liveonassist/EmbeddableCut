@@ -2,6 +2,7 @@ import { create, holdListenerErrors } from '@/shared/state/bound-store'
 import { createLogger } from '@/shared/logging/logger'
 import type { TimelineCommand, CommandEntry, TimelineSnapshot } from './commands/types'
 import { captureSnapshot, restoreSnapshot, snapshotsEqual } from './commands/snapshot'
+import { carryParkedChange } from './commands/parked-timelines'
 import { useSettingsStore } from '@/features/timeline/deps/settings'
 import { formatTimelineCommandLabel } from './commands/labels'
 import { emitUiSound } from '@/shared/ui/ui-sound'
@@ -154,7 +155,9 @@ export const useTimelineCommandStore = create<CommandStoreState & CommandStoreAc
         // What threw may be a store listener, which would throw again here and
         // leave the timeline half restored.
         const errors = holdListenerErrors(() => {
+          const failedSnapshot = captureSnapshot()
           restoreSnapshot(beforeSnapshot)
+          carryParkedChange(failedSnapshot, beforeSnapshot)
           // Commands run inside this one recorded steps for edits now undone.
           set({ undoStack, redoStack, canUndo, canRedo, stacksByContext })
           useTimelineSettingsStore.getState().setIsDirty(isDirty)
@@ -192,7 +195,12 @@ export const useTimelineCommandStore = create<CommandStoreState & CommandStoreAc
         set((state) => ({
           undoStack: [
             ...state.undoStack.slice(-(maxHistory - 1)),
-            { command, beforeSnapshot, timestamp: Date.now() },
+            {
+              command,
+              beforeSnapshot,
+              change: { before: beforeSnapshot, after: afterSnapshot },
+              timestamp: Date.now(),
+            },
           ],
           redoStack: [], // Clear redo on new action
           canUndo: true,
@@ -214,15 +222,13 @@ export const useTimelineCommandStore = create<CommandStoreState & CommandStoreAc
 
       // Restore previous state
       restoreSnapshot(entry.beforeSnapshot)
+      carryParkedChange(entry.change.after, entry.change.before)
       useTimelineSettingsStore.getState().markDirty()
       emitUiSound('select')
 
       set((state) => ({
         undoStack: state.undoStack.slice(0, -1),
-        redoStack: [
-          ...state.redoStack,
-          { command: entry.command, beforeSnapshot: currentSnapshot, timestamp: entry.timestamp },
-        ],
+        redoStack: [...state.redoStack, { ...entry, beforeSnapshot: currentSnapshot }],
         canUndo: state.undoStack.length > 1,
         canRedo: true,
         ...parkedAfterRestore(state, currentSnapshot, entry.beforeSnapshot),
@@ -240,15 +246,13 @@ export const useTimelineCommandStore = create<CommandStoreState & CommandStoreAc
 
       // Restore the "after" state (which is stored in beforeSnapshot after undo swapped it)
       restoreSnapshot(entry.beforeSnapshot)
+      carryParkedChange(entry.change.before, entry.change.after)
       useTimelineSettingsStore.getState().markDirty()
       emitUiSound('select')
 
       set((state) => ({
         redoStack: state.redoStack.slice(0, -1),
-        undoStack: [
-          ...state.undoStack,
-          { command: entry.command, beforeSnapshot: currentSnapshot, timestamp: entry.timestamp },
-        ],
+        undoStack: [...state.undoStack, { ...entry, beforeSnapshot: currentSnapshot }],
         canUndo: true,
         canRedo: state.redoStack.length > 1,
         ...parkedAfterRestore(state, currentSnapshot, entry.beforeSnapshot),
@@ -298,7 +302,12 @@ export const useTimelineCommandStore = create<CommandStoreState & CommandStoreAc
         set((state) => ({
           undoStack: [
             ...state.undoStack.slice(-(maxHistory - 1)),
-            { command, beforeSnapshot, timestamp: Date.now() },
+            {
+              command,
+              beforeSnapshot,
+              change: { before: beforeSnapshot, after: afterSnapshot },
+              timestamp: Date.now(),
+            },
           ],
           redoStack: [], // Clear redo on new action
           canUndo: true,
