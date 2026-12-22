@@ -2,7 +2,10 @@
 <script lang="ts" module>
   import type { EditorWorkspaceId } from '@/config/editor-workspaces'
   import { importExportDialog } from '@/features/editor/deps/export-contract'
-  import { importBundleExportDialog } from '@/features/editor/deps/project-bundle'
+  import {
+    importBundleExportDialog,
+    importBundleExportService,
+  } from '@/features/editor/deps/project-bundle'
 
   function workspaceTimelineSizeStorageKey(workspace: EditorWorkspaceId): string {
     return `editor:workspaceTimelineSize:${workspace}`
@@ -367,6 +370,9 @@
         logger.warn('Save picker unavailable:', error)
         bundleFileHandle = undefined
       }
+      // The browser lets the page ask only right after the pick.
+      const { requestMediaAccess } = await importBundleExportService()
+      await requestMediaAccess(projectId)
     } else {
       bundleFileHandle = undefined
     }

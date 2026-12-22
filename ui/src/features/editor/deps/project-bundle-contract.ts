@@ -9,6 +9,8 @@ export type { FixtureType } from '@/features/project-bundle/services/test-fixtur
 
 export const importBundleExportDialog = () =>
   import('@/features/project-bundle/components/bundle-export-dialog.svelte')
+export const importBundleExportService = () =>
+  import('@/features/project-bundle/services/bundle-export-service')
 export const importTestFixtures = () => import('@/features/project-bundle/services/test-fixtures')
 export const importJsonExportService = () =>
   import('@/features/project-bundle/services/json-export-service')

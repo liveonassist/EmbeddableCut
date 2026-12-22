@@ -17,12 +17,17 @@ import { computeBundleManifestChecksum } from './pure-utils'
 const mocks = vi.hoisted(() => ({
   library: new Map<string, { media: MediaMetadata; read: () => Promise<Blob | null> }>(),
   createMedia: vi.fn(async (_media: MediaMetadata) => {}),
+  /** Files the browser must be asked for, and those the workspace has a copy of. */
+  locked: new Set<string>(),
+  copies: new Map<string, Blob>(),
+  requestPermission: vi.fn(async (_id: string) => false),
 }))
 
 vi.mock('@/infrastructure/storage', () => ({
   getProject: async () => project,
   getProjectMediaIds: async () => [...mocks.library.keys()],
   readAnimationPresets: async () => [],
+  readMediaSource: async (id: string) => mocks.copies.get(id) ?? null,
   createProject: async () => {},
   createMedia: mocks.createMedia,
   saveThumbnail: async () => {},
@@ -34,12 +39,14 @@ vi.mock('@/features/project-bundle/deps/media-library', () => ({
     mediaLibraryService: {
       getMedia: async (id: string) => mocks.library.get(id)?.media ?? null,
       getMediaFile: async (id: string) => mocks.library.get(id)!.read(),
+      needsPermission: async (id: string) => mocks.locked.has(id),
+      requestPermission: mocks.requestPermission,
     },
   }),
   generateThumbnail: async () => new Blob(),
 }))
 
-import { exportProjectBundle } from './bundle-export-service'
+import { exportProjectBundle, requestMediaAccess } from './bundle-export-service'
 import { importProjectBundle } from './bundle-import-service'
 
 const project = {
@@ -83,6 +90,8 @@ async function importInto(destination: MemDir, bundle: Blob) {
 
 beforeEach(() => {
   mocks.library.clear()
+  mocks.locked.clear()
+  mocks.copies.clear()
   vi.clearAllMocks()
 })
 
@@ -127,6 +136,28 @@ describe('project bundle media', () => {
     const { result, readText } = await importInto(createRoot(), blob!)
     expect(result.mediaImported).toBe(1)
     expect(await readText('fine.mp4')).toBe('still here')
+  })
+
+  it('asks once for the linked files that have no copy to read instead', async () => {
+    addMedia('granted', 'granted.mp4', 'the original')
+    addMedia('refused', 'refused.mp4', 'out of reach')
+    addMedia('copied', 'copied.mp4', 'the original')
+    for (const id of mocks.library.keys()) mocks.locked.add(id)
+    mocks.copies.set('copied', new Blob(['the copy']))
+    // What's left where copying into the workspace was cut off.
+    mocks.copies.set('granted', new Blob([]))
+    mocks.requestPermission.mockImplementation(
+      async (id) => id === 'granted' && mocks.locked.delete(id),
+    )
+
+    await requestMediaAccess('project-a')
+    const { blob, unreadableFiles } = await exportProjectBundle('project-a')
+
+    expect(mocks.requestPermission.mock.calls).toEqual([['granted'], ['refused']])
+    expect(unreadableFiles).toEqual(['refused.mp4'])
+    const { readText } = await importInto(createRoot(), blob!)
+    expect(await readText('granted.mp4')).toBe('the original')
+    expect(await readText('copied.mp4')).toBe('the copy')
   })
 
   it('fails the export, and drops the partial file, when the disk is full', async () => {

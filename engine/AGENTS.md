@@ -82,6 +82,7 @@ Don't break these without an architecture discussion in the PR description.
 - **A bundle is never in memory whole**: `ZipWriter` (`infrastructure/zip/zip.ts`) makes a ZIP64 that refers to the media's `Blob`s, and `readZip` gives entries back as slices. Read a file with `readChunks`, which frees each chunk; left to the garbage collector, a 7 GB export held 1 GB, against 50 MB.
 - **`readZip` also opens what the editor wrote before**: deflated JSON, and past 4 GiB a ZIP without ZIP64 whose offsets wrapped at 2^32. Keep both.
 - **Every file that can be read is exported, and the others are named** (`ExportResult.unreadableFiles`). A failed write fails the export, as does a file that changes between its checksum and its copy.
+- **Ask for linked files right after a click or a pick** (`requestMediaAccess`): browsers refuse to ask later, and Chrome asks once per file.
 - **Check the size of a file copied from a `Blob`**: Chrome's `write(blob)` reports no error when what it copies from is cut short. Copy in slices, as WebKit reads each `Blob` into memory whole.
 
 ### Rendering

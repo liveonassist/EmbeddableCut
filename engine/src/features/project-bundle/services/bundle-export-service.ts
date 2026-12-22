@@ -19,6 +19,7 @@ import {
   getProjectMediaIds,
   loadProjectThumbnail,
   readAnimationPresets,
+  readMediaSource,
 } from '@/infrastructure/storage'
 import { ZipWriter, readChunks } from '@/infrastructure/zip/zip'
 import { importMediaLibraryService } from '@/features/project-bundle/deps/media-library'
@@ -51,6 +52,26 @@ interface MediaFile {
 const COLLECTED_PERCENT = 10
 const WRITTEN_PERCENT = 99
 
+/**
+ * Asks for the linked files the browser won't let the page read until the user
+ * agrees again, as after a restart. It only asks shortly after a click or a
+ * pick, which an export outlasts: call this first.
+ */
+export async function requestMediaAccess(projectId: string): Promise<void> {
+  const { mediaLibraryService } = await importMediaLibraryService()
+  // The export reports a workspace that can't be read.
+  const mediaIds = await getProjectMediaIds(projectId).catch(() => [])
+  for (const mediaId of mediaIds) {
+    try {
+      // The browser asks once per file: spare the ones the workspace has a copy of.
+      const copy = await readMediaSource(mediaId)
+      if (!copy?.size) await mediaLibraryService.requestPermission(mediaId)
+    } catch (error) {
+      logger.warn(`Could not ask for access to media: ${mediaId}`, error)
+    }
+  }
+}
+
 /** The project's media files, and the names of those that can't be read. */
 async function collectMediaFiles(
   projectId: string,
@@ -71,7 +92,10 @@ async function collectMediaFiles(
     })
     let file: Blob | null = null
     try {
-      file = await mediaLibraryService.getMediaFile(mediaId)
+      // getMediaFile would ask for access again, even to a file with a copy to read.
+      file = (await mediaLibraryService.needsPermission(mediaId))
+        ? await readMediaSource(mediaId)
+        : await mediaLibraryService.getMediaFile(mediaId)
     } catch (error) {
       logger.warn(`Could not get file for media: ${mediaId}`, error)
     }
