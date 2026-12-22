@@ -103,7 +103,7 @@ function readCentralEntry(central, at) {
   return { name, length: fields[1], localStart: fields[2], next }
 }
 
-/** Each entry's name and byte range. Reads only what the SDK's `writeZip` writes, or wrote. */
+/** Each entry's name and byte range. Reads only what the engine's `ZipWriter` writes, or wrote. */
 async function readEntries(handle, size) {
   const { count, centralStart, centralLength } = await readDirectory(handle, size)
   if (centralStart + centralLength > size) throw new BundleError()

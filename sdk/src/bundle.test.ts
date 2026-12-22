@@ -12,6 +12,18 @@ describe('writeBundle', () => {
 
     expect(view.getUint32(14, true)).toBe(0xcbf43926)
   })
+
+  it('writes the layout the renderer and saved bundles have, to the byte', async () => {
+    const bundle = await writeBundle({
+      document: { name: 'new' },
+      media: new Map([['a/é', new Blob(['new bytes'])]]),
+    })
+
+    expect(bundle.type).toBe('application/zip')
+    expect(btoa(String.fromCharCode(...new Uint8Array(await bundle.arrayBuffer())))).toBe(
+      'UEsDBC0AAAgAAAAAIQB3cnzK//////////8NABQAZG9jdW1lbnQuanNvbgEAEAAOAAAAAAAAAA4AAAAAAAAAeyJuYW1lIjoibmV3In1QSwMELQAACAAAAAAhAAe/e7P//////////xAAFABtZWRpYS9hJTJGJUMzJUE5AQAQAAkAAAAAAAAACQAAAAAAAABuZXcgYnl0ZXNQSwECLQAtAAAIAAAAACEAd3J8yv//////////DQAcAAAAAAAAAAAAAAD/////ZG9jdW1lbnQuanNvbgEAGAAOAAAAAAAAAA4AAAAAAAAAAAAAAAAAAABQSwECLQAtAAAIAAAAACEAB797s///////////EAAcAAAAAAAAAAAAAAD/////bWVkaWEvYSUyRiVDMyVBOQEAGAAJAAAAAAAAAAkAAAAAAAAATQAAAAAAAABQSwYGLAAAAAAAAAAtAC0AAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAsQAAAAAAAACYAAAAAAAAAFBLBgcAAAAASQEAAAAAAAABAAAAUEsFBgAAAAD///////////////8AAA==',
+    )
+  })
 })
 
 describe('readBundle', () => {
